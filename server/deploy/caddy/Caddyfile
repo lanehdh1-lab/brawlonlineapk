@@ -1,0 +1,67 @@
+# Caddy in front of the accounts service and the website (Brawl Online): the generic plan.
+# Production on sarahvps2 uses nginx instead (deploy/sarahvps2/brawl-online.conf), with the
+# same layout: brawlonline.net serves the static website (website/ in the repository, plus
+# /downloads/ and the launcher feed /updates/launcher/) and proxies the accounts paths.
+# The mm server (mm.brawlonline.net, UDP 43113) does not go through Caddy.
+{
+	email admin@fluffycat.gay
+}
+
+www.brawlonline.net {
+	redir https://brawlonline.net{uri} permanent
+}
+
+brawlonline.net {
+	encode zstd gzip
+	# The API and the two email-link pages go to the accounts service.
+	@accounts path /v1/* /user/* /verify-email /reset-password /healthz
+	handle @accounts {
+		reverse_proxy 127.0.0.1:8080
+	}
+	# Player profile pages (/profile/<code>): accounts renders them; /profile/profile.css is static.
+	@profile path_regexp ^/profile/[A-Za-z0-9-]{1,40}$
+	handle @profile {
+		reverse_proxy 127.0.0.1:8080
+	}
+	# The blog (docs/design/blog.md): accounts renders /blog and /blog/<slug> and serves the
+	# uploaded images and videos; blog.css and the editor (/blog/write/) are static.
+	redir /blog/ /blog permanent
+	@blog path_regexp ^/blog(/[a-z0-9-]{1,80}|/sitemap\.xml|/media/[0-9a-f]{20}\.[a-z0-9]{3,4})?$
+	handle @blog {
+		reverse_proxy 127.0.0.1:8080
+	}
+	# Everything else is the static website.
+	# Ruleset pages: /r/<code> is website/r/index.html (docs/rulesets-protocol.md §4).
+	# Link previews (Discordbot and the like) get accounts' preview page instead: they don't run
+	# the page's script, so only it can name the ruleset (title, no description).
+	handle /r/* {
+		@unfurler {
+			path_regexp code ^/r/([A-Za-z0-9]{1,16})$
+			header_regexp ua User-Agent (?i)(discordbot|twitterbot|slackbot|facebookexternalhit|telegrambot|whatsapp|linkedinbot|redditbot|mastodon|bluesky|skypeuripreview|embedly|iframely)
+		}
+		handle @unfurler {
+			rewrite * /v1/rulesets/{re.code.1}/preview
+			reverse_proxy 127.0.0.1:8080
+		}
+		handle {
+			root * /var/www/brawlonline
+			try_files {path} /r/index.html
+			file_server
+		}
+	}
+	handle {
+		root * /var/www/brawlonline
+		file_server
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		X-Frame-Options DENY
+		-Server
+	}
+	log {
+		output file /var/log/caddy/brawlonline.log
+		format json
+	}
+}

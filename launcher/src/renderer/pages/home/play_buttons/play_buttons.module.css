@@ -1,0 +1,73 @@
+/* Play's buttons, stacked (docs/design/launcher-redesign.md §8): each with its status on its right. */
+.buttons {
+  display: grid;
+  grid-template-columns: max-content auto;
+  gap: 5px 12px;
+  align-items: center;
+  flex: none;
+}
+
+/* Its button and status are cells of .buttons' grid, so the buttons' column is as wide as the longest label. */
+.play {
+  display: contents;
+}
+
+.count {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.etaIcon {
+  font-size: 16px !important;
+}
+
+.buttonSlot {
+  display: grid;
+}
+
+/* As wide as the longest label (the grid's column); 2 px above and below the label (Sarah's board). */
+.button {
+  position: relative;
+  height: 36px;
+  font-size: 15px !important;
+  text-transform: none !important;
+  white-space: nowrap;
+}
+
+.spinner {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+
+/* Brawlback crossplay: Unranked's status is its ETA and Brawlback's button. */
+.status {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* A line under Unranked's row (an update), across both columns and closer to its
+   row than to Ranked's; in the statuses' size, as wide as the buttons' grid and never widening it (it wraps). */
+.withBrawlback {
+  grid-template-columns: max-content 1fr;
+}
+
+.brawlbackNote {
+  grid-column: 1 / -1;
+  width: 0;
+  min-width: 100%;
+  margin: -1px 0 3px;
+  font-size: 12px;
+}
+
+.updating {
+  color: var(--text-secondary);
+}

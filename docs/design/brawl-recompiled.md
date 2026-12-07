@@ -1,0 +1,1025 @@
+# EmissaryRecomp as a second game engine (design)
+
+Status: design 2026-11-10, decisions 2026-11-12; the launcher part was built on branch `emissary-recomp` (§11), merged into main 2026-11-25 (439552bb4); new work is committed to main (card 810). The user's request (Sarah's board, 2026-11-10): "my goal is to get this brawlrecompiled working as a nice convenient clean ux from the launcher. we can replace this "Play Button Action" that no one uses with just, like, "Launch P+ Dolphin", "Launch P+ Recomp" ... just like project punch, we need the ability to download and set it up automatically, see how much it takes to download, and be able to delete it, and auto update it ... we also need proper handling for if the user doesn't have the brawl iso ... it also needs to work with all of our flows, including opening automatically, navigating to a room, joining and leaving, switching queues, direct invites, our in-game ui plugin injection, etc."
+
+The decisions (Sarah's board, 2026-11-12): "we will probably use https://github.com/kalomaze/EmissaryRecomp/pulls as the repo. i believe he's handling CI/CD and stuff, there's releases ... i'm happy to just have our launcher pull from this repo's CI, rather than compiling it on people's PCs. we can test windows and linux for now ... i think the recomp should be allowed everywhere. all work for this should be done in a separate branch kept up to date with main as this requires extra manual testing before pushing on main. The name of the recomp project is EmissaryRecomp, Add-ons and "Play Project+ with" are all OK."
+
+Scope: the launcher's UX, install/update and the launcher <-> game contract. The game itself, its releases and its rollback are kalomaze's (`kalomaze/EmissaryRecomp`, a fork of JosiahG's Brawl Recompiled; the rollback client is PR #2, `rollback-support`); this design only states what the launcher needs from it. "Brawl Recompiled" below is the upstream program, EmissaryRecomp the release the launcher installs.
+
+## 1. What Brawl Recompiled is, and where it stands (2026-11-10)
+
+- JosiahG's static recompilation of Brawl (`josiahg2502-glitch/BrawlRecompiled`, GPLv3, on WiiCompiled): `main.dol` and the 126 RELs translated to C++, compiled into `engine_usa.dll` (~180 MB, plus a ~180 MB `engine_usa_v2.dll` for CPUs without AVX2). The game's data is read from the player's own extracted disc. Release v0.5.3: Windows and Linux zips (~200 MB each); macOS builds from source but has no release.
+- P+ runs from an SD card image or folder; Gecko codes are installed by its own handler from a `.gct` + `gc.txt`. Code a mod replaces runs in a PowerPC interpreter: with P+ that is every fighter module (`REL module ft_marth ... is not the disc's: linking it in place, untranslated`) and ~1,240 code-patched functions.
+- kalomaze's branch adds GekkoNet rollback over our gp-v29 region set and our gameplay checksum. Tested here on 2026-11-09 (`reference-brawl-recompiled-eval` memory): three of Sarah's room replays, 19,720 frames, matched Dolphin's recorded checksums with a 3-frame rollback every frame, after a one-line fix to the stage-start hook. As of 2026-11-10 it also plays a **Direct** match against a normal Brawl Online Dolphin (`docs/online-client.txt` there: "1,069 frames and 12 rollbacks with zero desyncs") through a Python "online companion" plus our `mmclient` crate. Ranked, rooms, teams and spectators are not implemented.
+- Performance is not there yet: ~21 ms of CPU per P+ frame in WSL (interpreted fighters; `GuestCodePatch::SyncPages` ~1,700 times a frame), vs ~2.8 ms for our Dolphin. Others are on it; the launcher work below does not depend on it, but **nothing ships to players until a P+ match holds 60 fps with rollback on a mid-range PC** (§9 gates).
+
+## 2. Answers in short
+
+| Question | Answer |
+|---|---|
+| Replace "Play Button Action"? | Yes: **Settings > Game > "Play Project+ with": Dolphin / Brawl Recompiled (Beta)**. "Launch Dolphin" (open Dolphin without a game) moves to a button in Settings > Netplay Dolphin (§4.2). |
+| Separate section or combined? | Combined: Settings > Training becomes **Settings > Add-ons**, with one card per add-on (Project Punch, Brawl Recompiled), the same layout and the same state machine (§4.1). |
+| Download, size, delete, auto-update | As Project Punch, plus a "Keep up to date" toggle and staged updates that apply only while the game is closed (§5). |
+| Central repository, CI? | `kalomaze/EmissaryRecomp`: its GitHub releases are what the launcher downloads (the latest release's `-Windows.zip` / `-Linux.tar.gz`, checked against GitHub's sha256). No fork of ours, nothing compiled on players' PCs (§7). |
+| No Brawl ISO? | The recomp is not an alternative to the ISO: it plays the disc's files and needs the player's own copy, like Dolphin. With no valid ISO, its card says so and offers the same ISO picker; the files are extracted from whatever image the launcher already accepts (§6). |
+| All Brawl mods in Other Games? | Not at first. Other Games rooms play whole-machine rollback (`MachineSession`), which a recomp can never match. **Brawl Recompiled plays Project+ only (Play's queues, rooms, Direct); Other Games always opens Dolphin**, automatically (§8.4). Mods on the recomp (P+Ex, REX, Minus) would be recomp-only rooms later, and they run mostly interpreted. |
+| All our flows | The recomp speaks the **same launcher contract** as the netplay Dolphin: the same `User/Online` files (`user.json`, `join-room.json`, `game-status.json`, `input-delay.json`, `quit-if-idle*.json`, `mods-*.json`), the same SD card with our plugin, the same netplay save. The launcher picks the engine once, at launch; every flow after that is unchanged (§8). Each recomp release declares which modes it can play, so it ships before parity, with Dolphin taking the rest (§8.3). |
+
+## 3. Principles
+
+1. **One engine choice, made at launch.** Everything after a launch (room clicks, invites, queue switches) goes to whichever client is running, through the files it already uses. No mid-session engine switches.
+2. **Same contract, not a second launcher path.** The recomp side (companion or in-process) implements the existing `User/Online` file contract and the plugin's PPOM block. The launcher gets a `GameClient` abstraction with two implementations; the flows don't know which one runs.
+3. **Never block play.** When the recomp can't take a request (not installed, updating, out of date, mode not supported), Dolphin plays it, and the player is told why in one line. The only prompt is when a running recomp has to close.
+4. **Beta behind a flag first.** `ENABLE_RECOMP` (launcher flags) hides all of it until the gates in §9 pass.
+5. **Mirror Project Punch.** Same component, same IPC shape (`getState / install / cancel / remove / onState`), same download-continues-with-popup-closed behavior.
+
+## 4. UX
+
+### 4.1 Settings > Add-ons (was Training)
+
+Two cards, the same component (`AddonCard`), one per add-on.
+
+```
+ADD-ONS
+
+┌ Project Punch ─────────────────────────────── v1.3.1 · Installed ┐
+│ Training mode tools by WispSSBM (lab in Training).               │
+│ SD card: …/project-punch/sd.raw  (2.1 GB)        [Open] [Remove] │
+└──────────────────────────────────────────────────────────────────┘
+
+┌ Brawl Recompiled  BETA ───────────────────────── v0.6.0 · Ready ┐
+│ Brawl as a native PC program instead of Dolphin.                 │
+│ Plays Project+ online with Dolphin players. Other Games and        │
+│ replays still use Dolphin.                                        │
+│                                                                   │
+│ Program 248 MB · Game files 6.8 GB (from your disc image)         │
+│ [x] Keep up to date automatically                                 │
+│ [Play with it ▸ Settings > Game]   [Open folder]   [Remove]       │
+└──────────────────────────────────────────────────────────────────┘
+```
+
+What the Brawl Recompiled card shows per state (§5): `Not installed` → **Download (101 MB download, 7.1 GB on disk)**; downloading `43 / 101 MB` with Cancel; `Preparing game files 1,204 / 3,869` with Cancel; `Update available: v0.6.1 (101 MB)` → **Update**; `Update ready, applies when the game closes`; `Needs your Brawl disc` → **Choose disc image**; `Not available on this computer` (an Intel Mac: the macOS build is Apple silicon only; a CPU without SSE4.2) with no buttons; errors with **Retry**.
+
+The download figure is the real one for this PC: the AVX2 or the v2 engine only, not both (§7.3).
+
+### 4.2 Settings > Game: "Play Project+ with"
+
+Replaces "Play Button Action":
+
+```
+Play Project+ with
+  (•) Dolphin
+  ( ) Brawl Recompiled  BETA      Not installed · Set up
+```
+
+- Picking Brawl Recompiled when it is not installed opens its Add-ons card with Download focused (and keeps the choice: when the install finishes, it is selected).
+- The status beside it is the card's one-line state: `Ready`, `Updating 43%`, `Needs your Brawl disc`, `Update required` (red).
+- Disabled while a game is running ("Close the game to change"), as the ISO setting is.
+- The old "Launch Dolphin" choice becomes **Open Dolphin** in Settings > Netplay Dolphin (beside Configure). Existing `launchGameOnPlay = false` users are migrated to "Dolphin" with that button shown once in a toast.
+
+### 4.3 Home
+
+- The Play button stays one button. With the recomp chosen and ready, a small `RECOMP` tag sits under its label; tooltip "Plays with Brawl Recompiled (beta). Change in Settings > Game".
+- When a launch falls back to Dolphin (§8.3), a toast: "Brawl Recompiled can't play Ranked yet: playing with Dolphin." Once per mode per launcher run.
+- The update badge: while a required update downloads, Play shows the progress as it does for P+ setup (`Updating Brawl Recompiled 43%`), then launches.
+
+### 4.4 In game
+
+- Controllers are set in the game (F10 / Home on a controller), the recomp's own menu. The launcher's Controls entry for the recomp opens nothing extra in v1; it explains "Set up controllers in game with F10".
+- GameCube adapter: the recomp must read the adapter's raw values as Dolphin does (today SDL rescales them and a fixed deadzone of 8000/32767 zeroes small tilts). This is a fork change (§7.5), required before beta: the same player must feel the same stick on both engines.
+
+## 5. Add-on state machine (Brawl Recompiled)
+
+State is computed in main (`dolphin/recomp/recomp.ts`, like `project_punch.ts`) and pushed to the renderer with `ipc_recompState`.
+
+| State | Card shows | Events → next state |
+|---|---|---|
+| `Unavailable` | "Not available on this computer" (an Intel Mac; CPU without SSE4.2) | none (terminal) |
+| `NeedsDisc` | "Needs your Brawl disc" + **Choose disc image** | valid ISO set → `NotInstalled` (no program) or `PreparingFiles` (program installed, files missing/other disc) |
+| `NotInstalled` | **Download** (`101 MB download, 7.1 GB on disk`) | Download → `Downloading`; ISO cleared/invalid → `NeedsDisc` |
+| `Downloading` | `43 / 101 MB`, Cancel | verified → `PreparingFiles` (or `Ready` if the game files are current); Cancel → previous state, partial file deleted; error → previous state + `error` |
+| `PreparingFiles` | `Preparing game files 1,204 / 3,869`, Cancel | done → `Ready`; Cancel → `NotInstalled`-with-program (shows **Prepare game files**); not enough space → same + `error` |
+| `Ready` | version, sizes, auto-update toggle, Open folder, Remove | launch → `Running`; newer release seen → `UpdateAvailable`; Remove → `Removing`; ISO with other game data → `PreparingFiles` on next Play; ISO cleared → `NeedsDisc` |
+| `Running` | "Open" (Remove and Update disabled: "Close the game first") | exit → `Ready` (or `Staged` → applied → `Ready`) |
+| `UpdateAvailable` | `Update available: v0.6.1 (101 MB)` + **Update** | auto-update on, or Update → `Downloading` (into `versions/<new>`) → `Staged` |
+| `Staged` | "Update ready, applies when the game closes" | no recomp running → switch `current.json` → `Ready` (old version deleted) |
+| `Removing` | spinner | done → `NotInstalled` |
+
+Plus two flags on top of `Ready`:
+
+- `required`: the installed release's `protocol` differs from the launcher's `RECOMP_PROTOCOL` (§7.4). Play with the recomp first downloads the update (progress on Play), then launches. Never plays a mismatched pair.
+- `error`: the last job's error, with the phase; Retry restarts that phase only.
+
+Rules:
+
+- **Downloading** survives the popup and the page closing (as Project Punch); the job is in main. Cancel deletes the partial file; nothing half-installed stays.
+- **PreparingFiles** extracts the game files from the Settings ISO with the bundled `DolphinTool extract` (every format the launcher accepts, §6). It's a separate phase so a new disc (or a removed one) only redoes this part. It checks free space first (`needs 6.8 GB on <drive>, 2.1 GB free`).
+- **Auto-update** (default on): checked at launcher start and every 6 h. A newer release downloads in the background into `versions/<ver>/`; when it's verified it is **Staged**, and the switch (one `current.json` write) happens when no recomp is running. With the toggle off, the card shows **Update** and the update happens only when `required`.
+- **Remove** (game closed): deletes the program, the extracted game files and its user data except the saves folder (kept in the Add-ons folder, mentioned in the confirm: "Your Brawl Recompiled settings are deleted. Replays stay.").
+- `Running` comes from the client manager (§8.1); Remove and Staged→Ready wait for it.
+
+On disk (`<netplay>/brawl-recompiled/`, in `PROTECTED_ENTRIES` (`install/bundled_dolphin.ts`) like `project-punch` so it survives launcher updates and moves with the game files):
+
+```
+brawl-recompiled/
+  current.json            {version, engine: "avx2"|"v2", installedAt, discGameData}
+  versions/0.6.0/         the release (engine_usa.dll or _v2, loader exe, DLLs)
+  game/DATA/              the extracted disc (sys/, files/)
+  user/                   the recomp's UserData: Config.toml, Logs, Cache (no NAND, no SD: §8.2)
+```
+
+## 6. The disc
+
+- The launcher already has the player's ISO (Settings > Game), verified by game data (`docs/design/disc-images.md`): NTSC-U Rev 1 or Rev 2, ISO / RVZ / WBFS / scrubbed. The recomp needs the files extracted: `DolphinTool extract -i <iso> -o <brawl-recompiled>/game` (we ship DolphinTool). Rev 1 and Rev 2 have the same game files and their `main.dol` differs in one word; the recomp runs its own translated `main.dol`, so **both revisions work**. Until recomp eefe53f the recomp's game folder check took Rev 1 only and turned the launcher's Rev 2 extraction away ("That is Super Smash Bros. Brawl revision 2. This port runs only revision 0"). Now it takes 1 or 2, and `dvd.cpp` hands a Rev 2 disc's ID to the game as Rev 1's: the translated `main.dol` is Rev 1's, whose revision check compares with 1, so guest RAM is then the same as on a Rev 1 disc. Rev 2's extracted partition has the same 5,325 files; only `sys/boot.bin` and `sys/main.dol` differ, by the revision byte each.
+- `current.json.discGameData` remembers which disc the files came from. A changed ISO setting with the same `game_data` changes nothing; a different one re-runs PreparingFiles.
+- **No ISO, or an invalid one:** state `NeedsDisc`. The card says "Brawl Recompiled plays the files of your own Brawl disc. Choose your disc image in Settings > Game first." with a **Choose disc image** button (the same picker). The quick start never asks about the recomp.
+- The image read in place (recomp PR #19, AlephZeroChill, merged into windows-build 2026-11-30): the runtime reads ISO, CISO, WBFS, GCZ, WIA and RVZ (zstd) images directly (Wii partition decryption per 0x8000 cluster; WIA/RVZ via Dolphin's reader), byte for byte as the extraction. A release that has it holds `--probe-disc` (feature `discImages`); the launcher asks `WiiCompiled --probe-disc <Settings disc>` and, at exit code 0, writes `game.json` with `image: true`, gives the recomp the image as `dvd_root` (`gameRoot()`, Play and replays) and extracts nothing. An extraction made before (`game/`, 7.2 GB) is removed at the next Play or by the launcher's 30-minute / 6-hour tick (`useImageForGame`), never while the game or a replay plays from it. Images the program refuses (NKit, WIA/RVZ with LZMA or bzip2) and releases before it are extracted as before; a refused image isn't asked about again while the launcher runs. Read timing (card 1036): no measurable change per frame or per rollback; an image on a slow hard drive can hitch in the first seconds of the first match while the 1 GiB read cache fills.
+
+## 7. EmissaryRecomp's releases
+
+### 7.1 Where they come from
+
+`https://api.github.com/repos/kalomaze/EmissaryRecomp/releases/latest`, as Project Punch's (`PPO_EMISSARY_TAG` installs another tag, to test updates). v0.6.0 (2026-11-12) has `BrawlRecompiled-v0.6.0-Windows.zip` (208 MB: the upstream launcher, `engine/brawl-engine.exe`, `engine_usa.dll` and `engine_usa_v2.dll` for CPUs without AVX2, the loader picks one) and `BrawlRecompiled-v0.6.0-Linux.tar.gz` (118 MB; glibc 2.38+, e.g. Ubuntu 24.04), each with a sha256 digest. macOS had no release then. Since card 805 (2026-11-25) a release can carry `EmissaryRecomp-<tag>-macOS.tar.gz` (Apple silicon, built on a Mac by the recomp's `tools/release-macos.sh`), whose program is `Emissary.app/Contents/MacOS/Emissary` (the Dock and Cmd-Tab show "Emissary" and its icon); an Intel Mac stays `unavailable`.
+
+v0.6.0 has no rollback yet (that is PR #2), and no release has the live online companion (§8.2).
+
+### 7.2 What the launcher does with one
+
+Unpacks it into `versions/<tag>/`, without the upstream launcher (`Brawl Recompiled[.exe]`: the game's own update check only works beside it, so the launcher stays the only updater) and without `engine/portable.txt` and `engine/UserData`. The runtime looks for `portable.txt` up to 4 folders above its program, so `<emissary-recomp>/portable.txt` makes `<emissary-recomp>/UserData` its settings, saves and logs, kept across versions.
+
+Play never starts the game from `versions/<tag>/`: before each start that folder is hard-linked into `<emissary-recomp>/program/` (relinked only when the version, its install or its engines changed, linked beside it and swapped in by renames), and the game starts from there; replays and spectating likewise from `playback/program/`. Windows keeps a program's volume in its mixer by the program's full path (`HKCU\Software\Microsoft\Internet Explorer\LowRegistry\Audio\PolicyConfig\PropertyStore`, one entry per `...\versions\v0.7.x\WiiCompiled.exe`), so a folder per version started every update at full volume again. A folder a game may still run from is never relinked (Windows renames a folder whose program runs, so a rename can't tell): Play then starts from `versions/<tag>/` that once, and a replay started while one of the version before plays runs from `playback/versions/<tag>/` that once.
+
+### 7.3 What would help from the releases
+
+- A small `manifest.json` asset: the protocol version (§7.4), the modes the release can play online (§8.3), and the least launcher version. Until then the launcher can only compare tags.
+- One engine per download (AVX2 / v2), which halves it: done since recomp 77e041c (§26); later binary diffs between versions.
+
+### 7.4 Compatibility
+
+The recomp and Dolphin must simulate identically and speak the same protocol, so the launcher carries `RECOMP_PROTOCOL` (bumped whenever the plugin protocol, the gameplay region set, the setup sync or the checksum changes on the Dolphin side). A recomp whose manifest `protocol` differs is `required` (§5). mm learns the engine too: the hello, the ticket and the game report carry `engine: "dolphin" | "emissary"` and the engine's version (built 2026-11-19: brawl-online-core.md §10, "Which engine"), so desync and speed numbers can be split by engine (`pp-admin speed`), and Ranked could refuse it if its numbers were bad (it is allowed: §10, D3).
+
+### 7.5 What the launcher needs from EmissaryRecomp
+
+Done already (2026-11-12): the read-only SD card (`BRAWL_SD_VOLATILE_WRITES=1` in PR #2: the image is opened read-only, the game's writes stay in memory); the stage-start hook (fixed differently in PR #2); the launcher's `join-room.json` / `game-status.json` (kalomaze's companion speaks them, Direct and Unranked only). The launcher sets up the rest itself (`dolphin/emissary/launch.ts`): the card as `UserData/sd.raw` (a hard link), `NETPLAY.GCT` + `gc.txt` from the card as `UserData/Codes/`, the netplay save as `UserData/NAND` with the netplay Dolphin's own Brawl save linked in (below), `dvd_root` and the 16:9 mode in `Config.toml`.
+
+Still needed:
+
+1. **The online companion as part of the release, native** (§8.2): today it is Python (`tools/online` on `rollback-dolphin-crossplay`) plus our `mmclient`, which the launcher can't ship. Until then Play with EmissaryRecomp starts the game without online play.
+2. **Raw GameCube adapter input** (§4.4).
+3. The modes past Direct and Unranked (§8.5): rooms, 2v2, Ranked, being spectated.
+4. `.brep` recording of its games (same format), so replays, highlights, stats and Ranked reports work; playback stays on the playback Dolphin (since 2026-11-27 replays and spectating play in the recomp when Play does: brawl-online-core.md §12.1).
+
+## 8. Flows
+
+### 8.1 The client manager
+
+`dolphin/manager.ts` today has instance kinds `netplay` and `playback`. Add `recomp` as a second **online client** kind, behind one interface:
+
+```ts
+interface OnlineClient {
+  kind: "dolphin" | "recomp";
+  launch(opts: LaunchOptions): Promise<void>;   // spawn; resolves when the process runs
+  onlineDir: string;                             // where join-room.json / game-status.json live
+  running(): boolean;
+  close(): Promise<void>;
+  onExit(cb): void;                              // crash logs: the recomp writes UserData/Logs/<run>/console.log
+}
+```
+
+At most one online client runs. `netplayOpened` in the store becomes `onlineClient: {kind, pid} | null`; the existing "game running" guards keep working.
+
+### 8.2 What the recomp gets at launch (same as the netplay Dolphin)
+
+| Dolphin today | Recomp |
+|---|---|
+| `-u <netplay>/User`, `User/Online/user.json` (account) | the same `User/Online` folder as its online dir (the account, the handoff files) |
+| `pponline-sd/sd.raw` (P+ card + `PPOnline.rel`), read-only | the same image, read-only, codes from its `NETPLAY.GCT` |
+| `Project+ Netplay Launcher.dol` boot | not needed: the runtime installs the codes itself |
+| `NetplaySave` copied into the Wii NAND at boot | the same template copied into `user/NAND` at each launch, its `title/00010000/52534245/data` a link (a junction on Windows) to the netplay Dolphin's own Brawl save (`<User>/Wii` or NANDRootPath), so name tags, rules and records are the same in both and what either writes the other reads next (Sarah's board, 2026-11-25: "the recomp should share the sd card or whatever as dolphin, so the name tags are on both"). Dolphin plays P+ online on that save too, and nothing online reads the save beyond what the session syncs (game-code.md, "Online determinism"). Without a save P+ boots with there, the template's copy plays. Removing the add-on takes the link away first; Node's recursive delete doesn't follow it either. Checked: a recomp on a save linked across drives listed its tags, wrote a new tag (autosv0/1) through the link, and a Dolphin on that save listed it |
+| `-C` overrides: mm/accounts URLs, music, input delay profile, potato mode, SYSCONF | the config file (§7.5.1): URLs, music, input delay profile; potato mode maps to resolution 1x + no interpolation |
+| `game-status.json` written by Dolphin | written by the recomp side, same schema |
+
+Whether the recomp side is in-process C++ (Dolphin's `Online/` sources built into the runtime against a small host interface: guest memory, frame hooks, the rollback session) or one native companion process (kalomaze's current shape, rewritten off Python), the launcher sees the same files. **Recommendation to the engine people:** share Dolphin's `Online/` code rather than re-implement it (`dolphin/Source/Core/Core/Online/*.cpp` is ~18,000 lines: GameBridge, Rooms, Matchmaking, GameSetup, Chat, RoomMessages, Ranked, Spectate, RoomWatch, SpeedCheck...; a second implementation would drift with every feature we add).
+
+### 8.3 Choosing the engine for a launch
+
+```
+effectiveEngine(request):
+  if request is Other Games room            -> dolphin              (§8.4)
+  if setting != recomp                      -> dolphin
+  if recomp state not Ready                 -> dolphin + toast "Brawl Recompiled is <state>: playing with Dolphin"
+  if recomp.required                        -> update first (progress on Play), then recomp; on failure dolphin + toast
+  if request.mode not in manifest.modes     -> dolphin + toast "...can't play <mode> yet"
+  else                                      -> recomp
+```
+
+`request.mode` is what the launch is for: `menus` (Play), `room`, `create-room`, `direct`, `queue:unranked|ranked|twos`, `watch`. Play from Home opens the menus, where the player may go anywhere; there the plugin's own menus grey out modes the running engine can't play (a `Local` flag the recomp side sets from its manifest), so a recomp in the menus never tries Ranked before it's supported.
+
+### 8.4 When a client is already running
+
+| Running | Request | What happens |
+|---|---|---|
+| none | anything | launch `effectiveEngine`, then hand the request off as today (`room_handoff.ts`: write `join-room.json`, wait for `game-status.json`) |
+| recomp | P+ room / Direct / queue it supports | hand off as today |
+| recomp | Other Games room, or a P+ mode it doesn't support | dialog: "This needs Dolphin. Close Brawl Recompiled and open it in Dolphin?" [Open in Dolphin] [Cancel] (refused while `busy`, as today's busy rule) |
+| dolphin | anything P+ | hand off to Dolphin as today (the engine setting applies from the next launch) |
+| dolphin (Other Games game) | P+ request | today's behavior (unchanged) |
+
+### 8.5 Flow checklist (what the recomp side must do, per flow)
+
+Each item is a row in the recomp's `modes`/features list and a test in its CI or the harness:
+
+1. Boot straight to the menus (the plugin's title skip), `game-status.json` within the launcher's timeout. Measure cold boot (the runtime reads ~1 GB of disc files into a cache: 16 s cold here).
+2. `join-room.json`: room join, create (with ruleset, public/private), Direct (`connectCode`), queue (`unranked`/`ranked`/`twos`); `lastRequest` answers; `busy` refusals.
+3. Rooms: slots, ready, teams, rulesets and stock control, sit out, open slots, room watch (watching the room's game inside the game), leave, host changes, room chat.
+4. Queues: Unranked, Ranked (ping check popup, match quality abort, lone reports, set flow, character-first sets), 2v2 (party, pair room), switching queues from the launcher while searching.
+5. Direct invites from the launcher and from the in-game keypad.
+6. Live input delay (`input-delay.json`), quit-if-idle, the pause quit/runback rules per mode, desync recovery (restart from last agreed stocks).
+7. Being spectated (Ranked always streams inputs to mm; the Spectate tab's viewers use the playback Dolphin) and `.brep` recording.
+8. Speed check reports with `engine` (§7.4); crash logs collected into the launcher's bug report zip.
+9. Chat key, name tags over fighters, music toggle, Wii Remotes (port rules of bug #89).
+
+## 9. Plan
+
+| Phase | What | Who | Done when |
+|---|---|---|---|
+| 0 | Decisions D1-D5 (§10). | Sarah | answered |
+| 1 | Fork repo, merge kalomaze's branch, CI for Windows + Linux producing the §7.3 artifacts and manifest; encrypted inputs; the private replay gate (the 3 replays from 2026-11-09 + a corpus of recent prod replays from players who consent, or Sarah's own). | us + kalomaze | a tagged release builds from CI and passes the gate |
+| 2 | Fork changes §7.5 1, 2, 4, 5 (launch config, read-only card, raw adapter, pinned state). | us | the recomp boots P+ online from launcher-made config with no manual files |
+| 3 | Launcher add-on: `recomp.ts` state machine, download/verify/extract/update/remove, Settings > Add-ons card, Settings > Game choice, Home tag, migration of Play Button Action. Behind `ENABLE_RECOMP`. Storybook stories for every card state. | us | install → play menus → remove works on Win + Linux; Storybook reviewed |
+| 4 | Client manager `OnlineClient`, `effectiveEngine`, the §8.4 table, the plugin's mode greying flag. | us | every row of §8.4 has a test |
+| 5 | Online parity, mode by mode (Direct → Unranked → rooms → 2v2 → Ranked), each mode added to `modes` when its §8.5 items pass against a prod-version Dolphin in staging (`tools/staging/staging.py`). mm gets `engine` in tickets and reports. | engine people + us | per mode |
+| 6 | Closed beta: flag on for testers; desync and speed split by engine in `pp-admin speed`. Gate to open beta: a P+ match with rollback holds 60 fps on a mid-range PC; desync rate not above Dolphin's. | Sarah decides | numbers in |
+| 7 | Open beta (flag on for all, setting default Dolphin); macOS release; direct ISO reading (§6). | | |
+
+Estimates for phases 3-4 (the launcher part): about a week of focused work; it can start before the engine is fast, against today's recomp.
+
+## 10. Decisions for Sarah
+
+All answered on 2026-11-12:
+
+- D1: the launcher downloads kalomaze's releases (his CI); nothing is built on players' PCs.
+- D2: Windows and Linux now; macOS later (it is being worked on upstream).
+- D3: **the recomp is allowed everywhere**, Ranked included. mm still learns the engine (§7.4) so desyncs and speed can be split by engine.
+- D4: "EmissaryRecomp" (with a BETA tag), "Add-ons", "Play Project+ with".
+- D5: no repo ownership for now; kalomaze would hand it over if needed.
+
+The questions as they were asked:
+
+- **D1, distributing the engine.** The engine DLL contains Brawl's code, translated. Upstream ships it the same way (that's how v0.5.3 is distributed), but it is a different legal exposure from shipping Dolphin and a plugin. Options: (a) ship it built by our CI, as upstream does; (b) never ship it: the launcher compiles it on the player's PC from their disc (needs a ~1.5 GB toolchain download and 20-60 minutes of CPU with 16 GB of RAM, once per update); (c) download upstream's own release files and only add our pieces (not possible while the runtime and the game code are one DLL). Recommendation: (a), with the repo itself free of game code, and revisit if anyone objects.
+- **D2, platforms.** Windows + Linux first (both have releases upstream), macOS (arm64) after. OK?
+- **D3, Ranked.** Let recomp players into Ranked from day one of beta, or keep Ranked on Dolphin until the desync numbers by engine are in? Recommendation: keep Ranked on Dolphin until then.
+- **D4, names.** "Brawl Recompiled (Beta)" in the UI, "Add-ons" for the settings section, "Play Project+ with" for the choice.
+- **D5, ownership.** The fork under `sarahkittyy/`; kalomaze (and whoever else) as collaborators on it, with the online side built on shared `Online/` code (§8.2) rather than the Python companion. That is their call as much as ours; this design only needs the §8.2 contract.
+
+## 11. Built so far (branch `emissary-recomp`)
+
+Launcher, 2026-11-12:
+
+- `dolphin/emissary/emissary.ts`: the add-on (§5): the latest release for this platform, download with progress and sha256, unpack into `versions/<tag>`, the disc's files with `DolphinTool extract -g` (progress from its `Extracting: ... | N%` lines; about 4 minutes, 6.8 GB), staged updates while the game runs, Cancel, Remove. `emissary.test.ts` (13 tests).
+- `dolphin/emissary/launch.ts`: the launch set-up of §7.5; `manager.ts` `_launchEmissary`: Play starts it as the netplay instance when Settings > Game says so and it is ready, else Dolphin plays (logged).
+- `dolphin/emissary/setup.ts`: IPC, the Settings disc's check, the auto-update (a minute after start, then every 6 hours; only once installed).
+- Settings > Add-ons (`addons_settings/`): Project Punch's card and EmissaryRecomp's; Settings > Game: "Play Project+ with" (`play_project_plus_with_setting.tsx`), which replaced Play Button Action (whoever had Launch Dolphin gets the game on Play again; Configure Dolphin opens Dolphin without one). Stories: `lib/EmissaryRecomp`.
+- `emissary-recomp` is a protected folder of the netplay install (launcher updates keep it, a game files move takes it along).
+
+Not yet (then): the online companion (§7.5), the mode greying of §8.3, the §8.4 dialog, the Home tag and toasts (§4.3). §12 replaces the companion, the dialog and the fallback toast.
+
+## 12. Playing with it for real (branch `emissary-launcher`, 2026-11-19)
+
+Sarah, 2026-11-19: "other games and mods stay on dolphin. that's fine. we should close the recomp to play other games rooms" and "it should be versioned so new releases of the recomp get updated when people try to play with them ... so long as it works the same way (doesn't cancel a ranked set's game 2 or 3, doesn't interrupt a game in progress)". The companion is gone: the recomp runs Brawl Online's core in-process (docs/design/brawl-online-core.md §10).
+
+**Launch** (`emissary/launch.ts`, `manager._launchEmissary`): `BRAWL_ONLINE_CORE=<netplay User folder>` (the core reads Config/*.ini, Online/ with the account and the hand-off files, writes Logs/dolphin.log and replays, as Dolphin with `-u`) and `BRAWL_SD_VOLATILE_WRITES=1`, plus the UserData set-up of §11. The core can't be given Dolphin's `-C` overrides, so the launcher writes them into those ini files before each start: the logging every Play gives Dolphin (`LOGGING_CONFIG_ARGS` into Logger.ini; without it the core logs nothing), and in test mode `PPO_DOLPHIN_EXTRA_ARGS` (the staging servers) into Dolphin.ini. The recomp is started with its output ignored (it keeps its own `UserData/Logs/<run>/console.log`). A release plays online when its program reads both `BRAWL_SD_VOLATILE_WRITES` and `BRAWL_ONLINE_CORE` (scanned at install; v0.6.0 and the companion's `BRAWL_ONLINE_IPC` builds do not).
+
+**Releases** (what the launcher expects from EmissaryRecomp's CI): assets `EmissaryRecomp-<tag>-Windows.zip` / `-Linux.tar.gz` holding `WiiCompiled[.exe]` with its DLLs, `Sys/` and `wii_bootstrap/` (at the top or in one top folder; a `portable.txt` or `UserData/` in it is dropped: ours are two folders up), and `manifest.json` `{version, brawlOnline, protocol}`. `protocol` must equal the launcher's `EMISSARY_PROTOCOL` (1; bumped when what a release needs from the launcher's launch changes), else the release doesn't play (and a newer one for another protocol doesn't replace one that plays). `brawlOnline` is shown and logged; holding a recomp built from an older core to an update is mm's (the engine card). A release without a manifest plays if its program has both switches. `PPO_EMISSARY_RELEASES=<dir>` (test mode or unpackaged) serves releases from `<dir>/<tag>/` instead of GitHub.
+
+**Updates, the way the launcher's own gate works** (app_updater.ts: no Dolphin starts while a newer launcher is out; a running one is left alone): Play asks for the latest release again when the last answer is older than a minute (5 s at most; offline, the installed release plays), switches to a release downloaded while the game ran, and downloads a newer one before the game starts, its progress on the Play button ("Updating"). If that download fails, Dolphin plays. While the recomp runs nothing stops it: the auto-update (every 30 minutes while Play plays with it, else 6 hours) downloads a newer release beside it (staged), and the next room, Direct or queue click closes the recomp only when its game is idle, then starts the new one with that click (`closeEmissaryForUpdate`). A set between its games is a session (`busy`), so Ranked games 2 and 3 are never cut.
+
+**Idle** for the recomp (`emissary/close.ts`) is its game-status.json (written by the core in it, fresh, with its pid) saying `idle`: the menus, an idle online character select, a room between games. Dolphin answers quit-if-idle from its main window, which the recomp doesn't have; `closeNetplayIfIdle` answers false at once for it, so Project+ clicks go to the running recomp. Closing asks it as its window's close button does (WM_CLOSE through `taskkill` without /F; SIGTERM elsewhere), so the core leaves its room and logs out; it is ended after 15 s.
+
+**Other Games, Project Punch** (`closeNetplayForOtherGame`, used by the mods manager and Project Punch): an idle recomp closes and Dolphin opens the room; one in a game stays and the click is refused as with a Dolphin in a game. This replaces §8.4's dialog. Quitting the launcher in its Launch Project+ mode closes the recomp too.
+
+**Falling back to Dolphin is never silent** (§4.3): Play's result carries why (`emissaryFallback`: its state, a release that can't play online, or the update's error) and Home shows a warning toast. Play refuses a missing or invalid disc before the recomp comes into it (Dolphin couldn't play either), so the add-on's "needs your disc" only means its disc check hasn't come back yet: Play waits for that check instead of falling back. Its text reuses the card's strings (`noOnline`, `statusText`) with one new one, `usingDolphin`: "EmissaryRecomp: {why} Using Dolphin."
+
+**Logs:** the bug report zip (and Download logs) has `emissary-recomp/Logs/<run>/` of its last 3 runs, its Config.toml, and the core's crash dumps `recomp-<pid>.dmp` from the netplay User folder's Logs (the newest 3, whole, only when they fit the report's per-file cap; they are no longer cut to their end with the netplay Dolphin's logs).
+
+**Hangs** (bug report #382, recomp `CoreWatchHangs`, brawl_online_harness.cpp, Windows): a recomp whose window is "Not responding" for 8 s (IsHungAppWindow, checked once a second; its window's messages are handled on the game's thread) logs `hang watch: the window has not responded for 8 s (thread N, the game's); window thread stack <module>+0x<offset> < ...` to console.log and the core's dolphin.log, and, once a run, a minidump (thread stacks, thread info, handles; no heap, about 0.6 MB) to the same `recomp-<pid>.dmp`, written by a second process (`WiiCompiled --write-hang-dump <pid> <path>`, hang_dump_helper.h, handled by the loader before the engine loads). `hang watch: the window responds again, after about N s` follows one that comes back. Before it (v0.7.5 and older), a hang left nothing: closed while "Not responding", the recomp exits 0xCFFFFFFF with no crash log, and the core's session loop watch only runs in a match. Offsets resolve with the build's WiiCompiled.map, or for a release with llvm-symbolizer/llvm-nm on its engine_usa.dll (it keeps its COFF symbol table). `BRAWL_NO_HANG_WATCH` turns it off.
+
+Run for real (Windows, dev launcher from this branch against local staging, a test profile on E:, releases from `PPO_EMISSARY_RELEASES` packed from the recomp build at 771c27b): Play installed v0.7.1 over v0.7.0 before starting it; the recomp booted to P+'s online menus logged in (mm: `online code=ACOR#102`); Create room (room JRTZ), a Direct (character select vs PEBB#101) and Play unranked reached it; with v0.7.2 staged while it ran, Play unranked closed it (idle, exit 0) and started v0.7.2 with the queue request; hosting an Other Games room closed it and Dolphin hosted the room; with its game files missing Play used Dolphin with the toast; quitting the launcher closed it. Not run: Linux, a recomp in a match or a set when a click comes (unit tests only), a real GitHub release, macOS.
+
+## 13. UX pass (2026-11-24)
+
+Sarah's board, after the UX pass of the whole flow: the Add-ons card in her words, a switch on it that mirrors "Play Project+ with", the way to it glowing once, set-up progress where P+'s first set-up shows, and Project Punch's popup when Play needs it first.
+
+**Add-ons card** (`emissary_setting_view.tsx`): her description ("Play P+ as a native PC program instead of Dolphin. Uses Brawl Online's netcode, you can cross-play with Dolphin players. "Other Games" rooms still use Dolphin. Made by kalomaze"), a switch labelled **Emissary** (on) / **Dolphin** (off) that is Settings > Game's "Play Project+ with" (disabled while the game is open, as the radio is), Installed and Latest (no Status row: a line only for needs disc / needs files / unavailable / a release without online play), no Program or Game files rows, the download button with both sizes, and "Keep up to date automatically" without its description. "Play with it in Settings > Game" is gone. Remove still sets Play back to Dolphin (setup.ts). Card 797 (2026-11-25): the Emissary/Dolphin switch and the auto-update switch, now "Update automatically", sit on one line under Installed/Latest, above the buttons (Open folder, Remove). Card 2026-11-26 (a player: "as a first-time user when i went to add-ons, and saw emissaryrecomp, it is confusing that there is a dolphin/emissary switch button here. I went here to enable it, but which one do i select to enable it? What does it mean to have \"dolphin\" selected when downloading emissary?"): the bar is labelled "Play Project+ with" (Settings > Game's words), its sides are **Dolphin** | **EmissaryRecomp**, and it shows only once a release is installed. The first Download on the card turns it on: when that install finishes and the release can play online, Play Project+ with becomes EmissaryRecomp (not while the game is open; an update or Prepare game files leaves the choice alone).
+
+**Settings > Game**: "EmissaryRecomp is a recompiled version of SSBB for native compatibility. Experimental. "Other Games" still use Dolphin." ("Until it is set up, Play uses Dolphin" and the replays exclusion are gone.)
+
+**Play before it is set up** (`use_play.ts`, `emissaryNeedsSetUp`): with Play Project+ with = EmissaryRecomp and nothing installed (or its game files missing or being extracted), Play (and a room, Direct or queue hand-off, which go through it) opens EmissaryRecomp's popup (`emissary_dialog.tsx`): Project Punch's popup, the same layout and words ("You do not have it downloaded.", Download, the progress with Cancel, then Play vN). An installed release downloading its update is not this: main waits for it as before (§12). Other fallbacks (a release without online play, an update that failed) keep the toast.
+
+**Progress** (`sidebar.tsx` `EmissarySetupStatus`): while Play is set to it, its download or extraction shows in the sidebar's set-up slot, as P+'s first set-up does: "Downloading Emissary N%" by the bytes that came over the network (unpacking stays full), then "Extracting game files N%". The card and the popup show the same job.
+
+**Update** (`use_emissary_update.ts`, Sarah's board 2026-12-01: "there should be the update feedback on the left, like there is for a normal brawl online update-- it should say emissary though"): while Play is set to it and a newer release is out, downloading or downloaded, the same slot holds the launcher update's button with "Emissary" before the versions: "Update" / "Emissary v0.7.6 → v0.7.8", "Update 43%" while it downloads (Play's own update before a start, the auto-update, the game's Update Now or this button), the ring with that tooltip when folded. A click downloads it (staged while the game is open); a release already downloaded and waiting for the game to close opens Settings > Add-ons instead. A failed download is a toast with the card's error. The launcher's own update and Dolphin's set-up steps come first; after the download, Play's remaining steps say "Updating Emissary".
+
+**The way there glows once** (`use_emissary_hint.ts`, localStorage `EMISSARY_ADDONS_SEEN`): until Settings > Add-ons has been opened on this computer, the sidebar's Settings button (or the folded tools' menu button), then Settings' Add-ons entry, then the card (on that first visit) glow in the profile hint's gold; a new install or an update to this launcher starts with it unseen. Not on a computer without releases (an Intel Mac).
+
+**In the recomp** (EmissaryRecomp `brawlonline/ux`): in the build with Brawl Online's core, F10's options menu has Resume, Graphics, Audio, Controls and Quit Game only: the recomp's own Online, Gameplay (fast-forward, fast menus, save states), Cheats, Mods and System (its updater and restart) are left out, and nothing restarts the program in game (a restart was a new process the launcher didn't know, started without the core's stop). The game always runs at its own speed there (fast menus off). The title card never says "Press Enter to start!" (no press was needed or read: it lifts by itself once the boot shaders are ready); while they compile it says "Compiling shaders... N to go". The game always boots widescreen with the core (SCGetAspectRatio = 1): F10's "Original 4:3" is the plugin's picture shape as on Dolphin, and a 4:3 aspect_mode saved in game can no longer boot the game's Wii aspect at 4:3 (the screen KO desync of 18e14c7a); the "after a restart" note is gone with it. ImGui's display-scale crash fix (e84faa8 from `brawlonline/modes`) is in.
+
+**Any screen shape, for real** (Sarah, 2026-11-24: "i'd fix the bug, instead of limiting to 16:9. obviously the game camera needs to stay 16:9"). A 4:3 picture squeezed P+'s menus into ovals, and so did every shape but 16:9, in matches too (Fill Window at 21:9 stretched them). Two breaks, both fixed: the core's standalone compat had no presenter (`core/compat/src/Compat.cpp` `g_presenter` was null), so GameBridge's PutAspect always told the plugin 0 and it drew Brawl's own 16:9; and the recomp's GX HLE sent GXSetProjection to Aurora at once and kept nothing in the guest's GX state, where the plugin changes the projection (the SDK sends that state with the next primitive), so the change never reached the picture. The recomp (`brawlonline/ux` 06ab751) now keeps the projection and the viewport in the GX state as the SDK does and sends the GX state's projection to Aurora before each draw when it changed there. The cameras stay 16:9 on every machine; only the six numbers in the GX state differ, as on Dolphin. Checked with replay 004.brep through the core's playback at 4:3 and at 21:9 Fill: every frame's checksum matches (6,558 each), the stage drawn in proportion with more above and below or at the sides, the ONLINE menu's buttons round. Screenshots: `run/artifacts/emissary-ux/2*.png`. A release needs the core lock moved past this commit (brawl_online.lock). The card in E:\emissary\live has a pre-v12 plugin (LOCAL 0xF4, no shape field): tests of this need the current PPOnline.rel on the card.
+
+## 14. Video settings (board card 774; recomp `brawlonline/video-settings`, 2026-11-24)
+
+Sarah picked these from Melee Unlocked's Video page (github.com/Hero88go/melee-unlocked, GPL-3: the ideas, none of its code): anti-aliasing and anisotropic filtering, quality presets with defaults from measurements ("DEFAULTS MATTER MOST": a first-time player changes nothing), V-Sync that turns itself off on a G-Sync/FreeSync screen, and sharpening/brightness/contrast/vibrance in the present pass. All of it is display only: nothing reaches the game's memory, so players' choices can't desync. Checked: recomp-vs-recomp Direct sets (two switching resolution, MSAA, anisotropy and bloom live every 7-9 s on both sides, one on the first-start defaults; 34,855 checksums) and a crossplay set against Dolphin with the recomp at 4K, 8x MSAA, 16x anisotropic, sharpening 60%, brightness +10, vibrance +20 (10,047 checksums), 0 mismatches.
+
+**Options (F10) > Graphics**, in order: Display, **Quality** (LOW / MEDIUM / HIGH / ULTRA, CUSTOM once a row differs), Resolution, **Anti-aliasing** (OFF / 2X / 4X / 8X MSAA), **Anisotropic filtering** (1X-16X), Aspect ratio, Frame rate, **V-Sync** (AUTO: OFF / AUTO: G-SYNC / AUTO: ON / ON / OFF), Bloom, **Sharpening** (0-100%), **Brightness**, **Contrast**, **Vibrance** (-50..+50), then the rest as before. Every row applies at once (MSAA at the next frame boundary). New text, for Sarah's review: Quality's hint "Sets resolution, anti-aliasing, texture filtering and bloom together."; V-Sync's hint is the original one alone (its added "Auto: off on a G-Sync or FreeSync screen." went when auto became off everywhere); the anti-aliasing and anisotropic hints are Dolphin's own; the picture rows reuse the volume rows' "Left and right change it."
+
+| Preset | Resolution | MSAA | Anisotropic | Bloom | GPU ms/frame, RTX 4070 |
+|---|---|---|---|---|---|
+| Low | 1x (480p) | off | 1x | off | 0.32 |
+| Medium | 1.5x (720p) | off | 4x | on | 0.37 |
+| High | 2.25x (1080p) | 4x | 4x | on | 0.61 |
+| Ultra | 4.5x (4K) | 4x | 16x | on | 2.55 |
+
+Every preset keeps 60 FPS (the in-between frames are experimental and cost a frame; card 771's Predict mode may change that). **First start** (no resolution, MSAA or anisotropy in Config.toml, as the launcher's Config.toml has none): Low on an integrated GPU or one with under 3 GiB of its own memory, else High. Aurora reads the device's type and memory from Vulkan itself (SDL_GPU passes neither on), so `GraphicsInfo::Integrated()` (and the 1080p cap for integrated GPUs of 2026-11) now works on Windows and Linux too, not only Apple silicon.
+
+**Measurements** (Windows' per-process "GPU Engine" 3D utilization during a recomp-vs-recomp set, each setting 9 s; the GPU's own time per 60 Hz frame, for the game picture): 480p 0.32 ms, 720p 0.37, 1080p 0.47, 1080p + 2x/4x/8x MSAA 0.59/0.61/0.94, 1080p + 16x anisotropic 0.47 (free), 1440p + 4x 1.08, 4K 1.38, 4K + 2x/4x/8x 1.98/2.55/~4.0. Most of the low end is fixed work (copies, bloom passes), not pixels. No weak GPU could be measured: the 9800X3D's integrated Radeon is off in the BIOS (Windows lists only the RTX 4070). An integrated GPU has roughly 1/6 (Radeon 780M) to 1/40 (older Intel UHD) of the 4070's bandwidth and compute, so Low (~2-13 ms) fits everywhere, High (~4-24 ms) not on the weakest: hence Low for integrated.
+
+**Anti-aliasing:** aurora already drew the EFB multisampled and resolved it at the end of every pass (before every EFB copy and the display copy); only the setting was missing. A change rebuilds the render targets at the next frame boundary (as a window resize does) and queues the cached pipelines again at the new sample count (pipeline_cache.bin records keep the count they were drawn with; the boot prewarm also queues them at the current count). Two things can't work multisampled under SDL_GPU (it can neither sample nor resolve a multisampled depth target): an EFB depth copy keeps its last contents (logged; it used to end the game) and depth peeks return nothing (logged). Neither showed up in Brawl across the test sets' stages.
+
+**Anisotropic filtering** works like Dolphin's enhancement: every mipmapped, linearly filtered texture gets it (with linear mip blending), whatever the game asked for (before, aurora's fixed 16x applied only where the game itself asked for anisotropy).
+
+**V-Sync, AUTO** (a fresh Config.toml says `vsync = "auto"`; `true`/`false` are the player's own choice): **off on every platform** (Sarah's board, 2026-11-25: "if gsync is not detected, vsync should default to OFF, on all playforms for the recomp"; until then auto was on unless G-Sync was detected), except on a screen that follows the frames when the frame rate reaches 96% of its refresh (it would tear there), which turns it on. The row shows AUTO: OFF, AUTO: G-SYNC (off, G-Sync detected) or AUTO: ON. Detection (runtime/src/display_refresh.cpp, Windows): a thread samples D3DKMTGetScanLine for the window's screen ~300 times a second; a fixed-refresh screen is in its vertical blank ~5-14% of the time (the LG windowed), one that follows 60 frames at 144 Hz ~60% (the AORUS borderless with FreeSync: 55-66%; the LG read 72-73% while another program drove it fullscreen with G-Sync); two one-second windows in a row decide. A windowed game is composed by DWM and can't tear either way. Screens under 75 Hz stay "unknown" (V-Sync stays off), as does every screen on macOS and Linux (no detector there). With V-Sync on, the present mode is now **Mailbox** when the swapchain has it (else Fifo, as before): no tearing, and a frame waiting for the screen is replaced by a newer one instead of queueing behind it. Measured present-to-screen (PresentMon, replay 001): windowed on the LG at 240 Hz, Fifo and off are the same (DWM composes both; p50 ~7 ms on a quiet desktop); borderless on the AORUS (independent flip, FreeSync) p50/p95: Fifo 1.86/3.23 ms, Mailbox 1.58/3.24, off 1.34/4.24, auto (off once detected) 1.10/2.41. A fixed-refresh fullscreen screen, where Fifo's queue costs most, was not available here (both fullscreen-capable screens run G-Sync).
+
+**Frame rate above the screen's refresh** (Sarah's board, 2026-11-25: "many people say they're stuck at 120fps with vsync on or off on recomp"; "isn't it like, fine for the fps to go above their refresh rate???"): since card 805 the inserted frames were held to the screen's whole refreshes per game frame, so every 120-179 Hz screen (144 and 165 Hz monitors) played 180 and 240 as 120. Recomp d450ff2 (brawlonline/windows-build) keeps that cap only where a present waits for the screen (macOS, which presents on the game's thread, and Fifo); elsewhere a screen slower than the setting gets every frame at its own time and shows the newest at each refresh (240 on 144 Hz: ~144 different pictures instead of 120), as a game running uncapped does. The game itself reads input and runs at 60 either way, so this is smoothness only, not latency. Measured: 240 on the AORUS at 120 Hz presented 120 a second before, 236-240 after, game at 60; with Fifo the cap still applies.
+
+**Display EXCLUSIVE's refresh** (bug report #419, LUCA#19, v0.7.8, RTX 3060 + Samsung Odyssey G40B 240 Hz with G-Sync, V-Sync off, Interpolate 120: "If i play the recomp version above 60FPS, my monitor always gets weird flickering issues bc of Adaptic-Sync ... only a issue with this recomp"): exclusive fullscreen switched the screen to the mode closest to the frame rate, 120 Hz for 120 frames a second, so the frames (117/s presented in their log) came at the fastest refresh the screen can follow; there a G-Sync / FreeSync screen goes in and out of following them and flickers, where other games leave it at 240 Hz far above their frames. Aurora `window.cpp` `multiple_refresh_mode` now takes the fastest mode at the desktop's size, up to the desktop's own refresh, that is a whole multiple of the target (239.76 counts as 2 x 120), and falls back to the closest one only when none is: on a 240 Hz screen 60, 120 and 240 all keep 240 Hz (a fixed-rate screen still shows each frame an equal number of refreshes), on a 144 Hz one 120 still takes 120 Hz and 180 takes 144. Checked by listing what the old and new rules pick on this PC's four screens (the LG 240 Hz: 60/120 -> 239.97 Hz, was 59.95/120); the flicker itself can't be seen from here.
+
+**Display EXCLUSIVE never above the desktop's refresh** (bug report #429, LAMP#56, v0.7.9, Linux Mint 22.3, GTX 1060 3GB, a 1920x1080 screen: "my monitor turned off when enabling a setting on emmisary. i think it was the refresh rate option and my monitor could not display that so it black screened and i had to restart because it does not auto revert to a lower refresh rate"): with Frame rate 120 FPS they picked Display FULLSCREEN; the screen lists no 120 Hz mode at that size, so the fallback took SDL's mode closest to 120, `Exclusive fullscreen requested at 1920x1080 60.010 Hz`, the screen went black and the game ran on unseen until they closed it (exit 0 about 50 s later; the screen came back with the desktop's mode). Both rules could go above the desktop's refresh (the multiple's ceiling was the target's, and SDL's closest mode has none), yet the desktop's mode is the one mode the screen is known to show: the system lists modes it may not (an EDID timing the cable or the screen can't carry, or one a hair faster, 60.010 next to 60.000). Aurora `exclusive_mode.hpp` `pick_exclusive_mode` now looks only at modes at the desktop's size no faster than its refresh: the fastest whole multiple of the target, else the closest to it, else the desktop's own mode (which also wins ties). A 240 Hz screen still keeps 240 Hz for 60 and 120, a 144 Hz one still takes 120 Hz for 120; a screen whose desktop runs at 60 stays at 60 whatever the frame rate, so a faster screen needs its desktop set to its refresh first. The log line names the desktop's refresh as well. Their log doesn't say the desktop's refresh, so whether 60.010 Hz was faster than it is inferred, not seen. Checked by `aurora-main/tests/exclusive_mode_test.cpp` (the #429, #419 and 144 Hz lists) and by compiling `window.cpp` with the build's flags; the exe was not built or run. The saved `display_mode = "exclusive"` goes black again at their next start on v0.7.9; F11 there switches to a window without seeing the screen.
+
+**Even frames on a G-Sync / FreeSync screen** (bug report #428, LUCA#19 again, v0.7.9 with the fix above: still flickering with Vulkan and Direct3D 12, at any frame rate, "by far the worst" at 60, gone with Adaptive-Sync off in the monitor; their three logs: Exclusive at 239.76 Hz, the screen detected as following the frames each time, one run at 61 fps with offline matches): on such a screen each refresh lasts as long as the gap since the last picture, so uneven gaps change the picture's brightness frame to frame, which is VRR flicker. Only a match's frames were held to their due time (the present hold of section 23); in the menus and offline play every frame showed the moment it was sealed, a few milliseconds early or late with what that frame cost, and Interpolate's slots started from the seal even in a match. Now `vi.cpp` gives every live frame its due time while `DisplayRefresh::VariableRefresh()` is 1 (menus and offline play as well; fixed-rate and undetected screens are unchanged, so offline latency there is the same), and Aurora starts Interpolate's slots from the held time when the frame has a due time, as Predict's. The cost on such a screen is the hold's (about 1 ms offline, where frames are seldom late). Checked by compiling the two files with the build's flags; the full exe was not built or run, and the flicker can't be seen from here.
+
+**Picture adjustments** (aurora `draw_present_picture`): the game picture's draw into the window (not the menus over it) goes through a second pipeline while any adjustment is set: contrast-adaptive sharpening over the four neighbours on the coarser of the picture's and the window's pixel grids, then brightness, contrast and vibrance (saturation that lifts dull colours more) in the game's gamma space. Neutral settings use the plain copy.
+
+**Config.toml `[video]`:** `msaa` (1/2/4/8), `anisotropy` (1/2/4/8/16), `sharpening` (0-100), `brightness`/`contrast`/`vibrance` (-50..50), `vsync` (`"auto"`, `true`, `false`). **Test hooks:** `BRAWL_VIDEO_SWEEP="scale:msaa:aniso:bloom,..."` (+ `BRAWL_VIDEO_SWEEP_SECONDS`) steps through settings over the matches, logging QPC and pid; `BRAWL_OPTIONS_TAB=1:9` opens a tab with a row picked; `AURORA_CAPTURE_PRESENTED=1` makes shots.txt captures the presented picture; `AURORA_GFX_FLAGS=fifo` keeps Fifo for V-Sync; `BRAWL_LOG_VRR=1` logs every detector window. Screenshots and before/after crops: `run/artifacts/emissary-video` (local, ignored).
+
+## 15. Dolphin's controls (2026-11-24; recomp `brawlonline/dolphin-controls`)
+
+A player on Discord: the recomp's Controls page "is pretty limited and I can't put my layout like I have on dolphin. For example letting me add multiple buttons or combinations to a stick axis ... I use this for diagonal cstick while playing on keyboard." Sarah: "most people have their controls and are familiar with dolphin. dolphin's ui is probably difficult to repeat for every wii controller ever. there should be an option to open the dolphin controls menu and adjust it while you're already in the recomp."
+
+**What the recomp plays.** With Brawl Online's core on, the recomp reads the netplay User folder's `Config/GCPadNew.ini` (the file Dolphin's Controllers window writes) and Dolphin.ini's `[Core] SIDevice0-3`, per GameCube port:
+
+| Dolphin.ini SIDevice | The recomp's port |
+|---|---|
+| 6, standard controller | Dolphin's GCPad for that port: any device line, every expression (`|`, `&`, `!`, functions, backticked names), sticks with modifier and range, dead zones, calibration and gate, mixed triggers and their threshold, Always Connected, Rumble/Motor |
+| 12, GameCube adapter (Dolphin's default) | the recomp's own reading, as before (the adapter reaches it through SDL): each controller's own stick and trigger bytes, less its origin, as Dolphin's adapter gives them (below) |
+| anything else (None, ...) | no controller |
+
+**The adapter's values (2026-11-26, recomp 64b2a12).** A box controller player (Brawl Online board: "modifiers don't seem to work on emissary or the coordinates are not the same ... shieldrop / pivots"): SDL's GameCube driver stretched each axis from the range it had seen (128 +-88 at first) to the whole range, and aurora's dead zone (8000 on each axis alone, about 21 of 127) zeroed the small components, so (-7, -56) reached the game as (0, -81) and 80 as 116. Now the vendored SDL sends the Wii U mode adapter's bytes as (byte - 128) * 256 and marks the joystick (`WiiCompiled.gamecube.raw_axes`, aurora cmake/AuroraSDL3Patches.cmake), and aurora's PADRead (pad.cpp `read_gamecube_raw`) gives the game those bytes with no scaling or dead zone, less the origin taken 50 ms after the controller shows up, clamped as the SDK's PADRead does. Remapped axes, PC mode adapters and an SDL without the patch read as before.
+
+Without a GCPadNew.ini (Dolphin never saved one) the recomp keeps its own controls. Real Wii Remotes are still the recomp's own (WiimoteNew.ini's emulated Wii Remotes are not read). The input gate is Dolphin's: the controls count while the game window has focus, or always with `[Input] BackgroundInput = True`.
+
+**How: Dolphin's own code, not a copy of its behaviour.** core/standalone builds `brawl_online_dolphin_input` (`BrawlOnline/DolphinPads.h`, `core/compat/input/`) from Dolphin's sources as they are: Core/HW/GCPadEmu.cpp (P+'s GCPad, its stick ranges too), InputCommon's ControlReference (the expression parser), ControllerEmu (sticks, buttons, mixed triggers, numeric settings), ControllerInterface (devices, ids, the devices-changed hook), and on Windows its DInput (keyboard and mouse, joysticks), XInput and force feedback, and its WGInput (Windows.Gaming.Input) in `core/compat/input/WGInput.cpp`: Dolphin's WGInput.cpp with the C++/WinRT calls written out over the WinRT ABI headers llvm-mingw does have (combase.dll looked up at start), the same device names (`WGInput/0/Xbox One Game Controller`), controls, motors and hot-plug events; left out are the SimpleHaptics outputs of controllers without IGamepad and the Battery input. As in Dolphin, WGI reads nothing while the game's window is not in front (bug report #352: a player's Dolphin controls on a `WGInput/` device read nothing in game before this, while the recomp's own menus, on SDL, worked). Only what Dolphin does around them is new: InputConfig::LoadConfig's read (no per-game profiles), Core::UpdateInputGate's gate, a reload when GCPadNew.ini or Dolphin.ini change. SDL gamepads are Dolphin's SDL Gamepad class (SDLGamepad.cpp, the same SDL 3) over the recomp's SDL: Dolphin's SDL backend runs SDL on its own thread, which would take the recomp's events, so `SyncSdlDevices` compares SDL's joystick list instead (twice a second). Stand-ins for what core/standalone leaves out: Common/HRWrap.h without C++/WinRT, the DSU client (off), WiimoteReal, Core/Host.h's two focus questions. MinGW's xinput.h lacks XINPUT_DLL (set to xinput1_4.dll). Dolphin's Common/CompatPatches.cpp is in too. EZFRD64.DLL, the force feedback driver that comes with cheap third-party gamepads (`C:\Windows\USB_Vibration`), keeps pointers to its own heap in 32 bits, so its winmm timer thread crashes once that heap is above 4 GB, as it always is in a 64-bit process with high-entropy ASLR (bug report #367: 0xc0000005 in EZFRD64.dll seconds into every start, once DInput force feedback loaded the driver). Dolphin.exe installs the patch (the DLL's HeapCreate import made to reserve its heap below 4 GB) from MSVC's `.CRT$XCZ` start-up; with llvm-mingw, DolphinPads.cpp calls EnableCompatPatches from its own start-up, before SDL or the devices can load the driver. SDL 3.4 turns off its own DirectInput force feedback when it finds the DLL. The recomp's sparse fetch (tools/fetch_brawl_online.py) now takes `dolphin/Source/Core/InputCommon/` and Core/HW/GCPadEmu.*; a core from before this has no library and the recomp keeps its own controls.
+
+**In the recomp:** the runtime's pad read (hle/input/pad.cpp ReadLocalPads, after aurora's PADRead and the runtime's bindings) passes the four ports to `BrawlOnlineCore::ApplyDolphinControls`; the core side (`brawl_online/brawl_online_dolphin_controls.cpp`) reads Dolphin's devices at most every 4 ms. The game's motor command goes to the port's Rumble/Motor (GCPad::SetOutput) for a port Dolphin drives. The log says `[brawl-online] Dolphin's controls: on (Config/GCPadNew.ini)` and each port's SIDevice and device line.
+
+**Dolphin's window over the game.** The launcher passes `BRAWL_ONLINE_DOLPHIN` (the netplay Dolphin's executable) with the recomp's start (manager.ts `_launchEmissary`). F10 > Controls then has **Controllers** / OPEN, which starts `Dolphin.exe -u <netplay User> --controllers`, as the launcher's own "configure controllers" does; the row is greyed while that window is open. What it saves (on each change and when it closes) counts within a second, in game. On a port Dolphin drives, Controls shows Player, Vibration, Controllers and Wii Remotes only (the recomp's own keys and buttons would do nothing there), and Player's hint names Dolphin's device ("Controller on this port: DInput/0/Keyboard Mouse.": the existing words without "Every pad is set up automatically."). New text for Sarah's review: the row's name "Controllers" (Dolphin's own name for that window's button); "OPEN" is the other OPEN rows'.
+
+**Checked:** `brawl_online_dolphin_pads_probe --selftest` (core/standalone) plays scripted keys through a GCPadNew.ini as Dolphin writes it: the player's layout (O on both `C-Stick/Up = I | O` and `C-Stick/Right = L | O`) gives the C-stick at 193,193 for O, the same as I and L together, 220 for one direction (C gate 0.7221); the modifier at 50% halves the control stick (229 -> 178); A + Start, L digital and analog, `` `1` & !LSHIFT `` on analog L; nothing without focus; an edit saved while it runs is read. On this PC the probe lists Dolphin's `DInput/0/Keyboard Mouse` and reads Sarah's netplay GCPadNew.ini (adapter on every port: the recomp's own reading). The window: started over a scratch User folder with the launcher's arguments, a second open refused while it showed, its save read again after it closed. In the recomp (a scratch User folder with SIDevice0 = 6 on `DInput/0/Keyboard Mouse`, C-Stick Up and Right also on the constant `'1'`): `Dolphin's controls: on`, port 1's C-stick at 193,193 as in the probe, and F10 > Controls as above (`run/artifacts/emissary-dolphin-controls`). A bare `1` in an expression is the keyboard's 1 key, in Dolphin too; a constant is `'1'`. `BRAWL_LOG_DOLPHIN_PADS=1` logs each port's pad when it changes.
+
+## 16. Updates while it runs (2026-11-26)
+
+Sarah's board, watching a player's stream: "im pretty sure their recomp client got the update automatically? but like, they were confused on how to even update." Then: "it checks every 30 minutes. so they could be running an older build for over 30 minutes? that's unlike brawl online, where games contact the server and the server tells them ... instead of routine checks every 30 minutes, your calls to the server also have the server respond and tell you if you're on the right version ... a mild dismissable toast in the corner telling them to update, text could say "Update Available\nv0.7.0 -> v0.7.1" and they can click "Update Now" or hit the x in the corner ... we could keep the automatic update work when they have it enabled and they close out the game even if they dismissed the prompt. i honestly don't think they should be allowed to open the game on an older emissary recomp version, even with auto updates off." And "under play seems good".
+
+What confused players before: a release with a newer core made mm refuse the recomp with "Close Dolphin and update to 0.2.10", the wrong program and the core's version, which a recomp player never sees (its own is v0.7.x).
+
+**The server tells the game.** mm reads the latest release every minute (with the last answer's ETag, so an unchanged release costs nothing of GitHub's 60-an-hour limit) and keeps its tag. A recomp older than it gets `emissary-update {version}` on its online connection, as it comes online and as soon as mm reads a new release (`docs/rooms-protocol.md`). That is one small message per running recomp per release over a connection that is open anyway: less than any poll (a launcher asking every 30 s would be 120 requests an hour per player, and GitHub would refuse it after 60), and sooner. mm's refusals for an outdated core now say "Close Emissary and update to v0.7.3".
+
+**In the game** (core/ui `OnlineChatUI.cpp`, so both engines' builds have it, though only a recomp is told): a small box in the bottom-right corner of the picture, "Update Available", "v0.7.1 → v0.7.2" (the running engine's version and the new one), an **Update Now** button and an X. Only while the game is idle (menus, a character select, a room between games): never in a match, a search or a set. The X hides it until a newer release; the auto-update still applies the release when the game closes. Update Now turns into "Updating" (disabled) and writes the time into `game-status.json` (`emissaryUpdate.requested`, `docs/rooms-game-interface.md`).
+
+**The launcher** (`dolphin/emissary/update_watch.ts`, read every 2 s while the recomp runs):
+- A version the game heard of that it hadn't: GitHub is asked at once, and with "Update automatically" on, the release downloads beside the game (staged), as the 30-minute check would have later. It applies when the game closes, or at the next room / Direct / queue click while it's idle, as before (§12).
+- Update Now: the release is downloaded if it isn't yet (waiting up to 10 minutes for GitHub to list it: its cache trails mm by a minute), then the game is closed as soon as it is idle (`closeEmissaryForUpdate`), and the renderer's Play starts the new version (`emissary_relaunch`, so Play's progress and fallbacks show as for a click). A game the player closed meanwhile is left closed (the staged release applies); one that stays busy for 10 minutes is left running.
+- An Update Now older than 2 minutes when the launcher first reads it (the launcher started after it) is left alone.
+
+**Never an old version at start**: Play already asks for the latest release (when the last answer is over a minute old) and downloads a newer one before the game starts, whatever "Update automatically" says (§12, `prepareForPlay`). Only an unreachable GitHub (5 s) or a failed download starts what is installed (the latter with Dolphin, and a toast).
+
+**Home**: under the Play page's launch button, while Play plays with EmissaryRecomp, a small grey line "Emissary v0.7.1", or "Emissary v0.7.1 → v0.7.2" while a newer release is out or downloaded; it opens Settings > Add-ons (`play_page.tsx` `EmissaryVersion`). It says "Emissary" (`emissaryShort`; it said "EmissaryRecomp" until 2026-12-01); the version arrow is the launcher update button's. The line is centred one line under the button and does not wrap: release tags (`/releases/latest`, never a pre-release) are `vX.Y.Z`, 121-147 px for "Emissary v0.7.8 → v0.7.9" to "Emissary v0.10.12 → v0.10.13" under the 166 px "Launch Project+" button; staging's `vX.Y.Z-staging.<time>` tags (387 px for both) run past it.
+
+**Patch notes** for EmissaryRecomp are the launcher's changelog feed's (`docs/design/changelog.md`, "EmissaryRecomp").
+
+New strings for review: in game, "Update Available", "Update Now", "Updating" (the launcher's Play button word); mm's "Close Emissary and update to {version}" / "Close Emissary and update".
+
+The recomp gets the box with its next core pin (Push both); the launcher and mm parts work for it from their own releases (mm's new wording reaches today's v0.7.1 as soon as the server deploys).
+
+**Checked:** mm `a_running_recomp_hears_of_a_new_release` (told on hello and on a new release, not twice, not a recomp on it, a development build, a platform without a download or a Dolphin; the refusal's words) with the versions tests; core `RoomMessages.EmissaryUpdate` (the version is `v` and digits only) with the Rooms / chat / quick chat tests; launcher `update_watch.test.ts` (download on a new version with auto-update and not without, Update Now downloads, waits for GitHub, closes once idle and plays again, gives up on a busy game, leaves a closed game and an old request alone); the box captured in a windowed harness Dolphin (D3D11, 1280x720) with the harness op that stands in for mm's message (`rooms_request op=emissary_update version=v0.7.2`): shown on the menus, gone with the screen set to a match and back after it, Update Now turns it to "Updating" and writes `requested` into game-status.json, the X hides it. Our Dolphin's engine version is a commit, so there it reads "v0.7.2" alone.
+
+## 17. The options menu, a UI pass (2026-11-26)
+
+Sarah's board: "take a full ui pass on the emissary in-game ui. the settings are all right, the ui is just a little janky. overflows, the volume is annoying to use on mouse / keyboard, it needs to support controllers, and it just looks low res / low quality. it should keep the emissary colors and theming." Recomp `brawlonline/windows-build` f697a9f (merge of `brawlonline/ui-pass` 0b5c904; local, not pushed, staging not rebuilt): `runtime/src/netplay/menu_kit.h`, `settings_menu.inc`, `settings_video.inc`, `settings_overlay.cpp`. Same rows, same words, same navy / orange / gold plates.
+
+**Sharp at any size.** The menu drew Brawl's bitmap fonts (font_melee's 20x24 cells, font_hira's 32x32) scaled 2-4x in a 1080p-1440p window: the blur. Its text is now TrueType, drawn by ImGui's FreeType at the window's own pixel size: **Barlow Condensed** Black Italic for the title, tabs, buttons and values (brawlonline.net's own headline face, `website/assets/fonts`), SemiBold for row names and the footer, **Noto Sans** (already shipped for the chat) for the explanations and for any letter Barlow lacks (Noto Sans JP after it). The two Barlow files (OFL 1.1, Google Fonts) are in `runtime/assets/brawl_online/`, copied into `Sys/Resources` with the title card's art; a build without them draws with the game's fonts as before. Plate edges grow with the window (they were 3 pixels at any size). The notices, "N shaders compiling" and the FPS box use Noto Sans too (they were ImGui's 13-pixel bitmap font, scaled).
+
+**No overflows.** The layout fits 1000 x 480 units of the window (it was 960 x 470, so at 16:9 the slanted plates and the footer ran off both sides). Row names shrink to the space left of the value column; values to their column; the explanation under the list wraps in two lines and gets smaller rather than losing its end (a third line was dropped); the focus outline follows the plate's slant (it was a blinking rectangle around a slanted plate); the scroll bar no longer touches the rows' arrows. Checked at 800x600, 1280x720 and 2400x1350.
+
+**Value kinds.** Each row's value is drawn as what it is: ON / OFF a switch, a slider a track with a knob (brightness, contrast and vibrance fill from the middle), a choice its value between ◀ ▶ arrows, a button (OPEN, a key or button binding) a small plate. The words are the rows' own.
+
+**Sliders with a mouse or keyboard.** A click on a slider's track sets the value there, and it follows the mouse while held; it is saved when let go (before: any click on the row moved it 5% toward the side clicked, and the bar could not be dragged). Enter / A on a slider no longer raises it a step. A click on a choice's ◀ or ▶ steps back or forward; elsewhere on its row it steps forward as before. A held direction (keyboard or controller) repeats, faster after a second (Master volume from 100 to 0 in about two seconds).
+
+**Controllers.**
+- **Hold START for a second** opens the menu, outside a fight (a GameCube controller has neither Home nor Back; in a fight the game would stand still while the menu is open, so there it is F10 / Escape / Home as before). The START that opened it is not also a press in it.
+- **START closes** it, as it leaves a game's pause (it was A's twin). A chooses, B goes back (d84fe4d's mapping).
+- **L / R** (shoulders or triggers past half; a GameCube controller's Z is not R) go through the Graphics / Audio / Controls tabs from anywhere in the menu; the header shows L and R beside the tab's name while a controller was used last.
+- **The footer shows the controller's buttons** (A, ◀▶, B, START) or the keyboard's keys (ENTER, ◀▶, ESC, F10), whichever was used last, with the old words: choose, change, back, close.
+- Controllers are read while the menu is closed too, so a button already held when it opens is not a press.
+
+New text for Sarah's review: the title card's hint "F10, Home or hold START = options" (was "F10 or Home = options"); the footer's "START close" (was "F10 / Home: close"; F10 and Home still close it).
+
+**Checked** on a local build of `brawlonline/ui-pass` started without the core (`BRAWL_OPTIONS_TAB`, which now also opens on the title screen): Graphics (top and scrolled), Audio, Controls at 1280x720, 800x600 and 2400x1350, captured with PrintWindow; a virtual Xbox 360 pad (ViGEm + vgamepad, focus check bypassed in a throwaway build since the test task cannot take the foreground): START held at the title opened the menu (and the title took the press, as Brawl does), R went to Audio, the d-pad into its rows, START closed it. Not checked: a real GameCube adapter, macOS / Linux builds, the core build in an online game (the menu code is the same; only its tabs differ).
+
+## 18. Cracks in skinned models with in-between frames (bug report #358, 2026-11-26)
+
+LILL#469 (v0.7.1/v0.7.2, Predict at 120/240): "some models (like squirtle) have a tearing issue on the models, as if the polygons has gaps. it also is visible on kirby as well". Reproduced on v0.7.2 with Predict 240: Squirtle's head split in two across his face, the Final Destination edge through his shell, only in the inserted frames (interpolation off had none).
+
+**Cause.** g3d loads at most 10 matrices a draw, so a skinned body is several draws whose seams use the same bones. Aurora's frame interpolation already paired those draws by matrix content, but Predict decided per draw whether to carry the motion forward and glided each draw by the median of its own matrices, so two pieces of one surface were drawn up to most of a frame apart. Interpolate had a smaller form: a draw with an unresolved matrix showed the newest pose while its siblings showed the in-between one.
+
+**Fix** (recomp `brawlonline/bug358` 9109dc5, merged into `brawlonline/windows-build` 235b3f0): draws that share a matrix are one unit; a unit duplicates as a whole, and Predict decides once per unit (pooled hold gates and median step, one glide).
+
+**Checked** with a Squirtle vs Kirby match on Final Destination recorded at 240 pictures a second, counting stage pixels inside Squirtle: v0.7.2 cracked in 100 of 2621 and 32 of 2025 frames, the fix in 0 of 1979 (Predict) and 0 of 1965 (Interpolate). Predict holds ~19% of draws there instead of ~13% (a whole mesh holds when one piece would have). Kirby was not measured on his own. Ships with the next EmissaryRecomp release.
+
+## 19. Direct3D 12 on Windows again (2026-11-26)
+
+Board card: "EmissaryRecomp: Direct3D 12 on Windows again (SDL_GPU's D3D12 backend, shaders to DXIL)" (Sarah 2026-11-24: "we can save d3d12 for later"). Until 2026-11-19 the recomp drew through Dawn and started on Direct3D 12 first on Windows (v0.6.0 still does). kalomaze's 493d122 / 8d17a3a replaced Dawn with SDL_GPU (most of the 40-51 -> 60 fps win), and the run-time generated GX shaders came out as MSL or SPIR-V only, so Direct3D 12 could not start: the Graphics API row's DIRECT3D 12, and Automatic's first choice, quietly ended on Vulkan. Fixed in recomp `brawlonline/d3d12` 6740e59, merged into `brawlonline/windows-build` c8bb8fe (local, not pushed, staging not rebuilt).
+
+**How.** The SPIR-V glslang already makes goes on through SPIRV-Cross to HLSL (shader model 5.1) and through Windows' own `d3dcompiler_47.dll` to DXBC (aurora `lib/gpu/shader_d3d12.cpp`). A SPIR-V descriptor set is already the register space SDL_GPU's D3D12 root signatures use and a binding the register, and SDL_GPU flips Vulkan's viewport, so the shaders change in nothing else. Nothing is shipped for it (d3dcompiler_47 is part of Windows 10 and 11, Windows on ARM too). DXC (DXIL) is there behind `AURORA_GFX_FLAGS=dxc` with `dxcompiler.dll` + `dxil.dll` beside the program, but not shipped: ~21 MB for compiles only ~20% faster.
+
+**First-use stutter, and the cache.** Compiling HLSL is the cost Vulkan doesn't have. The same 720 GX shaders on one thread: FXC 22.6 ms mean (p90 54, p99 76 ms), DXC 18.0 (p90 32, p99 42). In a match, pipelines built on the workers took 65-67 ms each on Direct3D 12 against 6.6-7.6 ms on Vulkan (whose NVIDIA driver keeps its own cache). So every Direct3D 12 shader is kept in `Cache/shader_cache_d3d12.bin` (keyed by the SPIR-V, the format and a cache version): with it warm, pipelines took 5.9-7.9 ms, Vulkan's time. A PC pays the compile once per shader; "Hide first-time shader hitches" (on by default) skips a draw meanwhile, as on Vulkan. The pipeline cache (configurations) is the same file for both backends.
+
+**Which one starts.** Automatic is now Vulkan, then Direct3D 12 (it was Direct3D 12 first, which never started): Vulkan is what every release since v0.7.0 played on and builds new shaders ~10x faster on a cold cache; Direct3D 12 is the fallback for a PC whose Vulkan can't start (no driver, older Intel graphics, Windows on ARM's), and the Graphics API row (Options > Graphics, "Takes effect after a restart") picks it by hand. Checked with no Vulkan driver (`VK_DRIVER_FILES` at nothing): "Failed to create the SDL_GPU device (vulkan)", then Direct3D 12. On Direct3D 12 the first start's quality preset reads the GPU from DXGI (at most 512 MiB of its own memory = integrated). Whether Automatic should prefer Direct3D 12 on some GPUs (Intel's) is open: no such GPU here to measure.
+
+**Measured** on Sarah's PC (RTX 4070, first-start High preset, other sessions busy): GPU time per 60 Hz frame (Windows' per-process 3D engine use, two runs each) Vulkan 1.44 / 1.55 ms, Direct3D 12 1.71 / 1.64 ms. **Crossplay** with the recomp on Direct3D 12 (unranked; Direct sets through bad_wifi with 26-206 rollbacks a game and on random stages; room sets against Dolphin and recomp against recomp; cold and warm cache; DXC): 24 games, 69,610 checksums, 0 mismatches. Battlefield and Smashville screenshots match Vulkan's. Nothing a backend draws reaches the game's state here. Not checked: an Intel or AMD GPU, Windows on ARM, the merged `windows-build` (the merge was clean against three unrelated commits), a release build.
+
+## 20. A lost graphics device (bug report #365, 2026-11-26)
+
+Recomp `brawlonline/device-lost` a2613b4, merged into `brawlonline/windows-build` 556fea3 (local, not pushed, staging not rebuilt); launcher message in main.
+
+**What it is.** The driver takes the device away: a reset after the GPU stopped answering (Windows' TDR), a fault on the GPU (a read or write where nothing is mapped), or a crash in the driver or in an overlay hooked into it. Every object made on it is gone, and Vulkan does not give it back. Until now the game closed itself (recomp f5a9ef3: left alone, failed submits piled up at ~2.5 GB/s until the driver crashed it), with exit code 0, so the launcher said nothing and players saw the game close "randomly". Every device-lost report so far was NVIDIA on Vulkan (#354 RTX 3060, a GTX 1650, #364 GTX 1070 Ti, #365 RTX 4090 twice, each ~0.2 s after the match barrier, in a just-loaded stage's first frames).
+
+**Now it is made again.** None of the game's state is on the GPU: aurora makes its textures, buffers and pipelines from guest memory and the pipeline cache. So at the next frame the game thread (aurora.cpp `recover_lost_device`, at `begin_frame` after the GX thread's sync) stops the frame worker and the presenter, lets ImGui's objects, gfx and the device go, and makes them again as the start does; the GX state the game set stays (its loaded texture and TLUT objects among it) and the frames in flight are dropped. Measured: ~0.3 s on Vulkan, ~0.6 s onto a cold Direct3D 12; the next frames present at 60/s.
+- **Retry limit.** 3 new devices a run; the 4th loss closes the game with **exit code 0x4c**, which the launcher shows as "EmissaryRecomp closed because the graphics driver kept resetting. Updating the graphics driver, or closing overlays and capture programs (OBS, Overwolf, RivaTuner, Medal), can help." (new string, for review).
+- **Direct3D 12.** On Windows the second loss on Vulkan moves to Direct3D 12 (Direct3D checks every buffer read), and Automatic picks Direct3D 12 first on that PC from then on (`UserData/automatic-graphics-api.txt`; a Graphics API chosen by hand is left alone). A new device that can't be made on one API tries the other.
+- **On screen.** The Brawl Online UI shows "Graphics driver reset: recovered" or "Graphics driver reset: now on Direct3D 12" for 10 s (new strings, for review).
+- **What could be lost with it.** Images the game draws only once: Brawl renders the name tags over the fighters once at HUD load into an EFB copy that only the GPU had, so they came back as grey boxes. One-shot color copies are now also read back into guest RAM asynchronously, as a console's copy is (aurora efb_ram `keep`: up to 256 KB, 64 destinations, once in 30 frames per destination; `AURORA_KEEP_COPIES=0` off); a new device decodes them from there.
+- Objects carry their device's generation, so one of an old device still held somewhere is never released on the new one; ImGui images handed out by `aurora_imgui_add_texture` keep their pixels and get IDs of aurora's own, swapped for the current texture each frame.
+
+**Why it is lost: logged now.** At each loss (and once at the start) the recomp's console.log has the driver version, the driver's own fault report where the device has `VK_EXT_device_fault` (its description, the faulting addresses and kinds, the vendor's codes; NVIDIA 610 has it), and the other programs' DLLs in the game. #365's game had six: Overwolf's Vulkan hook, RivaTuner's Vulkan layer, Medal's Vulkan hook, OBS's hook, TikTok LIVE Studio's detour and Overwolf's OBS hook (#343, IGGY: OBS and TikTok LIVE Studio). Sarah's own PC has OBS, Overwolf and RivaTuner's in the game too, and its driver has reset under the recomp (nvlddmkm 153). Hooks around Vulkan's present are a known cause of lost devices on NVIDIA; the next reports will say whether every loss has them.
+
+**Bounds checking.** SDL left Vulkan's `robustBufferAccess` off; it is on now wherever the device has it (an SDL patch), so a shader's read past a bound buffer (aurora pulls vertices out of storage buffers by the game's indices) reads zeros instead of faulting the GPU, as on Direct3D 11 and 12 (Dolphin's D3D11 on the same NVIDIA cards loses no device). Cost on an RTX 4070, replay 004 at 4.5x and MSAA 4x (#365's settings), the process's 3D engine use, 3 runs each alternated: **4.36 ms of GPU a frame with it, 4.30 without** (+0.05 ms, inside the runs' own spread of 4.24-4.38); memory the same. `AURORA_GFX_FLAGS=norobust` turns it off.
+
+**Checked** (corpus replay 004 through the core's playback, every frame's gameplay checksum against the file's; `AURORA_TEST_DEVICE_LOST_AFTER_SUBMITS=N`, now on each of the first `AURORA_TEST_DEVICE_LOST_TIMES` devices): one loss mid-match: 6,558 of 6,558 frames in sync, screenshots with the picture, the notice and the name tags back; two losses, the second onto Direct3D 12: in sync, the file written, the next start on Direct3D 12 first; four losses: Vulkan, Direct3D 12, Direct3D 12, then the close with exit code 0x4c. **Not checked:** a real driver reset or GPU fault (so not what the fault report says), a live online session through a loss (to the session the pause is a hitch like a settings change's), AMD or Intel GPUs, the Linux and macOS builds.
+
+## 21. A lost device on Direct3D 12 (bug report #369, 2026-11-27)
+
+Recomp db94c4b on `brawlonline/windows-build` (local, not pushed, not released).
+
+**The report.** "The game kicks me out of ranked, with error code 0x1": an RTX 3060 Ti (driver 560.94) whose driver reset three times in 7 minutes (nvlddmkm 153 in the same seconds as each exit). Section 20's recovery took the first reset, on Vulkan, onto Direct3D 12, and Automatic picked Direct3D 12 first from then on. Each later reset, now on Direct3D 12, crashed with exit code 1 inside SDL3.dll, on the frame worker: `D3D12_PushVertexUniformData` (read 0x8) or `D3D12_INTERNAL_BindGraphicsResources` (read 0x0).
+
+**Why.** SDL's D3D12 backend maps a uniform buffer each time a command buffer takes one. On a removed device that Map fails, the acquire returns NULL, and the push and the bind read through it. A failed `Present` set no error either, so aurora logged "Failed to submit a command buffer: " with no text and never saw the loss.
+
+**Fixed (SDL patches in AuroraSDL3Patches.cmake):**
+- With no uniform buffer, a push or a bind does nothing (the device's commands are thrown away anyway).
+- A failed `Present` sets its error, and any error whose HRESULT is a removal (DEVICE_REMOVED, HUNG, RESET, DRIVER_INTERNAL_ERROR) ends in `[DXGI_ERROR_DEVICE_REMOVED]`, which aurora's `names_lost_device` looks for. SDL swaps the code for the removal reason, and that reason's system text doesn't say the device is gone.
+- `D3D12_Submit` no longer returns holding `submitLock` when a command list fails to close.
+- aurora's `write_buffer`/`write_texture` no longer copy into a failed map.
+
+**Test hook.** `WIICOMPILED_TEST_D3D12_REMOVE_DEVICE_AFTER_SUBMITS=N` calls `ID3D12Device5::RemoveDevice` at the Nth submit. That is a real removal, for this process only (no TDR).
+
+**Checked** on an RTX 4070: the v0.7.4 release with only SDL3.dll swapped, corpus replay 004 on Direct3D 12, the device removed mid-match.
+- SDL with only the hook crashes exactly as the report does (empty submit error, then 0xc0000005 read 0x8 in `D3D12_PushVertexUniformData`, exit code 1).
+- With the fixes, a new device comes in ~0.5 s. Two runs rebuilt onto Direct3D 12 and one onto Vulkan: while the removed device is still alive, D3D12 says "unsupported", because a process gets one device per adapter, and the other API took over.
+- Two of the three played 6,558 of 6,558 frames in sync. In the first run the playback stood still at frame 3170 after the rebuild (the game thread waiting at the playback's loop top, not in the GPU). It didn't happen again, and a run without removal passed.
+
+**Not checked:** a real driver reset on Direct3D 12, and a live online session through one.
+
+## 22. Why the device was lost: a fence released while still pending (2026-11-27)
+
+Recomp `brawlonline/fence-release` 2673c81, merged into `brawlonline/windows-build` de119c8 (local, not pushed, not released).
+
+**The pattern in the reports.** Every recomp bug zip from #343 to #370 was checked (survey: device, driver, API, settings, scene at the loss). There were 7 losses on 5 PCs (RTX 3060, GTX 1070 Ti, RTX 4090, RTX 3060 Ti on Vulkan and then on Direct3D 12, Intel Iris Xe), plus a GTX 1650 from an earlier board card.
+- All of them were in a match (`scMelee`), most a few seconds after the stage loaded, online.
+- Each came after seconds of swapchain acquires waiting 12-64 ms frame after frame (the GPU falling behind), even on the 4090.
+- All were on v0.7.1 or later. v0.7.0's zips (9 runs on an RTX 3080, an RTX 5070, an RX 9070 GRE) had none.
+
+**The bug.** `gpu::retire_finished_work_without_present` (recomp 26f3108, the minimized-window leak fix, first in v0.7.1) runs after every encoded frame. On a frame that asked for no swapchain image, it submits an empty command buffer with a fence. On the next frame, if the presenter had asked for an image in between, it released that fence without looking at it. With `SDL_SubmitGPUCommandBufferAndAcquireFence` the caller holds the fence's only reference. So a fence released before the GPU reached it went straight back to SDL's pool, and the next submit took it and reset it while it was still pending (`VUID-vkResetFences-pFences-01123`). SDL's Direct3D 12 backend reuses a pooled fence the same way: it signals it back to unsignaled from the CPU.
+- From then on, the newer submit counted as finished when the older one signaled. SDL handed its uniform and transfer buffers to other work, and destroyed objects it held, while the GPU still used them.
+- Frames that ask for no image are a rollback's re-run frames (never presented), and the frames the presenter drops when frame interpolation runs ahead of a GPU that is behind. So the bug fired all the time exactly when the GPU was several frames behind: the start of an online match, and the main menu on a slow GPU with interpolation on.
+
+**Fixed:** the fence is released only once `SDL_QueryGPUFence` says it has signaled; until then the next call checks it again (or waits for it, as before, on a frame with no present). The minimized window (no presents at all) is unchanged.
+
+**How it was found and checked** (RTX 4070, driver 610.88; scripts kept locally in tmp/gpuhang, not committed):
+- Khronos validation layer (the GitHub nightly's `VkLayer_khronos_validation.dll`, through `VK_ADD_LAYER_PATH`, `VK_INSTANCE_LAYERS` and a `vk_layer_settings.txt`; `VK_LOADER_LAYERS_DISABLE=~implicit~` keeps OBS, Overwolf, RivaTuner and Steam's layers out). The harness passes those to recomp instances through `PPHARNESS_RECOMP_ENV`, and video settings through `PPHARNESS_RECOMP_TOML`.
+- Replay 004 through the core's playback with synchronization, thread-safety and GPU-assisted validation: clean, apart from one spec note (SPIR-V 1.3 shaders on the Vulkan 1.0 device SDL makes). Playback has no rollbacks and presents every frame.
+- `test_direct_set_through_netsim` (two recomps, bad Wi-Fi: rollbacks all the time) at 2.25x MSAA 4x under synchronization validation: v0.7.4 had 27 and 52 `VUID-vkResetFences-pFences-01123` errors, all in the matches. The fix had 0 and 0.
+- The same set at 4.5x MSAA 4x with 120 fps interpolation and no validation, which is about #365's settings:
+  - v0.7.4 lost the device in game 1 in 2 of 2 runs: Windows TDRs (Display 4101, nvlddmkm 153).
+  - The same tree as the fix, without it, lost it at the main menu in 1 of 1 runs.
+  - The driver's fault report each time: "invalid read at 0x0" or "invalid write at 0x0".
+  - With the fix: 2 of 2 runs played all 3 games, with no loss and no driver event.
+
+**Not checked:** Direct3D 12 with the fix under the same load, AMD and Intel GPUs, Linux and macOS.
+
+**Still to look at:** a rollback re-runs every frame on the GPU in full, though only the last one's image is ever shown (the hidden advances in runtime/src/brawl_rollback.cpp). Not drawing the earlier ones would cut the GPU's work in a deep rollback from depth + 1 frames to 2.
+
+## 23. Frame pacing online (2026-11-27)
+
+Recomp `brawlonline/pacing` dc71a16, merged into `brawlonline/windows-build` 4f078da (local, not pushed, not released); the recomp's
+own write-up with the measurements is its `docs/frame-pacing.md`.
+
+**Sarah's card:** "when i play online i can max out at like 180 fps ish out of 240 ... it feels laggy, inconsistent ...
+dolphin is just so much more usable". Her last online match (v0.7.4, RTX 4070, 240 Hz fixed refresh, Predict 240, ping
+~110 ms, delay 1) rolled back on 61% of frames with no late frames: the game kept up, the picture didn't.
+
+**Causes and fixes** (presentation only; no simulation or network change):
+- Every frame right after a rollback was shown without inserted frames (Predict's "discontinuous" hold): at a rollback
+  every other frame the picture switched between 240 and 60 Hz several times a second. The rollback's re-run frames
+  already retire their transforms in Aurora, the last one drawn in full, so Predict now carries the frame after a
+  rollback on from the re-run's last frame (`AURORA_PREDICT_ROLLBACK_HOLD=1`: the old way).
+- Each frame showed the moment it was ready, so a frame that ran a re-run first came ~3.5-7.5 ms later than one that
+  didn't, and its inserted frames moved with it. Ported Dolphin's present hold (PresentStats::PresentHoldUntil: due
+  time + 95th percentile of the last 120 frames' lateness without stalls, at most 8 ms; vi.cpp passes the due time from
+  `DetClock::TakeFrameDue`). Off on macOS for now (presents there run on the game thread). `AURORA_PRESENT_HOLD=0`.
+- No inserted-frame backstop online (the slot controller only ran retrace-paced, which Brawl Online never is), and it
+  stepped 240 -> 180 on a 240 Hz fixed screen, which shows pictures for 1, 1 and 2 refreshes. New: a controller fed
+  by the presenter (late or dropped inserted frames, a late frame after waiting for the encode), a quarter of a second's
+  frames to step down, never below 120 at 240; and on fixed-refresh screens at a multiple of 60 Hz only even steps
+  (240 -> 120 -> 60).
+- The presenter spaced inserted frames a refresh +3% apart; at 240 on 240 Hz each came later than the last, the third
+  ~3.8 ms before the next frame's image. Now exactly a refresh.
+- New per-match log line `recomp display:` in dolphin.log (beside `recomp pacing:`): presents, frames shown alone,
+  frame-to-frame spacing, holds, late/dropped inserted frames, a modelled screen's shown pictures and uneven share.
+
+**Measured** (two recomps in Direct matches on this PC, 92 ms round trip + Aggressive delay, both players moving; each
+match an A/B, old side vs new side): frames shown without inserted frames ~470 -> ~60 a minute, frames over 2 ms off
+the 60 Hz beat ~870 -> ~200, uneven motion on a modelled 240 Hz screen ~10.5% -> ~2.5%, the same at 2.25x MSAA 4x. On
+the real screen (PresentMon, primary 240 Hz monitor, two pairs): pictures shown 199-205/s -> 222-226/s, uneven
+9.9-10.9% -> 2.9-3.4%, screen time in pictures held over 6 ms 25-30% -> 11-13%. The cost is the hold: the frame's
+image ~4 ms later on average online with rollbacks (~1 ms without), because ~15% of frames come late and the others
+wait for that spread; a lower percentile gave the jitter back (80th: 0.8 ms, but most of the gain lost).
+
+**Not seen yet: a GPU that can't keep up** (two recomps at 2.25x MSAA 4x on one RTX 4070: ~180 pictures a second
+shown for both arms, presents on time, the GPU late). The controller would need the GPU's completion times.
+
+**Next, not done:** the shared core's Brawl session lacks MachineSession's rule that holds back remote inputs arriving
+in the last 5.5-8 ms before a frame's boundary (they roll back in the next frame's sleep instead of making this frame
+late); that tail is what the hold waits for, in Dolphin's Brawl too. And a late frame could be covered by one more
+predicted picture of the frame before, instead of every frame waiting for it.
+
+**2026-11-28, the hold at the 99th percentile** (recomp 7affa20 on `brawlonline/windows-build`, local; Sarah's card: her
+v0.7.6 Unranked match "felt really good, but not perfect ... very small, but perceivable stutter from time to time").
+That match (ping ~65 ms, Aggressive delay 1, 52% of frames rolled back) showed 232 pictures a second, 1.9% uneven, but
+~275 rollbacks (~2 a second) started at the frame's boundary: at ~65 ms ping the other player's inputs land in the
+pacing wait's last ms. Those frames were ~2-6 ms late, fewer than the 95th percentile's 6 of 120, so the hold skipped
+them and each was shown out of step. With the 99th, paired v0.7.6 matches through netsim at 65 ms had less uneven
+motion in 8 of 8 pairs (1.2-1.4% vs 1.6-1.8%) for 0.35-0.8 ms more hold. Dolphin's hold stays at the 95th.
+`AURORA_PRESENT_HOLD_PERCENTILE=95` is the old rule. The match's two mid-game stalls (frames 49 and 38 ms apart) had no
+cause in its logs. The recomp's docs/frame-pacing.md has the details.
+
+## 24. Dolphin HD texture packs (bug report #374, 2026-11-27)
+
+"Hd portraits dont load on emissary" (LUIG#1, v0.7.4). The recomp reads Dolphin-named textures (`tex1_<w>x<h>[_m]_<texture
+hash>[_<palette hash>]_<format>`, .png or .dds) from `UserData/texture_replacements`, `UserData/Load/Textures` and
+`UserData/mods/*/textures`, once at start (Config.toml `[video] texture_replacements`, on by default;
+`texture_dumps = true` writes each unmatched texture to `UserData/Cache/texture_dumps` under the name it needs). The
+reporter's pack indexed 4703 files and the CSS's other textures matched; the portraits (128x160 CI8) never did.
+
+A palette texture's name hashes the part of the palette it uses. Aurora took the palette from its own mirror of the TLUT
+slots, which follows only GXInitTlutObj -> GXLoadTlut on one host object; Brawl's NW4R code fills the portraits' TLUT
+object inline and reuses it, and deferred native draws load a copy, so the mirror had nothing there: palette hash 0, no
+match, and no dump either. Recomp `brawlonline/hd-portraits` f331bb6 (merged into `brawlonline/windows-build` af3786f,
+local, not pushed, not released) hashes the palette the renderer decodes the texture with. Harness check: Dolphin and
+the new build dump the same 18 portrait names, the old build none; a PNG named after Dolphin's dump replaces Mario's
+portrait in P1's panel.
+
+Not done: the launcher doesn't share the netplay Dolphin's `Load/Textures` with the recomp (as it shares the NAND save),
+so a pack has to be copied into the recomp's `UserData` by hand.
+
+## 25. The sound's output queue keeps a level (bug report #376, 2026-11-27)
+
+"Game audio is choppy in Emissary" (LORD#535, v0.7.4, i7-10700K + RTX 3080, 4.5x, MSAA 4x, anisotropy 16x, Predict
+120, Direct3D 12, 1440p exclusive). The AI's blocks reach the SDL stream at the emulated time's pace, a frame's worth
+at a time. The stream played them at the device's pace with nothing kept ahead and no control of its level, so each
+frame shown late ran the device dry, and the device played hard silence. In the reporter's 19 matches frames came up to
+85 ms late (10 s stretches at 58.5 fps, 14-26 re-anchors a match in one session). Their recomp logged at least 10
+frames a second more than 20 ms apart (Sarah's 9800X3D: about one every few seconds). The queue's average was anywhere
+from 33 to 68 ms (Sarah's PC: 14.5 ms). Bug report #378 adds the other side: after a fall-behind of over 100 ms the
+queue sat at its 120 ms cap for the rest of the match, about 100 ms of sound lag.
+
+The heavy video settings are most of the lateness. Paired recomp-vs-recomp Direct matches over long_haul on this PC
+(two games on one RTX 4070) went from 5% uneven frames at 1x to 32% at the reporter's settings, with 10 s windows of
+up to 156 late frames, and the queue swung from empty to full (19-26 blocks dropped at the cap).
+
+Recomp `brawlonline/audio-buffer` 1085f22 (merged into `brawlonline/windows-build` 7033d5c, local, not pushed, not
+released) does what Dolphin's mixer does with its 80 ms AudioBufferSize. The queue starts filled to a target,
+`WIICOMPILED_AUDIO_BUFFER_MS`, default 60 (0 = the old queue). The stream's frequency ratio follows the queue's level
+averaged over about 0.5 s: faster above the target, slower below, up to 2%. When the device has run dry (its read
+callback found the queue more than 2 ms short), the queue is filled back to the target with silence once, so the next
+late frame finds sound ahead of it. Blocks drop only above 180 ms. The `recomp audio:` line adds `ran dry N times (X ms
+short), refilled X ms, rate [min, max]`.
+
+Paired A/B in one match (one exe, old queue on game-a, new on game-b, 90 s): at 1x the queue average went 26.7 -> 60.5
+ms and it ran dry 9 -> 2 times (124 -> 49 ms short). At the reporter's settings, with both games 2.4 s behind real time,
+the average went 73.9 -> 61.0 ms (no sitting at the cap) and it ran dry 147 -> 34 times. The silence in total is the
+same there: a game that falls behind real time has that much less sound to play. The silence now comes in fewer,
+longer gaps.
+
+Not done: Dolphin fills a gap with its last granules (crossfaded) instead of silence; the recomp still plays silence
+when the game itself is too slow.
+
+### 25.1 The pitch stays put (bug report #390, 2026-11-28)
+
+DODO#581 (v0.7.6, RTX 4070 Ti SUPER, exclusive fullscreen 1440p, 3x, MSAA 4x, Predict 120): "Opening and closing the
+window seems to change the audio pitch at random. Progressing into a match ... doesn't seem to have this issue." The 2%
+rate above was the pitch: a frame 60-100 ms late (the menus have several, scene loads, a window or display mode change)
+ran the device dry, the refill put the queue back at its 60 ms target at once, and the frames after it, which DetClock
+runs back to back until the timeline has made up the lag (up to its 100 ms kMaxLag), added the same time again. The
+queue sat 60-100 ms over the target and the rate went to +2%, a third of a semitone sharp, for 4-5 s (a simulation of
+the queue, E:\brawl-online-testing\bug390\sim.py). In a match such frames are rarer, and the ones over 100 ms re-anchor
+the timeline instead of catching up.
+
+Recomp `brawlonline/bug390` 67f0d09 (fast-forwarded `brawlonline/windows-build`, local, not pushed, not released) keeps
+the pitch as Dolphin's mixer does: the refill waits 50 ms for the game to make up the time and fills only if the queue
+is still under half its target (a re-anchored stall); a queue more than 50 ms over its target drops the blocks coming
+in until it is back at it (one skip, logged `[audio] output queue over its target ... skipped N ms of sound to it`,
+the first 50 times); the rate only takes up clock drift and a dry run's few ms, up to 0.5%. The `recomp audio:` line
+adds `trimmed N times (X ms)`. Game-thread stalls injected on the CSS (SuspendThread on the guest's main thread, 80,
+95 and 150 ms, harness/tests/test_scratch_bug390.py `test_bug390_audio`, WIICOMPILED_AUDIO_DUMP against
+WIICOMPILED_AUDIO_DUMP_OUTPUT): no skip and no silence put in after the 80-95 ms ones, except one whose catch-up
+frames were slow too (a 69 ms skip), a 50-60 ms fill after the 150 ms ones, nothing in the match after them. With the
+refill still at once, every 80 ms stall had cost a fill and a 72-84 ms skip.
+
+The same report's other half, the SSS icons' shadows that "randomly break ... twitch around" on the latest driver for
+a 4070 Ti SUPER, did not show here (RTX 4070, v0.7.6, the reporter's video settings on D3D12, windowed): 2,176 frames
+of the SSS recorded at 240 (Predict's inserted frames included) while the cursor swept the icons had no draw out of
+place.
+
+### 25.2 The gaps' edges fade (bug report #395, 2026-11-29)
+
+LORD#535 again (#376's reporter, now on v0.7.6, same settings): "Audio still choppy. Definitely smoother than before
+still has cracks and pops at random times." The zip's 22 online matches show both halves. First, v0.7.6 has #376's
+level control but not §25.1: every match's rate went the whole [0.980, 1.020], and every dry run, most only a few ms
+short (5 dry runs, 18.2 ms short in all), was followed by 60 ms of silence put in at once (refilled 298.9 ms). 67f0d09
+already takes that silence out. Second, the dry runs themselves stay. Frames came up to 50-98 ms apart in each match
+(15-19% uneven at 120 Hz, his 4.5x/MSAA 4x), so the device still found the 60 ms queue short 1-8 times a match. Each
+gap went straight from the waveform to 0 and back, and a step like that is a click however short the gap. A trim's
+skip was a step too.
+
+Recomp `brawlonline/bug395` 16e69bd (fast-forwarded `brawlonline/windows-build`, local, not pushed, not released) fades
+the edges, as Dolphin's mixer holds its last sample through a gap instead of dropping to 0. When the device's read
+finds the queue short by 8 frames or more, the read callback puts a 3 ms fade from the last frame queued down to 0 into
+the stream. A refill's silence starts with the same fade. The block after a gap, or after dropped blocks (a trim or a
+full queue), fades from where the queue's sound stands to its own over 3 ms. The edge state is read and written only
+under the SDL stream's lock, which SDL holds around the callback and the game thread takes with SDL_LockAudioStream.
+`WIICOMPILED_AUDIO_EDGE_MS` sets the fade length (default 3, 0 = off), and the `recomp audio:` line ends with `faded N
+gap edges`.
+
+Test: `test_bug390_audio` with 12 game-thread stalls (70/80/95/150 ms) and `SDL_AUDIO_DRIVER=disk` writing what the
+device played (nothing is heard; `SDL_AUDIO_DEVICE_SAMPLE_FRAMES=320`, `audio.muted=false`). With the edges off, 20 of
+23 gaps next to sound stepped by thousands (s16, up to ~10,000) at an edge. With them on, 0 of 19 did. The queue's
+output had fades only at the 12 stalls, none in the quiet CSS before them or the 30 s match after. Kit:
+C:\Users\sarah\bug395 (h.ps1, edges.py).
+
+Left as it was: the gap itself, when the game's frames are more than 60 ms late (the heavy video settings), and the
+waveform jumps at rollbacks, which Dolphin has too.
+
+## 26. The older CPUs' engine, a download of its own (2026-11-27)
+
+Sarah's board: "any alternative to shipping the two separate versions of the windows dlls? ... it's like 230mb more
+install". The Windows release held both engines: `engine_usa.dll` (x86-64-v3) and `engine_usa_v2.dll` (x86-64-v2, for
+processors without AVX2/FMA), about 245 MB each (84 MB compressed). Only about 1% of players need the second (1 of
+about 160 x86 CPUs in the bug-report logs, an i7-4930K, plus bug #189's Phenom II). Shipping only v2 to everyone was
+measured at +4% game-thread CPU a frame (v0.7.5, 9800X3D, replays 004 and 012, three interleaved rounds: 4.60 -> 4.77
+and 4.93 -> 5.14 ms; v2 has no FMA instruction, every fused multiply-add goes through `fmaf`); one DLL holding both
+would be as big as two.
+
+So releases since recomp 77e041c (branch `brawlonline/oldcpu-split`) split it:
+
+- `EmissaryRecomp-<tag>-Windows.zip` without `engine_usa_v2.dll` (88.6 MB instead of 172 MB from v0.7.5's files), and
+  `EmissaryRecomp-<tag>-Windows-OldCPU.zip` with only `EmissaryRecomp/engine_usa_v2.dll` (83.6 MB), in manifest.json
+  as `platforms."windows-oldcpu"`. Its name doesn't end in `-Windows.zip`, which the launcher and mm match.
+- `WiiCompiled.exe --engine` prints the engine the loader starts on this computer and exits without loading it. The
+  loader decides with the engines' own check of the processor (the recomp's `include/host_isa_features.h`, shared by
+  `host_cpu_baseline.cpp` and `engine_loader.cpp`), so its answer is always an engine that accepts the processor.
+  Started without the engine it needs, the loader says which file is missing and where it comes from.
+
+The launcher (`emissary.ts`, `missingEngine`) never writes down which engine a computer needs: it asks the loader
+before every start (once per launcher session), and gets the file when the answer names one the version's folder
+lacks.
+
+| When | What happens |
+|---|---|
+| Install / update | After unpacking, before the version becomes the one that plays: the loader names `engine_usa_v2.dll` -> the OldCPU zip is downloaded (size and sha256 checked) into the unfinished folder. Staged updates the same. |
+| Play | The loader names a file the folder lacks -> `engine_usa_v2.dll` is downloaded with Play's progress (like an update), then the game starts; when it can't be, Dolphin plays (`updateFailed`) and the next Play tries again. A missing `engine_usa.dll` installs the version again. |
+| Replay / spectate | Never waits for a download: Dolphin plays it this time, the engine is downloaded meanwhile, and the replay program's hard links are made again once it is there (the link marker lists the engines). |
+| Moved to an older computer | The next Play downloads it (84 MB). Moved to a newer one: the leftover v2 engine is unused and goes with the next update. |
+| No answer from the loader | `engine_usa_v2.dll` is downloaded when missing: a needless download never stops a start, a missing engine would. |
+| Releases before the split | Their loader doesn't answer `--engine` (it would start the game), so it is never asked: the launcher reads the program for the text `--engine` first. Their download has both engines anyway. |
+
+The OldCPU zip of a version other than the latest comes from that version's own release (`/releases/tags/<tag>`).
+
+Order: the launcher with this goes out before the first split recomp release. An older launcher installs only the
+main download, so on an older CPU it would get the loader's "engine_usa_v2.dll is missing" message until it updates.
+
+Checked: emissary.test.ts (50, 11 new: a newer CPU never downloads it; an older one gets it with the install; a moved
+install gets it before Play; Dolphin plays when it can't be downloaded and the next Play gets it; no answer; an old
+loader is never asked; the installed version's own release; replays; a missing main engine; a damaged download; the
+asset parse), with the engine check disabled 8 of them fail. Against the real files: the two zips packaged by
+release.py from v0.7.5's binaries with the new loader, served as a local release feed, the real `--engine`: installed
+without v2 on this PC, then with `BRAWL_ENGINE_V2` (a new session, as on an older CPU) a replay fell back to Dolphin, the
+245,735,176-byte engine was downloaded meanwhile, Play then started v0.7.5 and the replay program had it linked.
+
+## 27. Chat typed quickly froze the game (bug report #388, 2026-11-28)
+
+BLUE#727 on v0.7.6, Windows 11 26300: "if i type too quickly in emissary after a match is over, it just crashes". It
+was a hang (launcher: `EmissaryRecomp exit code: cfffffff`, twice), and both hang-watch minidumps (§12) hold the same
+three threads:
+
+- the game's thread, which owns the window: `GXDrawDone` -> `aurora::gx::worker::sync`, waiting for the GX thread;
+- the GX thread: `wait_for_frame_worker_sealed`, waiting for the frame worker;
+- the frame worker: `seal_frame_locked` -> `imgui::render_frame_data` -> `ImGui::Render` -> `EndFrame` ->
+  `ImGui_ImplSDL3_PlatformSetImeData` -> SDL -> imm32 -> a message sent to the window, which only the game's thread
+  takes.
+
+ImGui tells the platform where a text box's caret is whenever it moves, so every keystroke in the chat box was a new
+chance. Fixed in recomp 09f96e3 (aurora `imgui.cpp`/`window.cpp`): the frame worker only notes what ImGui asked for,
+and the window's thread hands it to SDL in its event pump (`imgui::apply_platform_ime`, before SDL pumps, so keys
+already queued are read with text input on). #382 (a CSS chat hang on v0.7.5, also Windows 11 26300, before the hang
+watch) fits the same cause.
+
+It did not reproduce on Windows 11 22631 even on v0.7.6 (harness scratch test `test_scratch_bug388.py`: a Direct set
+against a Dolphin, then 30 chat lines typed into the recomp at a key every 5 ms). After the fix the same test (28
+lines, spaced under mm's 5 lines in 5 s) has every line arrive and the window always responding. Reading a hang dump
+without cdb: walk each thread's stack memory for return addresses in engine_usa.dll's `.text` and name them with
+`llvm-nm` (the release keeps its COFF symbols).
+
+## 28. A draw without a position, and a pipeline cache that kept it (bug report #392, 2026-11-28)
+
+EVIL#996 on v0.7.6, AMD RX 6900 XT on Vulkan: "joined a lobby and now game wont launch but only with the dolphin
+version". The recomp died in a room's third game (pp-mm: room MNDS, three games started within 22 s, then the
+connection closed), and from then on every start (nine in a row, launcher `EmissaryRecomp exit code: 1, signal: null`)
+quit about 0.3 s after the core logged `Rooms: online`, before the game's own boot; Dolphin played on. Each run's
+console.log ended in the same line, `[aurora] [4] [aurora::gfx::gx] unmapped vtx attr 9`, while the boot prewarm was
+still building cached pipelines.
+
+Level 4 is `LOG_FATAL`: aurora's vertex shader generator (`vtx_attr`) had a default for every missing vertex attribute
+but the position (attribute 9, `GX_VA_POS`), and the fatal error aborts (the abort handler exits with 1; its own
+`[runtime] FATAL` line goes into the transcript's pipe and is lost when the process ends at once). The pipeline cache
+wrote a configuration's record when it was queued, before its build, so the configuration whose build killed the game
+in the room was rebuilt by every later boot's prewarm. Dolphin goes on through such a draw (its vertex loader reads
+the position from whatever bytes come next). Why the game drew without a position in that room is not known.
+
+Fixed in recomp 1cae0d0 (aurora `gx/shader.cpp`, `gfx/pipeline_cache.cpp`): a missing position is every vertex at the
+origin (the draw covers nothing), and a queued pipeline's record goes to the cache file only once the pipeline has been
+built, so a configuration that ends the program in its build (this, or a driver crash) is not replayed at each boot.
+The reporter's install heals with the next release: the bad record then builds.
+
+Reproduced from a copy of a real v0.7.6 `pipeline_cache.bin` with one GX record's position `attrType` (config byte 88)
+set to `GX_NONE` and its xxh3 content hash (seed = shader type) recomputed: v0.7.6 logs the same line and exits 1, the
+fixed build prewarms all 2339 pipelines and runs.
+
+## 29. PokeFloats' balloons drawn without their shading (2026-12-01)
+
+Sarah's board, card for bug report #411: "pokefloats has no shaders??? all the pokemon floats are fullbright". Next to
+Dolphin at the same moment of the same match (Lucario against a CPU R.O.B., P+'s PokeFloats, stage kind 0x50), Onix's
+rocks and Squirtle's sides had one color per material in the recomp, at the brightness of Dolphin's lit faces, and none
+of Dolphin's darker faces.
+
+P+'s balloons, ported from Melee, light themselves through a ramp texture: a texgen `GX_TG_SRTG` from `GX_TG_COLOR0` (s
+= red, t = green of the color channel) looks the shading up, and no TEV stage reads the channel's color itself. On GX
+that texgen source is the color channel's lit output (XF lighting runs before texgen). Aurora's vertex shader took the
+vertex color attribute instead, and the balloons' vertex color is one gray (0x808080): every vertex looked up the same
+texel. The channel's lighting was not even in the shader, since only a TEV stage that rasterizes a channel marked it
+used.
+
+Fixed in recomp windows-build (aurora `gx/shader_info.cpp`, `gx/shader.cpp`): a sampled texgen from `GX_TG_COLOR0`/`1`
+marks that color channel used (its lighting and uniforms go into the shader), and the texgen reads `vout.cc<N>`, the
+lit channel. Checked with a v0.7.8 build with only the two files changed: Onix's faces then span the same range as
+Dolphin's (5-95% brightness 99-195 against Dolphin's 100-178 in the same picture area). Found with a local debug build whose
+`AURORA_DRAW_DUMP` lines also held each draw's channel state and shader hash (with `AURORA_SHADER_DUMP`), then a shader that paints
+lit channels green and unlit ones red: the balloons kept their colors, so their color came from a texture, not a
+rasterized channel.
+
+## 30. Vulkan's swapchain refused, and the start never reached Direct3D 12 (bug report #425, 2026-12-02)
+
+Bug report #425 (SAIK#151, v0.7.8, RTX 5070 Ti, driver 617.14, Windows 10): "EmissaryRecomp crashing", exit 0xc0000409
+at every start, the console's last line the Vulkan loader's "vkCreateSwapchainKHR Terminator: device handle. This is
+likely the result of a layer wrapping device handles and failing to unwrap them in all functions." Its game had seven
+overlay DLLs in it, Vulkan layers among them: RivaTuner (`RTSSVkLayer64.dll`), Overwolf (`ow-graphics-vulkan.dll`), OBS's
+hook and FPS Monitor (`fpsmonvk64.dll`). Sarah's PC runs Vulkan with the same RivaTuner, Overwolf and OBS, so FPS
+Monitor's layer is the likeliest one; which one it was is not known.
+
+The first swapchain came back `VK_ERROR_INITIALIZATION_FAILED`, and Automatic should then have tried Direct3D 12. But
+`gpu::initialize` makes a device only when there is none, and the start-up loop let the failed Vulkan device live: the
+"Direct3D 12" attempt took that same Vulkan device ("Graphics device: ... on vulkan" a second time in the log), claimed
+the new window with it, and that second swapchain is where a layer handed the loader a handle it did not know; the
+loader aborts there by design.
+
+Fixed in recomp windows-build (aurora `aurora.cpp`): a backend that fails at start-up has its device shut down with its
+window; a backend asked for by name that failed is not tried again in the automatic search; and when Automatic's
+Vulkan failed and Direct3D 12 started, `UserData/automatic-graphics-api.txt` says `direct3d12` (as after two Vulkan
+device losses, section 20), so later starts never reach the failing swapchain. Test hook (`gpu.cpp`):
+`AURORA_TEST_VULKAN_SWAPCHAIN_FAILS=1` answers every Vulkan swapchain with that error. With it, the build before the
+fix logged the Vulkan device twice and "Graphics initialization failed"; with the fix the second device is Direct3D 12,
+the game runs, and the next start logs "Direct3D 12 first". Not checked: the player's own layers.
+
+## 31. A mod's module reached at its home ran the disc's code (bug report #440, 2026-12-02)
+
+BLUE#727 on v0.7.10 with Project+: "nearly every single bit of subspace emissary in emissary except the first ever fight
+crashes instantly when loading, that includes the master hand fight after the intro in classic mode, and the boss rush
+mode". The log's last fight loaded `sora_enemy.rel` (enemies and bosses) and died at once: 0xc0000005 in host code, guest
+`lr` 0x9419EB10, inside `sora_enemy`'s translated home.
+
+The translation holds every module at a home of its own; a mod's module is linked in place by the game's own Link and
+runs in the interpreter. `sora_melee` (resident, translated) imports twelve `sora_enemy` functions and calls them at the
+home. `RedirectHome` sends calls into a home to the in-place copy, but only when the code section's size was the disc's.
+Project+'s `sora_enemy` is the disc's text with six words turned into branches to 0x158 bytes of hooks appended to the
+section, so its home calls ran the disc's code at the home, whose bss never saw the module's prolog. Every Subspace
+Emissary level after the first fight (no enemies), Classic's Master Hand and Boss Battles load `sora_enemy`. A second
+limit: redirect slots (16) were freed only by a link at the home, never under Project+, and the reporter's session had
+run out of them by its first Subspace Emissary level.
+
+Fixed in recomp windows-build 473fd47 (`runtime/include/module_function_match.h`, `hle/brawl_modules.cpp`,
+`guest_code_patch.cpp`): each home function is looked for in the in-place section by the shape of its first eight words,
+which relocation leaves alone wherever either copy was linked (a branch's displacement and other words' low half left
+out, a mod's plain branch taken as a hook). The search tries the function's own offset first, then nearby, following the
+shift so far and keeping the functions' order. A function that moved runs where it is now. One not found runs the
+disc's code at the home, as all did before. Fewer than half found: no redirect. A module linked in place frees the
+redirects into the memory it took, and there are 32 slots. Project+'s modules against the disc's:
+
+| module | at their offset | moved | not found |
+|---|---|---|---|
+| sora_enemy | 1711 | 0 | 0 |
+| sora_adv_stage | 709 | 58 | 18 |
+| sora_adv_menu_visual | 3 | 18 | 2 |
+| ft_koopa | 185 | 293 | 2 |
+
+`sora_adv_menu_visual` had been redirected by size alone, so most of its functions landed in other code.
+
+Checked through the harness with Brawl Online's plugin on the template's Project+ card: Solo > Stadium > Boss Battles,
+Link against Ridley. A windows-build from before crashed as the fight started (0xc0000005, guest `lr` 0x9419EB10, the
+player's address). With the fix the fight played to the game-over screen. `mkw_module_function_match_tests` covers
+relocation, hooks, appended code, and functions rewritten longer, shorter or gone. Not checked: the Subspace Emissary
+levels and Classic themselves. Still open: `sora_melee` also has three data references into `sora_adv_stage`'s bss, and
+those still read the home's copy.
+
+## 32. No Vulkan and no Direct3D 12 on the PC (bug report #449, 2026-12-02)
+
+A Dell Inspiron N4030 (Core i3 M 380, Intel HD Graphics of 2010, device 0x0046, driver 8.15.10.2900) has Direct3D
+10.1 and OpenGL 2.1 only. SDL_GPU, which the recomp draws with, has Vulkan, Direct3D 12 and Metal backends and nothing
+older, so both tries failed (`SDL_HINT_GPU_DRIVER vulkan unsupported!`, then the same for direct3d12). The start threw
+that as a runtime error: the fatal dialog with the first try's message, a crash log with empty guest registers and a
+memory snapshot, exit code 1, and the launcher's "Dolphin exited with error code: 0x1". The player tried five times.
+
+The game still can't run on such a GPU. It now says so: recomp windows-build 588392f exits with code 0x4d
+(`aurora_events.h` `kExitNoGraphicsApi`) and logs "no graphics API started on this computer: it needs Vulkan or
+Direct3D 12, ...". There is no crash log, and the dialog is only shown when it started without the launcher. The
+launcher (`handle_dolphin_exit_code.ts`) turns 0x4d into "EmissaryRecomp can't start on this computer: it needs Vulkan
+or Direct3D 12, which the graphics card or its driver doesn't have. Play with Dolphin instead (Settings > Add-ons)."
+(Vulkan alone on Linux). That string is new and needs review.
+
+Checked: main.cpp compiled with the build's flags, plus tsc and eslint on the launcher files. Not checked: a built exe
+on a GPU without either API, since none is here.
+
+## 33. 180 on a 144 Hz screen fell back to 120 online (bug report #465, 2026-12-03)
+
+SRLO#707 (v0.7.11, GTX 1660 Ti, 2560x1440 at 144 Hz, Exclusive, V-Sync on, Predict at 180): "stuck on 120 fps". In
+every online match the console log went `interpolation slots reduced to 1: 15-34/60 frames could not show their
+inserted frames on time (... inserted frame late N ...)`, then `restored to 2 after 2-32 clean seconds`, and down again:
+66 times in three sessions. The matches' `recomp display:` lines: 118-170 presents a second, 117-138 shown.
+
+V-Sync on is Mailbox, so §14's cap (Fifo and macOS only) doesn't apply and 180 on 144 Hz sends three pictures a game
+frame, 5.6 ms apart, faster than the 6.9 ms refresh (`PresentationJob::spaced` false). In exclusive fullscreen such a
+present can wait in its swapchain acquire for the next refresh (the image a newer present replaced comes back then),
+and the online slot controller (§23) counted every inserted frame presented over 2 ms past its time as a miss. At one
+inserted frame (120) the slots are a refresh apart, nothing waited, the controller restored two, and so on.
+
+Recomp windows-build d4148d3: an inserted frame of a frame whose slots come faster than the refresh is late only
+past its time plus a refresh plus 2 ms; the screen's own pace is not a machine behind. A GPU that can't keep up holds
+the acquire longer than that and still counts, as do the other reasons (a late frame image after an encode wait,
+inserted frames dropped for a newer frame, a full queue). Spaced slots (120 on 144 Hz, 240 on 240 Hz) are unchanged.
+`late inserted` in `recomp display:` follows the same rule.
+
+Checked: aurora.cpp compiled with the build's flags. Not checked: a match on a fixed 144 Hz screen in exclusive
+fullscreen, which this PC can't do (its screens are G-Sync), so the acquire wait is inferred from the log, not seen.
+
+## 34. A driver reset on Direct3D 12 still crashed, in the descriptor heaps (bug report #467, 2026-12-04)
+
+JSUS#200 (v0.7.11, GTX 1650, driver 610.88, Graphics API set to Direct3D 12): "i had this error in emissary", and
+"sometimes i get 'restarting graphic driver'". Their System log has NVIDIA resets (nvlddmkm 153, then Display 4101)
+on 11-25, 11-27 (twice), 11-29 and twice on 12-04. The 12-04 03:30 one closed the game with exit code 1. A 158 ms
+present came first, then `exception 0xc0000005 ... (read 0x0)` on the frame worker in SDL3.dll's
+`D3D12_INTERNAL_BindGraphicsResources`, from `D3D12_DrawPrimitives` in aurora's `gfx::clear::render`. The resets
+themselves are the driver's. The crash after one was ours.
+
+**Why.** It's the same family as §21, but a part §21 didn't cover. A command buffer's first bind takes two
+shader-visible descriptor heaps from a pool (`D3D12_INTERNAL_SetGPUDescriptorHeaps`). When the pool is empty it
+makes a new heap, which happens when more command buffers are in flight than ever before, as after a long present.
+On a removed device `CreateDescriptorHeap` fails, the acquire returns NULL, and the bind reads `->handle` through it.
+§21's test hook removes the device inside a submit, so aurora sees the loss before it records another draw, and
+this path never ran.
+
+**Fixed (SDL patches, recomp windows-build b6dfb47):** a failed heap leaves the command buffer with none. Writing
+descriptors then does nothing. The bind returns with its flags still set, and a draw or dispatch without heaps is not
+recorded. The failed creation already sets the `[DXGI_ERROR_DEVICE_REMOVED]` error, and the next submit fails, so
+§20's recovery makes a new device.
+
+**Found while testing it (aurora imgui.cpp, same commit):** a removal early in the start, while the runtime was adding its
+ImGui images, crashed right after "New graphics device on Vulkan ... the game goes on", in
+`VULKAN_BindFragmentSamplers` (read 0x28) from `ImGui_ImplSDLGPU3_RenderDrawData`. `add_texture` returned ID 0 when
+its texture failed and dropped the entry, the runtime kept that 0 for good, and ImGui drew the image with a NULL
+texture on the new device. `add_texture` now keeps the entry (`restore_device_objects` makes its texture on the new
+device), and an image draw with ID 0 is skipped.
+
+**Checked** on an RTX 4070 (v0.7.11's SDL patches vs. these, both built alone from SDL 3.4.4 with llvm-mingw; the
+Dec 2 dev build's WiiCompiled.exe vs. the same exe relinked with the new imgui.cpp; vanilla disc, Direct3D 12). A
+scratch-only SDL hook, not committed, removes the device at the Nth descriptor-heap acquire and skips the pool
+once the device is gone. That is the report's order of events.
+- v0.7.11's SDL: exit 1, `D3D12_INTERNAL_BindGraphicsResources` read 0x0 (lldb), as in the report.
+- New SDL: "New graphics device on D3D12 in 529 ms; the game goes on", still running 40 s later.
+- §21's hook at submit 40 (during the start): the old exe crashed in `VULKAN_BindFragmentSamplers` (2 of 2). The
+  new one went on to Vulkan and kept running (3 of 3).
+- Without any removal, the new exe and SDL run as before.
+
+**Not checked:** a real driver reset, an online match through one, the release build (the exe was relinked from
+the dev build with one changed object).
+
+## 35. Spectating rumbled the controllers (Sarah's board, 2026-12-04)
+
+"my controller rumbles when i spectate a game through emissary". Brawl rumbles a controller through the SDK's
+`PADControlMotor(chan, command)` (0x802162A4), with the in-game port as the channel. Our P+ plugin replaces that
+function (PPOnline `online.cpp`, `hkPadControlMotor`): online only this player's own port rumbles, on the
+controller they locked in with, and in a replay or a watched game nothing does. In the recomp, 0x802162A4 is a
+native override (`PAD__ControlMotor_HLE`, `hle/input/pad.cpp`). The translator skips that address and a native has
+no patch guard, so the plugin's patch never runs. Each hit of a recorded player rumbled the controller in the same
+port. Dolphin's playback also drops every motor command itself (`SI_DeviceGCController.cpp`, while it follows a
+comm file).
+
+**Fixed (recomp windows-build 7c029a6):** while the core's playback is armed or plays (`Gprb::Session::IsPlayback`:
+a replay, a spectated game, a room's game watched), a rumble command becomes a stop. Stops still go out, so a motor
+already running stops.
+
+**Checked:** `pad.cpp` and `brawl_online_core.cpp` compile with the build's flags. The exe was not built or run.
+
+**Not fixed, same cause:** in an online match the plugin's other rule (only this player's port, sent to their
+controller) does not run in the recomp either. So a recomp player at P2 whose controller is in port 1 likely feels
+P1's rumble, and none of their own (the 2026-10-20 report `test_online_rumble.py` covers in Dolphin). Not tested.
+
+## 36. First time settings (Sarah's board, 2026-12-04)
+
+"the first time someone opens emissary, we should prompt with some basic settings ... fps, resolution, fullscreen
+(windowed vs bordered vs exclusive) ... header of the popup is "First time settings" ... "OK" button at the bottom,
+but closing the menu in any way saves these settings. you stay on the emissary logo screen while this popup is up. it
+only appears once, for every player after this update rolls out, and then never again."
+
+**Built (recomp windows-build 4a08f0f):** a box over the Emissary title card (`settings_menu.inc`
+`DrawFirstTimeSettings`, drawn from `settings_overlay.cpp` `Draw` after the card) with the Graphics tab's own
+Display, Resolution and Frame rate rows. Each row applies and saves as it is changed, as in the options menu, and
+the box shows the focused row's hint, "Press ESC to edit these settings later." and OK. OK, Escape, B or START
+closes it and writes `[video] first_time_settings_shown = true` to Config.toml (the launcher keeps that file across
+versions and passes unknown keys through). The card waits for it: `NotifyStrapInputAccepted` holds a lift (boot
+shaders ready, a press) until the box closes. The box takes a controller, the keyboard and the mouse like the
+options menu; F10 does not open the menu over it.
+
+Never shown for the playback program (`BRAWL_ONLINE_REPLAY_COMM`: replays and spectating copy Play's Config.toml
+each time and keep no change), under the harness (`BRAWL_ONLINE_HARNESS_PORT`) or in scripted runs
+(`BRAWL_PAD_SCRIPT`, `NSMBW_INPUT_SCRIPT`, `BRAWL_OPTIONS_TAB`, `BRAWL_VIDEO_SWEEP`, `BRAWL_TITLE_HOLD`).
+`BRAWL_FIRST_TIME_SETTINGS=1` shows it anyway (screenshots), `=0` never. Core build only.
+
+**Checked:** built in a private build directory and run windowed. The box showed on the first start; Down then Right
+set 3x (1440p) and saved it; Enter on OK and, in another start, Escape closed it and wrote the key; the game went on
+past the card; the next start had no box. Keys were posted to the window after a posted WM_ACTIVATE/WM_SETFOCUS
+(without them SDL drops keys for an unfocused window). Screenshots: `run/artifacts/emissary-first-time/`.
+
+Display uses the menu's own values WINDOW / BORDERLESS / FULLSCREEN (FULLSCREEN is exclusive).
+
+## 37. A Linux processor without AVX2 (bug report #489, 2026-12-05)
+
+HELL#862 (launcher 0.2.33, v0.7.12, Linux 7.0, Xeon X5675, GTX 1660 SUPER): "emissary recomp crashes on start up for
+me using vulkan. i dont have D3D12 in backend settings". Every start ended with exit code 1 about 0.1 s after it
+began, and so did `--probe-disc`. There was no console.log, and the kept `emissary-<time>.log` files were Dolphin's
+earlier log (the core never started). The X5675 is a Westmere (2010): x86-64-v2, no AVX. The Linux release has one
+build, for x86-64-v3, and its `host_cpu_baseline.cpp` writes "This build needs a processor that supports AVX2 ..." to
+stderr and `_exit(1)`s before anything else runs. The launcher starts the recomp with no pipes, so the player only saw
+"Dolphin exited with error code: 0x1". Windows has the v2 engine (§26), and an engine that refuses the processor
+shows that message in a box of its own. The graphics API had nothing to do with it.
+
+The launcher now reads `/proc/cpuinfo`'s flags on x64 Linux (`host_cpu.ts`). It checks the recomp's
+`host_isa_features.h` list under the kernel's names (LZCNT is `abm`; OSXSAVE isn't listed, and the kernel drops `avx`
+when AVX state is off). With any of them missing, the add-on is `needsNewerCpu`, `supported` is false, and so:
+nothing to download, "Play Project+ with" EmissaryRecomp can't be chosen, Play and replays use Dolphin and say why,
+and an installed copy can still be removed. main.log says "this computer's processor lacks ..." once a start. The
+status line "Can't run on this computer's processor: it needs one with AVX2 (Intel from 2013 on, AMD from 2015 on)."
+is new and needs review.
+
+Not done: a Linux x86-64-v2 build. Linux has no loader to pick an engine, so it would need a second program in the
+release (or a loader), a CI job and a `linux-oldcpu` asset for the launcher.
+
+Checked: vitest src/dolphin/emissary (host_cpu.test.ts with a Westmere Xeon's flags, the report's CPU, and a Haswell's; the add-on with
+missing features on Linux), tsc, eslint. Not checked: a launcher on a Linux PC without AVX2.

@@ -1,0 +1,106 @@
+.userInfoButton {
+  border-radius: 10px;
+  transition: background-color 0.2s ease;
+}
+
+.userInfoButton:hover {
+  background-color: rgb(255 255 255 / 7%);
+}
+
+/* Until this client's player has clicked their own profile's edit pencil (use_own_profile_hint.ts): the name in the
+   header glows gold, and in the profile the pencil does (profile.module.css .pencilGlow). */
+.profileGlow {
+  --profile-glow: 255 205 70;
+
+  box-shadow: 0 0 0 2px rgb(var(--profile-glow) / 85%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .profileGlow {
+    animation: profileGlow 3.6s ease-in-out;
+  }
+}
+
+@keyframes profileGlow {
+  0%,
+  50% {
+    box-shadow:
+      0 0 0 1px rgb(var(--profile-glow) / 55%),
+      0 0 4px 1px rgb(var(--profile-glow) / 20%);
+  }
+
+  25%,
+  75% {
+    box-shadow:
+      0 0 0 2px rgb(var(--profile-glow) / 90%),
+      0 0 12px 3px rgb(var(--profile-glow) / 45%);
+  }
+
+  /* Two pulses, then it eases into the resting style, so it does not jump there when it ends. */
+  100% {
+    box-shadow: 0 0 0 2px rgb(var(--profile-glow) / 85%);
+  }
+}
+
+/* The sidebar's card (docs/design/launcher-redesign.md): a lighter rounded box so it reads as a button. */
+.sidebarCard {
+  display: flex !important;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px !important;
+  border-radius: 10px;
+  background-color: var(--raised) !important;
+  color: var(--off-white) !important;
+  text-align: left;
+  transition: background-color 0.15s ease;
+}
+
+.sidebarCard:hover {
+  background-color: var(--raised-hover) !important;
+}
+
+/* Folded (the sidebar's icons only): the picture alone in the same box. */
+.foldedCard {
+  width: auto;
+  padding: 8px !important;
+}
+
+.foldedTip {
+  display: flex;
+  flex-direction: column;
+}
+
+.sidebarText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.sidebarName {
+  font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebarCode {
+  font-size: 12px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebarError {
+  color: var(--red-error);
+}
+
+.sidebarRank {
+  flex: none;
+  display: flex;
+
+  --rank-badge-inline-size: 30px;
+}

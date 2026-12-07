@@ -1,0 +1,71 @@
+@use "variables";
+@use "scrollbar";
+
+html,
+body,
+#app {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+}
+
+// The window never scrolls sideways: pages scroll inside their own panels. Without this, anything a
+// fraction of a pixel past the right edge (a tooltip at the far right, like Project Punch's) puts a
+// full-width scrollbar across the bottom of the window while it shows.
+html {
+  overflow-x: hidden;
+}
+
+body {
+  font-family: var(--font-body, system-ui, sans-serif);
+  color: var(--off-white);
+  background-color: var(--surface-0);
+}
+
+*,
+*::after,
+*::before {
+  user-select: none;
+  -webkit-user-drag: none;
+  -webkit-app-region: no-drag;
+  -webkit-tap-highlight-color: rgb(255 255 255 / 0%);
+  -webkit-focus-ring-color: rgb(255 255 255 / 0%);
+
+  /**
+   * This should only affect rendering on macOS. Light text on dark backgrounds can appear
+   * to render in a less-than-ideal-manner on macOS due to the way font rendering works on 
+   * that platform. Setting this across the board makes the text on the app much more readable.
+   *
+   * For more context: https://usabilitypost.com/2012/11/05/stop-fixing-font-smoothing/
+   */
+  -webkit-font-smoothing: antialiased;
+  outline: none;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-family: var(--font-title, system-ui, sans-serif);
+  font-weight: 400;
+}
+
+a {
+  text-decoration: none;
+  color: inherit;
+}
+
+/*
+ * The redesign's shell (docs/design/launcher-redesign.md): the sidebar and players rail are the theme's paper,
+ * a step darker than the page; raised rows and panels are a step lighter. All follow the theme colour.
+ */
+:root {
+  --shell: var(--surface-1);
+  --page: var(--theme-page-background, var(--surface-2));
+  --raised: color-mix(in oklab, var(--page) 91%, white);
+  --raised-hover: color-mix(in oklab, var(--page) 85%, white);
+  --line: color-mix(in oklab, var(--page) 76%, white);
+  --line-soft: color-mix(in oklab, var(--page) 88%, white);
+}

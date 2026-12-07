@@ -1,0 +1,732 @@
+/* The page scrolls as one (Sarah's board): the title, the Twitch row and the featured game go up under the list's bar,
+   which stays, and the list gets the page. */
+.page {
+  height: 100%;
+  padding: 20px;
+  box-sizing: border-box;
+  overflow: hidden auto;
+}
+
+/* Wider than 1200px the columns would drift apart: the list stays 1200px wide, centered. Clipped 10px out from its
+   edges, not at them: the Twitch row's cards reach 3px past the page's left edge for their hover outline (.twitchCards)
+   and its collapse arrow's button 10px (its arrow lines up with the edge), and clipped at the edge the first card's
+   outline and the button's hover circle lost their left side (Sarah's board: "left highlight edge is cut off", "the
+   collapse circle being cut off too"). The page's 20px padding has room for it. */
+.block {
+  --live-red: #e5534b;
+
+  container-type: inline-size;
+  max-width: 1200px;
+  margin: 0 auto;
+  min-height: 100%;
+  overflow: clip;
+  overflow-clip-margin: 10px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Centered on the header's line, the switch and its 13px label sit 2px above the 18.7px title's baseline: down 2px
+   so the two texts share a baseline. */
+.autoPlay {
+  position: relative;
+  top: 2px;
+  margin: 0 0 0 8px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.watchStatus {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+/* The watch status, the player search and the sort at the header's right end (the search as Replays > Highlights'). */
+.headerEnd {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.search {
+  width: 170px;
+  height: 30px;
+  padding: 0 4px 0 10px;
+  border-radius: 10px;
+  background-color: black;
+  font-size: 13px;
+}
+
+.sort {
+  flex-shrink: 0;
+  height: 30px;
+  font-size: 13px;
+}
+
+.centered {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  height: 100%;
+  min-height: 160px;
+  padding: 24px;
+  box-sizing: border-box;
+  text-align: center;
+  color: var(--text-dim);
+}
+
+.centered p {
+  margin: 0;
+  max-width: 420px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-self: start;
+}
+
+.row {
+  all: unset;
+  box-sizing: border-box;
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: "players meta action";
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 0.15s ease-in-out;
+}
+
+.row:hover {
+  background-color: rgb(255 255 255 / 5%);
+}
+
+.row:active {
+  background-color: rgb(255 255 255 / 9%);
+}
+
+.row:focus-visible {
+  outline: 2px solid var(--accent-primary-dark);
+  outline-offset: -2px;
+}
+
+.row.disabled {
+  cursor: default;
+}
+
+.row.disabled:hover,
+.row.disabled:active {
+  background-color: transparent;
+}
+
+.watchingRow {
+  cursor: default;
+  background-color: rgb(255 255 255 / 6%);
+  box-shadow: inset 3px 0 0 var(--live-red);
+}
+
+/* A game that just started slides in at the top and pulses once. */
+.fresh {
+  animation: rowIn 0.35s ease-out, rowPulse 1.2s ease-in-out 0.35s 1;
+}
+
+@keyframes rowIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes rowPulse {
+  0%,
+  100% {
+    background-color: transparent;
+  }
+
+  50% {
+    background-color: rgb(255 255 255 / 10%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fresh {
+    animation: none;
+  }
+}
+
+/* Three or four players wrap onto more lines instead of shrinking to a letter each; one long name still ends in "…". */
+.players {
+  grid-area: players;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  overflow: hidden;
+}
+
+.side {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+}
+
+.player {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stock {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  object-fit: contain;
+}
+
+.name {
+  color: var(--text-primary);
+  font-weight: 600;
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vs {
+  flex-shrink: 0;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.mode {
+  padding: 2px 8px;
+  border: 1px solid rgb(255 255 255 / 18%);
+  border-radius: 10px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.time {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* An ended stream: red ENDED where its game time was. */
+.ended {
+  color: var(--live-red);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.liveDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background-color: var(--live-red);
+  box-shadow: 0 0 6px var(--live-red);
+}
+
+.eye {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.action {
+  grid-area: action;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  white-space: nowrap;
+  transition: color 0.15s ease-in-out;
+}
+
+.row:hover .action {
+  color: var(--text-primary);
+}
+
+.row.disabled .action,
+.row.disabled:hover .action {
+  color: var(--text-dim);
+}
+
+.watchingRow .action {
+  color: var(--live-red);
+}
+
+/* The game's facts at the row's right (bug report #407, Sarah's pick "A"): the clock and the watchers over the mode,
+   game and score, right-aligned, as narrow as they are; the names get the rest at every width. */
+.meta {
+  grid-area: meta;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+.metaTop {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.metaGame {
+  color: var(--text-dim);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* A player's flag, between their character and their name. */
+.flag {
+  margin-right: -1px;
+}
+
+/* A small window: the header's watch status goes; the watched row shows it. */
+@container (width < 560px) {
+  .watchStatus {
+    display: none;
+  }
+}
+
+/* ---- The redesign (docs/design/launcher-redesign.md §7) ---- */
+.page {
+  padding: 0 28px 20px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 20px 0 14px;
+}
+
+.title {
+  margin: 0;
+  font-size: 28px;
+  white-space: nowrap;
+}
+
+.grow {
+  flex: 1;
+}
+
+.heading {
+  margin: 0 auto 0 0;
+  white-space: nowrap;
+  font-family: var(--font-body, system-ui, sans-serif);
+  font-size: 18px;
+  color: var(--text-primary);
+}
+
+/* The list's bar, "Live games" with its search and sort, thinner than the title's line: stuck at the page's top while
+   it scrolls, on the page's colour with a line under it so the rows go under it; 10 px wider each side, as far as the
+   block's clip reaches, so no row shows past its ends. */
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 16px -10px 0;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  background-color: var(--page);
+}
+
+.barHeading {
+  margin: 0 auto 0 0;
+  white-space: nowrap;
+  font-family: var(--font-body, system-ui, sans-serif);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.body {
+  flex: 1 0 auto;
+  margin-top: 6px;
+}
+
+.search {
+  background-color: var(--shell);
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+}
+
+.list {
+  padding: 0;
+  gap: 0;
+}
+
+.row {
+  grid-template-columns: 52px minmax(0, 1fr) auto auto;
+  grid-template-areas: "stage players meta action";
+  padding: 6px 12px;
+  min-height: 58px;
+  border-radius: 6px;
+}
+
+.row:hover {
+  background-color: var(--raised);
+}
+
+.stageThumb {
+  grid-area: stage;
+  width: 52px;
+  height: 45px;
+  border-radius: 4px;
+  object-fit: cover;
+}
+
+@container (width < 760px) {
+  .row {
+    gap: 10px;
+  }
+}
+
+/* The game above the list; a little smaller since the Twitch row (Sarah's board: "maybe we can make the top game
+   smaller as well? just a little bit, so the list of live games gets some more room"). */
+.featured {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  background-color: var(--raised);
+}
+
+.featuredStage {
+  width: 96px;
+  height: 84px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex: none;
+}
+
+.featuredText {
+  flex: 1;
+  min-width: 0;
+}
+
+.featuredLine {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.featuredPlayers {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+  font-size: 19px;
+}
+
+.featuredSide {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.featuredPlayer {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.featuredStock {
+  width: 28px;
+  height: 28px;
+}
+
+.sideP1 .name {
+  color: #f15959;
+}
+
+.sideP2 .name {
+  color: #8080ff;
+}
+
+.featuredWatch {
+  flex: none;
+  min-width: 112px;
+  height: 42px;
+  font-size: 16px !important;
+  text-transform: none !important;
+}
+
+.page {
+  flex: 1;
+  min-width: 0;
+}
+
+.action {
+  text-transform: none;
+  font-size: 13px;
+}
+
+/* Round 5 (Sarah's board): a side stays on one line; the second side, "vs" first, goes under the first when both
+   don't fit; when even one side doesn't fit, every player gets a line (spectate_view.tsx SidesCell). */
+.players {
+  gap: 2px 10px;
+}
+
+.side {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  gap: 2px 8px;
+}
+
+.player {
+  gap: 6px;
+}
+
+.players[data-stacked] .side {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.players[data-stacked] {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+/* Names keep their width on a side's line (so the row knows when a side doesn't fit); stacked, a name too long for
+   the cell ends in "…". */
+.side .player {
+  flex-shrink: 0;
+}
+
+.players[data-stacked] .player {
+  flex-shrink: 1;
+  max-width: 100%;
+}
+
+/* Players live on Twitch while they play (docs/design/twitch-live.md): a row of their streams above the featured game,
+   most viewers first; Connect account at its right for a player who hasn't connected (then the row's heading shows
+   without streams too). */
+.twitch {
+  margin-bottom: 14px;
+}
+
+.twitchHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  margin-bottom: 8px;
+}
+
+.twitchHeadCollapsed {
+  margin-bottom: 0;
+}
+
+/* The number of streams after the heading, in Twitch's purple; the heading's push to the right moves to it. Digits
+   have no descenders, so a 20 px line box draws them low: 1.5 px of it moves under them (the system and menu fonts
+   both sat 0.75 px low). */
+.headingBeforeCount {
+  margin-right: 0;
+}
+
+.streamCount {
+  margin-right: auto;
+  min-width: 20px;
+  box-sizing: border-box;
+  height: 20px;
+  padding: 0 6px 1.5px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18.5px;
+  text-align: center;
+  color: #fff;
+  background-color: #9146ff;
+}
+
+/* The arrow left of Twitch's logo (it collapses the row to its heading, and expands it again). */
+.chevron {
+  transition: transform 0.15s;
+}
+
+.chevronCollapsed {
+  transform: rotate(-90deg);
+}
+
+.twitchCards {
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  padding: 3px 3px 4px;
+  margin: -3px -3px 0;
+}
+
+/* Twitch's logo after a live player's name (it opens the stream). 1.5 px lower than the name's line box centre, where
+   the menu font's letters sit (twitch.module.css .mark). */
+.twitchMark {
+  position: relative;
+  top: 1.5px;
+  display: inline-flex;
+  flex: none;
+  padding: 1px;
+  margin-left: -3px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.twitchMark:hover {
+  background-color: rgb(145 70 255 / 18%);
+}
+
+/* With the Twitch row's cards showing, the featured game is a card beside them: one band (Sarah's board: "it should
+   be bigger than a twitch stream but not by much"). */
+.strip {
+  display: flex;
+  align-items: flex-start;
+  gap: 18px;
+}
+
+.strip .twitch {
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.featuredCard {
+  flex: 0 0 200px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cardPicture {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 6px;
+  background-color: black;
+}
+
+/* Brawl's stage pictures (128 x 112) have an 8 px dark frame: scaled so the frame is outside the card, centered
+   (the crop is top and bottom). */
+.cardStage {
+  position: absolute;
+  left: calc(-100% * 8 / 112);
+  top: 50%;
+  width: calc(100% * 128 / 112);
+  transform: translateY(-50%);
+}
+
+/* The clock and the players watching, as the Twitch cards' viewers. */
+.cardPill {
+  position: absolute;
+  left: 5px;
+  top: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background-color: rgb(0 0 0 / 72%);
+  line-height: 16px;
+}
+
+.cardPill .time,
+.cardPill .eye {
+  gap: 3px;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.cardPill .liveDot {
+  width: 6px;
+  height: 6px;
+  box-shadow: none;
+}
+
+.cardPicture .featuredWatch {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  min-width: 72px;
+  height: 28px;
+  font-size: 13px !important;
+}
+
+.featuredCard .featuredPlayers {
+  gap: 2px 6px;
+  margin-top: 2px;
+  font-size: 14px;
+}
+
+.featuredCard .featuredSide,
+.featuredCard .featuredPlayer {
+  gap: 5px;
+}
+
+.featuredCard .featuredStock {
+  width: 20px;
+  height: 20px;
+}
+
+.cardLine {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Nothing between the title's line and the bar (no Twitch row, no featured game): the title's own space is enough. */
+.head + .bar {
+  margin-top: 0;
+}

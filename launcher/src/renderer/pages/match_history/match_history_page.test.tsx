@@ -1,0 +1,395 @@
+import { render } from "@testing-library/react";
+import React from "react";
+import { describe, expect, it, vi } from "vitest";
+
+import { RATING_DOWN_COLOR, RATING_UP_COLOR } from "@/lib/ranked_format";
+import { LeaderboardRow } from "@/pages/leaderboard/leaderboard_page";
+import type { MatchHistoryItem } from "@/services/backend/types";
+
+import { MatchRow } from "./match_history_page";
+import { condenseRoomRuns } from "./room_runs";
+
+// The replays cell reads the replay folders from the settings store, which loads window.electron's settings.
+vi.mock("@/lib/hooks/use_settings", () => {
+  const state = { settings: { rootSlpPath: "", extraSlpPaths: [] as string[] } };
+  const useSettings = Object.assign((select: (s: typeof state) => unknown) => select(state), { getState: () => state });
+  return { useSettings };
+});
+
+// The replays button opens Replays (the presenter and the router are the app's).
+vi.mock("@/lib/hooks/use_replays", () => ({ useReplayPresenter: () => ({ loadFolder: async () => undefined }) }));
+vi.mock("react-router-dom", () => ({ useNavigate: () => () => undefined }));
+
+const inTable = (row: React.ReactNode) => (
+  <table>
+    <tbody>{row}</tbody>
+  </table>
+);
+
+const rankedSet: MatchHistoryItem = {
+  matchId: "mode.ranked-1",
+  mode: "ranked",
+  createdAt: "2026-10-08T20:00:00Z",
+  status: "COMPLETE",
+  ranked: true,
+  // mm's order: the opponent first.
+  players: [
+    {
+      uid: "opp",
+      displayName: "bob",
+      connectCode: "BOB#2",
+      wins: 1,
+      ratingBefore: 1500,
+      ratingAfter: 1484,
+      ratingChange: -16,
+    },
+    {
+      uid: "me",
+      displayName: "ann",
+      connectCode: "ANN#1",
+      wins: 2,
+      ratingBefore: 1450.25,
+      ratingAfter: 1466.25,
+      ratingChange: 16,
+    },
+  ],
+  winner: "me",
+  endReason: null,
+};
+
+describe("MatchRow", () => {
+  it("shows the mode, both players, the score from my side and each rating change in color", () => {
+    const { container } = render(inTable(<MatchRow item={rankedSet} myUid="me" />));
+    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
+    expect(cells[0]).toBe("Ranked");
+    expect(cells[2]).toBe("annANN#11450.3 +16.0");
+    expect(cells[3]).toBe("2 - 1");
+    expect(cells[4]).toBe("bobBOB#21500.0 -16.0");
+    const colored = Array.from(container.querySelectorAll("span")).filter((s) => /^[+-]/.test(s.textContent ?? ""));
+    expect(colored.map((s) => s.style.color)).toEqual([hexToRgb(RATING_UP_COLOR), hexToRgb(RATING_DOWN_COLOR)]);
+  });
+
+  it("puts each player's rank then before their name, and the names open their profiles", () => {
+    const ranks: MatchHistoryItem = {
+      ...rankedSet,
+      players: [
+        { ...rankedSet.players[0], rank: { tier: "diamond", division: 3 } },
+        { ...rankedSet.players[1], rank: null },
+      ],
+    };
+    const { container, getByAltText } = render(inTable(<MatchRow item={ranks} myUid="me" />));
+    const cells = Array.from(container.querySelectorAll("td"));
+    expect(getByAltText("Diamond 3")).toBeTruthy();
+    expect(cells[4].querySelector("img")?.alt).toBe("Diamond 3");
+    expect(cells[2].querySelector("img")).toBeNull();
+    // No rank then: the emblems' dotted outline, so every name has a badge.
+    expect(cells[2].querySelector("[data-testid=rank-none]")).toBeTruthy();
+    expect(Array.from(container.querySelectorAll("button[data-profile-link]")).map((b) => b.textContent)).toEqual([
+      "ann",
+      "bob",
+    ]);
+  });
+
+  it("notes an abandoned set and shows no rating for a player it did not change", () => {
+    const abandoned: MatchHistoryItem = {
+      ...rankedSet,
+      status: "ABANDONED",
+      endReason: "abandoned by opp",
+      winner: null,
+      players: [
+        { ...rankedSet.players[0], wins: 0 },
+        { ...rankedSet.players[1], wins: 0, ratingBefore: null, ratingAfter: null, ratingChange: null },
+      ],
+    };
+    const { container } = render(inTable(<MatchRow item={abandoned} myUid="me" />));
+    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
+    expect(cells[0]).toBe("RankedAbandoned by bob");
+    expect(cells[2]).toBe("annANN#1");
+    expect(cells[3]).toBe("0 - 0");
+  });
+
+  it("shows ???? for a player still placing", () => {
+    const placing: MatchHistoryItem = {
+      ...rankedSet,
+      players: [
+        rankedSet.players[0],
+        { ...rankedSet.players[1], ratingBefore: null, ratingAfter: null, ratingChange: null, ratingHidden: true },
+      ],
+    };
+    const { container } = render(inTable(<MatchRow item={placing} myUid="me" />));
+    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
+    expect(cells[2]).toBe("annANN#1????");
+    expect(cells[4]).toBe("bobBOB#21500.0 -16.0");
+  });
+
+  it("shows Unranked and Direct matches without ratings", () => {
+    const direct: MatchHistoryItem = {
+      ...rankedSet,
+      mode: "direct",
+      ranked: false,
+      status: "ASSIGNED",
+      winner: null,
+      players: rankedSet.players.map((p) => ({ ...p, ratingBefore: null, ratingAfter: null, ratingChange: null })),
+    };
+    const { container } = render(inTable(<MatchRow item={direct} myUid="me" />));
+    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
+    expect(cells[0]).toBe("Direct");
+    expect(cells[2]).toBe("annANN#1");
+    expect(cells[4]).toBe("bobBOB#2");
+  });
+
+  it("says which games on this computer added no win, so the score adds up with the replays", () => {
+    // Bug report #95: Unranked 0 - 2 beside "Show 3 games"; the second game was quit (not counted).
+    const unranked: MatchHistoryItem = {
+      ...rankedSet,
+      mode: "unranked",
+      ranked: false,
+      players: rankedSet.players.map((p) => ({
+        ...p,
+        wins: p.uid === "me" ? 0 : 2,
+        ratingBefore: null,
+        ratingAfter: null,
+        ratingChange: null,
+      })),
+    };
+    const replays = [
+      { path: "C:/r/G1.brep", ending: "won" as const },
+      { path: "C:/r/G2.brep", ending: "quit" as const },
+      { path: "C:/r/G3.brep", ending: "won" as const },
+    ];
+    const { container } = render(inTable(<MatchRow item={unranked} myUid="me" replays={replays} />));
+    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
+    expect(cells[3]).toBe("0 - 21 quit, not counted");
+    expect(cells[5]).toBe("Show 3 games");
+
+    const mixed = [
+      { path: "C:/r/G1.brep", ending: "draw" as const },
+      { path: "C:/r/G2.brep", ending: "desync" as const },
+      { path: "C:/r/G3.brep", ending: "quit" as const },
+      { path: "C:/r/G4.brep", ending: "quit" as const },
+      { path: "C:/r/G5.brep", ending: "unfinished" as const },
+    ];
+    const other = render(inTable(<MatchRow item={unranked} myUid="me" replays={mixed} />));
+    expect(other.container.querySelectorAll("td")[3].textContent).toBe(
+      "0 - 21 draw · 2 quit, not counted · 1 desynced, not counted · 1 unfinished",
+    );
+
+    // Every game won: the score is the whole story.
+    const plain = render(inTable(<MatchRow item={unranked} myUid="me" replays={[replays[0], replays[2]]} />));
+    expect(plain.container.querySelectorAll("td")[3].textContent).toBe("0 - 2");
+  });
+
+  const roomPlayer = (uid: string, name: string, place: number | null, port: number, team: number | null = null) => ({
+    uid,
+    displayName: name,
+    connectCode: `${name.toUpperCase()}#${port}`,
+    wins: place === 1 ? 1 : 0,
+    ratingBefore: null,
+    ratingAfter: null,
+    ratingChange: null,
+    place,
+    port,
+    team,
+  });
+  const roomGame = (mode: "1v1" | "ffa" | "teams", players: MatchHistoryItem["players"]): MatchHistoryItem => ({
+    matchId: "mode.room-KFQB-1",
+    mode: "room",
+    createdAt: "2026-10-08T20:00:00Z",
+    status: "ASSIGNED",
+    ranked: false,
+    players,
+    winner: null,
+    endReason: null,
+    room: { code: "KFQB", mode },
+  });
+
+  it("shows a free-for-all with my place and everyone else's, best first", () => {
+    const ffa = roomGame("ffa", [
+      roomPlayer("b", "bob", 3, 1),
+      roomPlayer("me", "ann", 2, 2),
+      roomPlayer("c", "cy", 1, 3),
+      roomPlayer("d", "dee", null, 4),
+    ]);
+    const { container } = render(inTable(<MatchRow item={ffa} myUid="me" />));
+    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
+    expect(cells[0]).toBe("FFARoom KFQB");
+    expect(cells[2]).toBe("annANN#2");
+    expect(cells[3]).toBe("2nd");
+    expect(cells[4]).toBe("cyCY#31stbobBOB#13rddeeDEE#4");
+  });
+
+  it("shows a team battle with my teammate on my side, team colours and the result", () => {
+    const teams = roomGame("teams", [
+      roomPlayer("b", "bob", 2, 1, 0),
+      roomPlayer("me", "ann", 1, 2, 1),
+      roomPlayer("c", "cy", 2, 3, 0),
+      roomPlayer("d", "dee", 1, 4, 1),
+    ]);
+    const { container } = render(inTable(<MatchRow item={teams} myUid="me" />));
+    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
+    expect(cells[0]).toBe("TeamsRoom KFQB");
+    expect(cells[2]).toBe("annANN#2deeDEE#4");
+    expect(cells[3]).toBe("Won");
+    expect(cells[4]).toBe("bobBOB#1cyCY#3");
+    // The team dots, not the replays cell's tooltip label
+    const dots = Array.from(container.querySelectorAll("td:not(:last-child) span[aria-label]")).map((s) =>
+      s.getAttribute("aria-label"),
+    );
+    expect(dots).toEqual(["Blue team", "Blue team", "Red team", "Red team"]);
+  });
+
+  it("shows a room 1v1 by games won", () => {
+    const duel = roomGame("1v1", [roomPlayer("b", "bob", 1, 1), roomPlayer("me", "ann", 2, 3)]);
+    const { container } = render(inTable(<MatchRow item={duel} myUid="me" />));
+    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
+    expect(cells[0]).toBe("1v1Room KFQB");
+    expect(cells[3]).toBe("0 - 1");
+    expect(cells[4]).toBe("bobBOB#1");
+  });
+
+  it("shows a free-for-all run (the same players game after game) with each player's wins, not one game's place", () => {
+    const game = (id: string, winner: string) => ({
+      ...roomGame("ffa", [
+        roomPlayer("b", "bob", winner === "b" ? 1 : 2, 1),
+        roomPlayer("me", "ann", winner === "me" ? 1 : 2, 2),
+        roomPlayer("c", "cy", winner === "c" ? 1 : 3, 3),
+      ]),
+      matchId: id,
+    });
+    const [run] = condenseRoomRuns([game("g3", "c"), game("g2", "me"), game("g1", "c")]);
+    const replays = ["g3", "g2", "g1"].map((g) => ({ path: `C:/r/${g}.brep`, ending: "won" as const }));
+    const { container } = render(inTable(<MatchRow item={run} myUid="me" replays={replays} />));
+    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
+    expect(cells[3]).toBe("1 - 2");
+    expect(cells[4]).toBe("bobBOB#10 winscyCY#32 wins");
+    expect(cells[5]).toBe("Show 3 games");
+  });
+
+  it("names a room set's length beside the room", () => {
+    const game = (id: string, myWins: number) => ({
+      ...roomGame("1v1", [
+        { ...roomPlayer("b", "bob", null, 1), wins: 1 - myWins },
+        { ...roomPlayer("me", "ann", null, 3), wins: myWins },
+      ]),
+      matchId: id,
+    });
+    const set = (g: MatchHistoryItem): MatchHistoryItem => ({
+      ...g,
+      room: { ...g.room!, set: { id: "g1", bestOf: 5 } },
+    });
+    const [row] = condenseRoomRuns([set(game("g3", 1)), set(game("g2", 1)), set(game("g1", 0))]);
+    const { container } = render(inTable(<MatchRow item={row} myUid="me" />));
+    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
+    expect(cells[0]).toBe("1v1Room KFQB · Bo5");
+    expect(cells[3]).toBe("2 - 1");
+  });
+
+  it("links a room game's published ruleset to its page", () => {
+    const duel = roomGame("1v1", [roomPlayer("b", "bob", 1, 1), roomPlayer("me", "ann", 2, 3)]);
+    const link = "https://brawlonline.net/r/BCDFGH";
+    duel.room = { code: "KFQB", mode: "1v1", ruleset: { code: "BCDFGH", name: "NorCal Weekly", version: 3, link } };
+    const { container } = render(inTable(<MatchRow item={duel} myUid="me" />));
+    const a = container.querySelector("td a");
+    expect(a?.textContent).toBe("NorCal Weekly v3");
+    expect(a?.getAttribute("href")).toBe(link);
+  });
+});
+
+describe("LeaderboardRow", () => {
+  it("shows position, name, code, rating with one decimal and W-L, and marks my row", () => {
+    const entry = {
+      position: 7,
+      uid: "me",
+      displayName: "ann",
+      connectCode: "ANN#1",
+      rating: 1612.345,
+      setsPlayed: 15,
+      wins: 10,
+      losses: 5,
+    };
+    const { container } = render(inTable(<LeaderboardRow entry={entry} isMe={true} />));
+    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
+    // No rank from an older server, no flag or main shown: those cells stay empty (the flag, name and code share a
+    // cell since the redesign).
+    expect(cells).toEqual(["7", "", "annANN#1", "", "1612.3", "10-5"]);
+    expect(container.querySelector("tr")!.getAttribute("data-me")).toBe("true");
+    const { container: other } = render(inTable(<LeaderboardRow entry={{ ...entry, uid: "x" }} isMe={false} />));
+    expect(other.querySelector("tr")!.getAttribute("data-me")).toBeNull();
+  });
+
+  it("shows the player's flag beside their name and their primary main in its column when they show them", () => {
+    const entry = {
+      position: 2,
+      uid: "k",
+      displayName: "knux",
+      connectCode: "KNUX#190",
+      rating: 1890.2,
+      setsPlayed: 120,
+      wins: 78,
+      losses: 42,
+      country: "us",
+      main: "random",
+    };
+    const { container } = render(inTable(<LeaderboardRow entry={entry} isMe={false} />));
+    const cells = container.querySelectorAll("td");
+    expect(cells[2].querySelector("[title='United States']")).toBeTruthy();
+    expect(cells[3].querySelector("[data-testid=stock-random] text")?.textContent).toBe("?");
+  });
+
+  it("shows the rank's emblem, named in its alt text, or the sets left while placing", () => {
+    const entry = {
+      position: 3,
+      uid: "x",
+      displayName: "bo",
+      connectCode: "BO#2",
+      rating: 1540,
+      setsPlayed: 30,
+      wins: 20,
+      losses: 10,
+    };
+    const ranked = render(
+      inTable(<LeaderboardRow entry={{ ...entry, rank: { tier: "emerald", division: 2 } }} isMe={false} />),
+    );
+    expect(ranked.container.querySelector("img")!.getAttribute("alt")).toBe("Emerald 2");
+    const placing = render(inTable(<LeaderboardRow entry={{ ...entry, rank: null, setsToPlace: 3 }} isMe={false} />));
+    expect(placing.container.querySelector("img")).toBeNull();
+    expect(placing.container.querySelectorAll("td")[1].textContent).toBe("3 more");
+  });
+
+  it("shows the last day's move beside the position: up green, down red, NEW, nothing when still", () => {
+    const entry = {
+      position: 4,
+      uid: "x",
+      displayName: "cy",
+      connectCode: "CY#3",
+      rating: 1500,
+      setsPlayed: 9,
+      wins: 5,
+      losses: 4,
+    };
+    const change = (positionChange?: number | null) => {
+      const { container } = render(inTable(<LeaderboardRow entry={{ ...entry, positionChange }} isMe={false} />));
+      const el = container.querySelector<HTMLElement>("[data-testid=position-change]");
+      return {
+        text: container.querySelector("td")!.textContent,
+        color: el?.style.color,
+        arrow: el?.querySelector("svg"),
+      };
+    };
+    const up = change(11);
+    expect(up.text).toBe("411");
+    expect(up.color).toBe(hexToRgb(RATING_UP_COLOR));
+    expect(up.arrow).not.toBeNull();
+    const down = change(-2);
+    expect(down.text).toBe("4-2");
+    expect(down.color).toBe(hexToRgb(RATING_DOWN_COLOR));
+    expect(change(null)).toMatchObject({ text: "4NEW", arrow: null });
+    expect(change(0)).toEqual({ text: "4", color: undefined, arrow: undefined });
+    expect(change(undefined)).toEqual({ text: "4", color: undefined, arrow: undefined });
+  });
+});
+
+function hexToRgb(hex: string): string {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`;
+}

@@ -1,0 +1,151 @@
+// Built-in games (docs/design/play-anything.md): the mods the launcher downloads and keeps up to date by itself.
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import type { CardCodeset } from "../mods/types";
+
+/** A file of the store, as the catalog names it (its address made absolute). */
+export type StoreFile = { url: string; bytes: number };
+
+/**
+ * A game's official download: an archive its makers publish (a GitHub release asset, a shared Google Drive file)
+ * that holds its launcher file and its card. Only those two entries are fetched, by Range requests.
+ */
+export type CatalogSource = {
+  kind: "zip";
+  url: string;
+  /** The archive's size: an archive of another size has changed since it was published, and is not used. */
+  bytes: number;
+  /** The launcher file's and the card's paths in the archive. */
+  launcherEntry: string;
+  cardEntry: string;
+  /** What an install fetches from it: the two entries, packed. */
+  downloadBytes: number;
+};
+
+/**
+ * One game of the catalog: a launcher file and an SD card image, played on the player's own disc. The catalog is a
+ * file on a web host (`tools/games/games.py publish` writes it), read again at every start and before every install,
+ * so a new game or a new release needs no launcher release.
+ *
+ * Where its files come from is the catalog's to say, game by game (docs/design/play-anything.md section 0.3):
+ * - its makers' downloads only: `sources`, and no `launcher.url` or `card.parts`;
+ * - its makers' downloads, our store as the backup: `sources`, `launcher.url` and `card.parts`;
+ * - our store only: no `sources`.
+ * The makers' downloads are tried first, in order, and our store last; a failure goes on to the next one.
+ */
+export type CatalogGame = {
+  id: string;
+  name: string;
+  /** The release, as its makers name it ("1.1.1", "Release 0½ Hotfix 1"). */
+  release: string;
+  /** A few words under the name, if the catalog has any. */
+  tagline?: string;
+  /** The disc it is played on (a game ID: "RSBE01"). */
+  disc: string;
+  /** Its picture; `cover`: box art, shown whole, else a logo on a dark tile. */
+  art?: { url: string; cover: boolean };
+  /** `url`: our store's copy, when it has one. Absent: a mod that is only an SD card, served by our store alone, its
+   * codes from its card (`cardCodes`, docs/design/sd-only-mods.md). */
+  launcher?: { name: string; bytes: number; sha256: string; url?: string };
+  /** Without a launcher: the card's codes Dolphin installs at boot. */
+  cardCodes?: CardCodeset;
+  card: {
+    bytes: number;
+    /** The card's root as rooms compare it (DolphinTool sdhash); absent from a catalog made without DolphinTool. */
+    root?: string;
+    /** Our store's pack: its size, 0 without one. */
+    packedBytes: number;
+    /** The card's chunks and their hashes: every download of the card is checked against it, whoever served it. */
+    index: StoreFile & { sha256: string };
+    /** Our store's pack, in parts; none when the store does not serve the game. */
+    parts: StoreFile[];
+  };
+  /** Its makers' downloads, tried before our store (absent: our store only). */
+  sources?: CatalogSource[];
+  /** The save the game starts from, its makers' own (their rules: items off), from our store. */
+  save?: CatalogSave;
+};
+
+/**
+ * A game's save as its makers ship it in their Dolphin (Sys/NetplaySave): without it a game's first room made a new
+ * save, with Brawl's own rules (items on). One file in our store, the save's files one after another, deflated (raw);
+ * `files` says where each ends. Its files go into the title's `data` folder.
+ */
+export type CatalogSave = StoreFile & { sha256: string; files: { name: string; bytes: number }[] };
+
+/** What a first install of `game` downloads: from its makers' first download, else from our store. */
+export function gameDownloadBytes(game: CatalogGame): number {
+  return game.sources?.[0]?.downloadBytes ?? game.card.packedBytes;
+}
+
+/**
+ * A picture for a mod the player added themselves: the catalog's `icons`, so a picture is added or changed without
+ * a launcher release. Told by its SD card (`card`, the card's root as rooms compare it), or else by its launcher
+ * file's SHA-256 (`launcher`, as known_builds.ts names mods). The card says more: REX Raturdays TE boots with the
+ * very file REX's offline build does, and only their cards differ, so a rule with a card comes before one with a
+ * launcher alone.
+ */
+export type CatalogIcon = { launcher?: string; card?: string; art: { url: string; cover: boolean } };
+
+/** What the launcher has of a game: its files are in `<games>/<id>/`. */
+export type InstalledGame = {
+  id: string;
+  name: string;
+  release: string;
+  /** null: a mod that is only an SD card (`cardCodes`). */
+  launcherPath: string | null;
+  sdPath: string;
+  /** The catalog's root of the card it holds, when the catalog gave one. */
+  cardRoot?: string;
+  /** A card-only game's codes on its card. */
+  cardCodes?: CardCodeset;
+  /** Its files are the player's own copy of the game, used where they are (not under `<games>/<id>/`). */
+  own?: boolean;
+  /** Its launcher file or its card is gone (deleted outside the launcher): it is downloaded again. */
+  missing?: boolean;
+  /** A download of it that did not finish (cancelled, failed, or running): not a game to play. */
+  partial?: boolean;
+  /** The catalog's save of it (`CatalogSave`), as files: a NAND title's `data` folder. */
+  saveDir?: string;
+};
+
+/**
+ * A download running: `phase` "check" reads the card the launcher has, "download" fetches what differs (or the
+ * card packed, from its makers' download), "unpack" unpacks that.
+ */
+export type GameJob = { id: string; phase: "check" | "download" | "unpack"; done: number; total: number };
+
+export type GameEntry = {
+  game: CatalogGame;
+  /** "installed": this release is on this computer; "update": an older one is. */
+  status: "notInstalled" | "installed" | "update";
+  installedRelease?: string;
+  /** It was on this computer and its files are gone (status "notInstalled"): Play downloads it again. */
+  missing?: boolean;
+};
+
+export type GamesState = {
+  /** "unreachable": the catalog could not be read now (the games already installed are still listed). */
+  catalog: "ready" | "unreachable";
+  /** Where the store keeps discs' box art, by game ID (`<coversUrl>RSBE01.png`); a disc without one has none. */
+  coversUrl: string;
+  /** Pictures for the player's own mods, by launcher file (the catalog's `icons`). */
+  icons?: CatalogIcon[];
+  games: GameEntry[];
+  job: GameJob | null;
+  /** Why the last download stopped, until the next one starts. */
+  error: { id: string; message: string } | null;
+};
+
+export type GamesService = {
+  /** `refresh`: read the catalog again first. */
+  getState(refresh?: boolean): Promise<GamesState>;
+  /** Downloads the game, or updates it; resolves when it is whole. Rejects with `cancelled` on a cancel. */
+  install(id: string): Promise<GamesState>;
+  cancel(): Promise<void>;
+  /** Deletes the game's files from this computer. */
+  remove(id: string): Promise<void>;
+  openFolder(id: string): Promise<void>;
+  onState(handle: (state: GamesState) => void): () => void;
+};

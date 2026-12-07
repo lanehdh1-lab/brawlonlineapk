@@ -1,0 +1,500 @@
+.container {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  box-sizing: border-box;
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 20px;
+  width: 100%;
+}
+
+/* Stays at the top as the rows scroll under it: the page's own colour over them, a line under it. */
+.header {
+  position: sticky;
+  container-type: inline-size;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -20px -20px 12px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--page);
+}
+
+/* The bottom bar, staying as the rows scroll over it: the keys on the left, rendering the rows selected on the right. */
+.footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px -20px -20px;
+  padding: 8px 20px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--page);
+}
+
+/* One row with its heading (margins inside it: its measured height is all of it). */
+.item {
+  display: flow-root;
+}
+
+/* Sentence case and quiet: it separates the kinds in a list of several, nothing more. */
+.section {
+  margin: 20px 12px 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+}
+
+/* A narrow list (the smallest window with the players' rail open): no stage picture, so the players keep their
+   names whole; the stage's name stays on the second line. */
+@container (max-width: 520px) {
+  .row.withStage {
+    grid-template-areas:
+      "players"
+      "meta";
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .row.withStage .stageIcon {
+    display: none;
+  }
+}
+
+.renderBar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.combo {
+  margin-right: 0;
+  white-space: nowrap;
+}
+
+/* When in the game it plays, from-to. */
+.time {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Rows of many games lead with the stage, the stage select's icon (128x112). */
+.stageIcon {
+  grid-area: stage;
+  width: 48px;
+  height: 42px;
+  border-radius: 6px;
+  background: var(--raised);
+  object-fit: cover;
+}
+
+/* The second line: the stage's name, when in the game it plays, the game's date. */
+.meta {
+  display: flex;
+  grid-area: meta;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 14px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.stage {
+  color: var(--off-white);
+  opacity: 0.85;
+}
+
+.date {
+  white-space: nowrap;
+}
+
+/* A player's stocks at the row's start, in the player's color: filled left, hollow lost. */
+.pips {
+  display: inline-flex;
+  gap: 3px;
+  margin-left: 2px;
+}
+
+.pip {
+  box-sizing: border-box;
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--port-color);
+  border-radius: 50%;
+  opacity: 0.45;
+}
+
+.pipLeft {
+  background: var(--port-color);
+  opacity: 1;
+}
+
+.stockCount {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+
+.comboLabel {
+  font-size: 13px;
+}
+
+.renders {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.renderJob {
+  padding: 6px 12px;
+  border: 1px solid rgb(159 116 192 / 15%);
+  border-radius: 10px;
+  background: rgb(0 0 0 / 25%);
+}
+
+.renderLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  font-size: 14px;
+}
+
+.renderIcon {
+  opacity: 0.8;
+}
+
+.renderDoneIcon {
+  color: var(--accent-primary);
+}
+
+.renderName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.renderMusic {
+  font-size: 12px;
+  opacity: 0.6;
+  white-space: nowrap;
+}
+
+.renderStatus {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.renderJob .progress {
+  margin-top: 6px;
+}
+
+/* A list, not cards: flat rows on the page, raised where pointed at (as the app's sidebar marks its page). */
+.rowBox {
+  position: relative;
+  display: flex;
+  margin: 1px 0;
+  border-radius: 8px;
+}
+
+.rowBox:hover {
+  background: var(--raised);
+}
+
+/* Selected (to render): the accent's tint; playing: a stronger tint and an accent ring. */
+.selected,
+.selected:hover {
+  background: color-mix(in srgb, var(--accent-primary) 14%, transparent);
+}
+
+.playing,
+.playing:hover {
+  background: color-mix(in srgb, var(--accent-primary) 22%, transparent);
+  box-shadow: inset 0 0 0 1px var(--accent-primary);
+}
+
+/* The players over the meta line; with the stage first in rows of many games. Room at the right for the buttons. */
+.row {
+  display: grid;
+  flex: 1;
+  grid-template-areas:
+    "players"
+    "meta";
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+  padding: 8px 78px 8px 12px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.row.withStage {
+  grid-template-areas:
+    "stage players"
+    "stage meta";
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.removable .row {
+  padding-right: 110px;
+}
+
+.row:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
+
+.actions {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  transform: translateY(-50%);
+}
+
+/* (.actions first: over MUI's own IconButton styles.) Shown when the row is pointed at, selected or playing; a star
+   once starred. */
+.actions .star,
+.actions .remove,
+.actions .play {
+  color: var(--text-dim);
+  opacity: 0;
+}
+
+.rowBox:hover .actions > *,
+.rowBox:focus-within .actions > *,
+.selected .actions > *,
+.playing .actions > *,
+.actions .starred {
+  opacity: 1;
+}
+
+.actions .star:hover,
+.actions .remove:hover {
+  color: var(--off-white);
+}
+
+.actions .starred,
+.actions .starred:hover {
+  color: #f5c518;
+}
+
+.actions .play {
+  padding: 5px;
+}
+
+.actions .play:hover,
+.playing .actions .play {
+  color: var(--accent-primary);
+}
+
+.who {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.side {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.vs {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.rowPlayers {
+  grid-area: players;
+}
+
+/* "vs" and the side after it stay together (Sides). */
+.versus {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Teams: a line each and never more (Sarah's board: "2 max, one team on each line"), "vs" before every team but the
+   first (there it only holds the column), the players in columns across the teams (--team-size of them). The columns
+   grow alike up to their names' widths, so where a line is too narrow only the longest names shorten. */
+.who.teams {
+  display: grid;
+  grid-template-columns: auto repeat(var(--team-size, 2), minmax(0, max-content));
+  align-items: center;
+  justify-content: start;
+  gap: 4px 10px;
+}
+
+.teams .versus,
+.teams .side {
+  display: contents;
+}
+
+.teams .chip,
+.teams .name {
+  min-width: 0;
+}
+
+.teams .charIcon,
+.teams .pips,
+.teams .stockCount {
+  flex: none;
+}
+
+/* A narrow list (the smallest window with the players' rail open): every row tighter, so a 1v1 stays on one line
+   where it can (Sarah's board: "this 1v1 wrapping might be too aggressive? i think it could fit, if just barely?":
+   sarahkitty vs KoF_comatoast in a 425 px row needed 327 px of 317; ~22 px less now) and a team's names shorten as
+   little as can be. */
+@container (max-width: 600px) {
+  .row .who,
+  .row .versus {
+    column-gap: 8px;
+  }
+
+  .row .chip {
+    gap: 4px;
+  }
+
+  .row .pips {
+    gap: 2px;
+    margin-left: 0;
+  }
+}
+
+.firstVs {
+  visibility: hidden;
+}
+
+/* A player: their character, name and stocks; the port's colour is in the stocks (no outlined pill). */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.charIcon {
+  width: 22px;
+  height: 22px;
+}
+
+.name {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.banner {
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--surface-3);
+}
+
+.seeking {
+  background: rgb(255 196 57 / 14%);
+  box-shadow: inset 0 0 0 1px rgb(255 196 57 / 60%);
+}
+
+.error {
+  color: var(--red-error);
+}
+
+.dismiss {
+  margin: -6px -8px -6px auto;
+  opacity: 0.7;
+}
+
+.bannerHint {
+  margin: -2px 0 8px;
+  font-size: 12px;
+  font-weight: 400;
+  opacity: 0.8;
+}
+
+.bannerText {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+
+.ff {
+  font-size: 16px;
+}
+
+.frames {
+  margin-left: auto;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+
+.progress {
+  border-radius: 4px;
+}
+
+.note {
+  padding: 16px 4px;
+  opacity: 0.8;
+}
+
+.hint {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+/* Narrow: the render buttons alone (the keys' hint would take three lines). */
+.footer {
+  container-type: inline-size;
+}
+
+@container (max-width: 800px) {
+  .hint {
+    display: none;
+  }
+}
+
+.versionNote {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgb(0 0 0 / 25%);
+  font-size: 14px;
+}

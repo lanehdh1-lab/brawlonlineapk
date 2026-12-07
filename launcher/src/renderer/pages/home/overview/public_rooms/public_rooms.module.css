@@ -1,0 +1,599 @@
+.block {
+  /* Room status colours, muted to sit on the launcher's dark surfaces. */
+  --room-waiting: #74c27a;
+  --room-in-game: #d9a441;
+
+  grid-column: span 2;
+  container-type: inline-size;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.online {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.onlineDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--room-waiting);
+  box-shadow: 0 0 6px var(--room-waiting);
+}
+
+.centered {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  height: 100%;
+  min-height: 160px;
+  padding: 24px;
+  box-sizing: border-box;
+  text-align: center;
+  color: var(--text-dim);
+}
+
+.centered p {
+  margin: 0;
+  max-width: 420px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+/* An in-game menu path ("Online > With Friends > Create Room") never breaks inside. */
+.menuPath {
+  white-space: nowrap;
+}
+
+/* "Create room" before the player's first room: a brief pulse followed by a steady glow. */
+.createHighlight {
+  --create-glow: 255 214 64;
+
+  box-shadow: 0 0 0 2px rgb(var(--create-glow) / 90%), 0 0 10px 2px rgb(var(--create-glow) / 45%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .createHighlight {
+    animation: createGlow 3.6s ease-in-out;
+  }
+}
+
+@keyframes createGlow {
+  0%,
+  50% {
+    box-shadow: 0 0 0 1px rgb(var(--create-glow) / 55%), 0 0 4px 1px rgb(var(--create-glow) / 25%);
+  }
+
+  25%,
+  75% {
+    box-shadow: 0 0 0 2px rgb(var(--create-glow) / 90%), 0 0 14px 4px rgb(var(--create-glow) / 55%);
+  }
+
+  /* Two pulses, then it eases into the resting style, so it does not jump there when it ends. */
+  100% {
+    box-shadow: 0 0 0 2px rgb(var(--create-glow) / 90%), 0 0 10px 2px rgb(var(--create-glow) / 45%);
+  }
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-self: start;
+}
+
+.row {
+  all: unset;
+  box-sizing: border-box;
+  width: 100%;
+  display: grid;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 0.15s ease-in-out;
+}
+
+.row:hover,
+.row.hover {
+  background-color: rgb(255 255 255 / 5%);
+}
+
+.row:active,
+.row.pressed {
+  background-color: rgb(255 255 255 / 9%);
+}
+
+.row:focus-visible {
+  outline: 2px solid var(--accent-primary-dark);
+  outline-offset: -2px;
+}
+
+.row.disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.row.disabled:hover,
+.row.disabled:active {
+  background-color: transparent;
+}
+
+.main {
+  min-width: 0;
+}
+
+/* The room's name, after the friends icon of a friends-only room. */
+.hostLine {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.friendsOnly {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--accent-primary-bright);
+}
+
+.host {
+  min-width: 0;
+  color: var(--text-primary);
+  font-weight: 600;
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A room its host didn't name ("alice's room"). */
+.unnamed {
+  color: var(--text-secondary);
+}
+
+.crown {
+  color: var(--accent-primary);
+}
+
+/* The player's own room, first in the list: a tinted row with an accent edge. Not a button (they are in it). */
+.row.own {
+  cursor: default;
+  background-color: rgb(255 255 255 / 4%);
+  box-shadow: inset 3px 0 0 var(--accent-primary);
+}
+
+.row.own:hover,
+.row.own:active {
+  background-color: rgb(255 255 255 / 4%);
+}
+
+.action.yours {
+  color: var(--text-secondary);
+}
+
+.names {
+  margin-top: 2px;
+  color: var(--text-dim);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mode {
+  justify-self: start;
+  padding: 2px 8px;
+  border: 1px solid rgb(255 255 255 / 18%);
+  border-radius: 10px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.players {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.statusDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.waiting .statusDot {
+  background-color: var(--room-waiting);
+}
+
+.inGame .statusDot {
+  background-color: var(--room-in-game);
+}
+
+.action {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  transition: color 0.15s ease-in-out;
+}
+
+.row:hover .action,
+.row.hover .action,
+.row.pressed .action {
+  color: var(--text-primary);
+}
+
+@media (width <= 1000px) {
+  .row {
+    gap: 8px;
+  }
+}
+
+/* The row under the header: the room code box and Join on the left, the ruleset box and Create room on the right.
+   Only the ruleset's name shrinks (cut with "..."): the boxes and buttons keep their size, on one line. */
+.toolbar {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+
+.joinCode {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.createActions {
+  flex: 0 1 auto;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.createRoom {
+  flex-shrink: 0;
+}
+
+.rulesetBox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rulesetName {
+  min-width: 0;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+/* A button is cut without "..." by its parent: it cuts itself. */
+.rulesetName > button {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rulesetCode {
+  flex-shrink: 0;
+}
+
+/* A narrow window: the row gives up the ruleset's name (the code box keeps the code) rather than squeezing it.
+   A code that was not taken still says why. */
+@container (width < 680px) {
+  .rulesetName:not(:has(.rulesetError)) {
+    display: none;
+  }
+}
+
+.rulesetDefault {
+  color: var(--text-secondary);
+}
+
+.rulesetError {
+  color: #f28b82;
+}
+
+.rulesetLink {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+/* The room's ruleset, left of the mode bubble. */
+.ruleset {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.rulesetLink {
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.rulesetLink:hover,
+.rulesetLink:focus-visible {
+  color: var(--text-primary);
+  outline: none;
+}
+
+.rulesetCustom {
+  font-style: italic;
+}
+
+/* A player's name in a room row, with their flag before it (it wraps as text does). */
+.playerName {
+  display: inline-flex;
+  vertical-align: bottom;
+}
+
+/* ---- The Play page's section (docs/design/launcher-redesign.md): a heading row that never wraps, then the list. ---- */
+.block {
+  grid-column: auto;
+  flex: 1;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: nowrap;
+  min-height: 40px;
+  margin: 22px 0 8px;
+}
+
+.heading {
+  margin: 0 auto 0 0;
+  flex: none;
+  white-space: nowrap;
+  font-family: var(--font-body, system-ui, sans-serif);
+  font-size: 18px;
+  color: var(--text-primary);
+}
+
+.bar .toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 0 1 auto;
+  justify-content: flex-end;
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+}
+
+.list {
+  padding: 0;
+  gap: 0;
+}
+
+.row {
+  min-height: 56px;
+  padding: 8px 12px;
+  border-radius: 6px;
+}
+
+.row:hover,
+.row.hover {
+  background-color: var(--raised);
+}
+
+.row.own,
+.row.own:hover,
+.row.own:active {
+  background-color: var(--raised);
+  box-shadow: none;
+}
+
+.host {
+  font-size: 15px;
+  font-weight: 400;
+}
+
+.mode {
+  font-size: 12px;
+}
+
+.createButton {
+  white-space: nowrap;
+  text-transform: none !important;
+  border-color: var(--line) !important;
+}
+
+.createRoom {
+  flex: none;
+}
+
+.mains {
+  display: inline-flex;
+  margin-right: 4px;
+}
+
+.mains img {
+  margin-right: -3px;
+}
+
+/* The room code box with Join inside it (one control, so the bar stays on one line). */
+.bar .joinCode {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 34px;
+  padding-right: 3px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background-color: var(--shell);
+}
+
+.bar .joinCode fieldset {
+  border: none;
+}
+
+.bar .joinCode > div {
+  min-width: 70px;
+  flex: 0 1 112px;
+}
+
+.bar .joinCode button {
+  border: none !important;
+  min-width: 0;
+  height: 28px;
+  color: var(--text-secondary);
+}
+
+.bar .joinCode button:not(:disabled) {
+  color: var(--accent-primary-bright);
+  cursor: pointer;
+}
+
+/* Not a room code (four letters with a vowel or Y, or Join pressed on it): the box and its letters red. */
+.bar .joinCode[data-error] {
+  border-color: #f28b82;
+}
+
+.bar .joinCode[data-error] input {
+  color: #f28b82;
+}
+
+/* The rows share the list's columns (subgrid), each column as wide as the widest of its cells, so the room's name
+   gets what the other cells don't use (Sarah's board: fixed columns left empty space while names were cut): the
+   ruleset up to 130 px (72 px in a narrow panel; nothing when no room has one), the mode, the mains and count, the
+   status and Join / Full as written. */
+.list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(130px) repeat(4, auto);
+  column-gap: 12px;
+}
+
+.list > li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+
+.row {
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+
+@container (width < 700px) {
+  .list {
+    grid-template-columns: minmax(0, 1fr) fit-content(72px) repeat(4, auto);
+  }
+}
+
+@media (width <= 1000px) {
+  .list {
+    column-gap: 8px;
+  }
+}
+
+.action {
+  text-transform: none;
+  font-size: 13px;
+  color: var(--accent-primary-bright);
+}
+
+.row.disabled .action {
+  color: var(--text-dim);
+}
+
+/* Round 4 (Sarah's board): Public rooms in an outlined panel again, its bar the panel's head. */
+.block {
+  margin-top: 20px;
+  margin-bottom: 16px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background-color: color-mix(in oklab, var(--page) 96%, white);
+  overflow: hidden;
+}
+
+.bar {
+  margin: 0;
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.list {
+  padding: 6px;
+}
+
+.row:hover,
+.row.hover {
+  background-color: var(--raised-hover);
+}
+
+/* The room code box is one outlined control: no underline of its own, the whole outline lights on focus. */
+.bar .joinCode div::before,
+.bar .joinCode div::after {
+  display: none;
+}
+
+.bar .joinCode > div > div {
+  background-color: transparent;
+}
+
+.bar .joinCode:focus-within {
+  border-color: var(--accent-primary);
+}

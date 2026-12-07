@@ -1,0 +1,758 @@
+"""The online character select: its rules and the connect-code keypad.
+
+Two things the online CSS (game-code/PPOnline) has to get right, checked in real P+ with the
+plugin (docs/game-code.md §6 "Rules (item 2)", §7 "The keypad"):
+
+1. Nothing in the rules is the player's choice online (Slippi): the CSS's ITEM and STAGE
+   buttons (P+'s item switch, random stage switch and hazard switch) are hidden and do nothing,
+   the Code Menu does not open, and the match setup forces the ruleset, so settings left over
+   from offline play (or changed on another menu) never reach an online match; the player's
+   own settings come back when the menus load.
+2. The connect-code keypad: a "PLYR#123" placeholder in the empty field, a '#' key on the
+   letters page that turns to the digits at once, erasing the '#' turns back, keys that cannot
+   be valid where the cursor is are refused.
+
+Screenshots: run/design/online-css/<test>/. Needs the real Dolphin build, a video backend, the
+built plugin and the server binaries plus Postgres, as test_online_game.py.
+"""
+
+from __future__ import annotations
+
+import configparser
+import json
+import struct
+import time
+from pathlib import Path
+from typing import Any, Callable, Iterator
+
+import pytest
+
+from ppharness.backend import OnlineBackend
+from ppharness.instance import DolphinInstance
+
+from test_online import _make_backend, _wait
+from test_online_game import (ROOT, Game, _boot, _connected_direct, _p2p_through_netsim,  # noqa: F401
+                              backend, online_set, ppom)
+from ppharness import brawl as B
+
+pytestmark = [pytest.mark.dolphin, pytest.mark.server, pytest.mark.gpu]
+
+SHOTS = ROOT / "run" / "design" / "online-css"
+
+# PPOM DEBUG scratch words (game-code/PPOnline, docs/game-code.md §5)
+SCR_CSS = 15      # locked ITEM/STAGE presses (low byte) | keypad page << 8 | refused keys << 16
+
+# muSelCharTask (the CSS task): the ITEM and STAGE buttons' models; a ScnMdlSimple's +0xCC flags
+# have 0x60 set while nwSMSetVisibility hides it.
+TASK_ITEM, TASK_STAGE = 0x420, 0x424
+HAND_X = 0x90
+HAND_BUTTON = 0xAC
+BUTTON_ITEM, BUTTON_STAGE = 0x19, 0x1A
+ITEM_XY, STAGE_XY = (27.0, 20.0), (27.0, 17.0)   # hand coordinates over the two buttons
+RECORD_MENU = 0x9017BE50          # gmGlobalRecord+0x810: item frequency, +8 item switch
+CODE_MENU_STATE = 0x804E0034      # 4 while P+'s Code Menu is drawn
+CODE_MENU_COMBO = [{"buttons": ["L", "R"], "l": 255, "r": 255, "hold": 6},
+                   {"buttons": ["L", "R", "DDOWN"], "l": 255, "r": 255, "hold": 4},
+                   {"hold": 4}]
+
+
+def _u(c: Any, a: int) -> int:
+    return c.read_u32(a)
+
+
+def _task(g: Game) -> int:
+    return _u(g.c, _u(g.c, _u(g.c, 0x805A0060) + 4) + 0x400)
+
+
+def _hidden(g: Game, off: int) -> bool:
+    mdl = _u(g.c, _u(g.c, _task(g) + off) + 0xC)
+    return bool(_u(g.c, mdl + 0xCC) & 0x60)
+
+
+def _hand(g: Game) -> int:
+    area = _u(g.c, _task(g) + 0x44)
+    return _u(g.c, area + 0x1A8)
+
+
+def _scratch(g: Game, i: int) -> int:
+    return g.debug_scratch()[i]
+
+
+def _shots(test: str, g: Game) -> None:
+    g.out = SHOTS / test
+    g.out.mkdir(parents=True, exist_ok=True)
+
+
+# --------------------------------------------------------------------------- 1. rules
+
+
+def test_online_css_settings_are_locked(backend: OnlineBackend,
+                                        dolphin: Callable[..., DolphinInstance],
+                                        gpu_backend: str) -> None:
+    """On the online CSS the ITEM and STAGE buttons are hidden and A where they are opens
+    nothing (the item switch, the random stage and hazard switches stay as they are); L+R+Down
+    does not open P+'s Code Menu (its activation is OFF online). Checked on the Direct and the
+    Unranked CSS."""
+    u = backend.create_user("nils", "NILS")
+    g = _boot(dolphin, "game-l", backend, u, gpu_backend, "css-locked", "record")
+    _shots("css-locked", g)
+    g.to_main_menu()
+    g.to_online_page()
+    for mode in ("direct", "unranked"):
+        if mode == "unranked":
+            g.steps("hold B 90", "until muMenuMain 900", "wait 60", "tap B", "wait 60")
+        g.to_css(mode)
+        g.steps("wait 20")
+        assert _hidden(g, TASK_ITEM) and _hidden(g, TASK_STAGE), mode
+        before = (g.c.read_mem(RECORD_MENU, 0x10), g.c.read_mem(B.RSS_EXDATA, 0x40))
+        g.shot(f"{mode}-01-css")
+        for i, (xy, button) in enumerate(((ITEM_XY, BUTTON_ITEM), (STAGE_XY, BUTTON_STAGE))):
+            presses = _scratch(g, SCR_CSS) & 0xFF
+            g.c.write_mem(_hand(g) + HAND_X, struct.pack(">ff", *xy))
+            g.steps("wait 4")
+            # Hidden, the button is usually not even hit; if it is, the lock takes the press.
+            hit = _u(g.c, _hand(g) + HAND_BUTTON) == button
+            g.steps("tap A 8", "wait 60")
+            assert _scratch(g, SCR_CSS) & 0xFF == presses + (1 if hit else 0)
+            g.shot(f"{mode}-0{2 + i}-A-on-{'item' if button == BUTTON_ITEM else 'stage'}")
+            assert g.scene() == "scSelctCharacter"
+        assert (g.c.read_mem(RECORD_MENU, 0x10), g.c.read_mem(B.RSS_EXDATA, 0x40)) == before
+        refused = _scratch(g, SCR_CSS) >> 24
+        g.c.pad_script(0, CODE_MENU_COMBO)
+        g.steps("wait 40")
+        assert _u(g.c, CODE_MENU_STATE) != 4, "P+'s Code Menu opened on the online CSS"
+        # Its activation is OFF online: it never opened, so the plugin's fallback closed nothing.
+        assert _u(g.c, _code_menu_value(g, CODE_MENU_ACTIVATION)) == CODE_MENU_OFF
+        assert _scratch(g, SCR_CSS) >> 24 == refused, "the Code Menu opened and was closed"
+        g.shot(f"{mode}-04-code-menu-combo")
+        # The CSS is not left frozen (the Code Menu stops the menus while it is open).
+        x0 = struct.unpack(">f", g.c.read_mem(_hand(g) + HAND_X, 4))[0]
+        g.steps("stick left 20")
+        assert struct.unpack(">f", g.c.read_mem(_hand(g) + HAND_X, 4))[0] < x0 - 1
+        # The READY TO FIGHT banner: shown while START would search or open the keypad, hidden
+        # over the keypad and while searching, and A where it is starts nothing either way.
+        _a_on_banner(g, f"{mode}-05-A-on-banner-idle", shown=True)
+        if mode == "direct":
+            assert _scratch(g, 12) & 0x80000000, "the own connect code is not shown"
+            g.shot("direct-06-own-code")
+            g.open_keypad()
+            assert _hidden(g, TASK_READY), "READY TO FIGHT over the keypad"
+            g.type_code("ZZZZ#999")
+        else:
+            n = g.finds()
+            g.press_until("START", lambda: g.finds() > n, "FIND_OPPONENT")
+        _wait(g.locked, 10, "the search")
+        _a_on_banner(g, f"{mode}-07-A-on-banner-searching", shown=False)
+        g.press_until("Z", lambda: g.c.mm_status()["state"] == "idle", "Z to cancel")
+        g.steps("wait 10")
+        assert not _hidden(g, TASK_READY), "no READY TO FIGHT after cancelling the search"
+
+
+TASK_READY = 0x3C4          # MenSelchrReady: the READY TO FIGHT banner
+HAND_TARGET = 0x80          # 5 = over the banner
+BANNER_XY = (0.0, -3.0)
+
+
+def _picks_stage(g: Game) -> bool:
+    """Direct, between games: this player lost the last game and picks the next stage."""
+    port = online_set.local(g.c)["local_port"]
+    return bool(online_set.session(g.c)["players"][port].get("picks_stage"))
+
+
+def _a_on_banner(g: Game, shot: str, shown: bool) -> None:
+    """A with the hand where Brawl's READY TO FIGHT banner is (all characters chosen): the
+    banner is shown only while START would ready the player (`shown`), the hand is never over
+    it, and the CSS stays (its own start would leave for Brawl's network stage vote, which hangs
+    the game)."""
+    assert _hidden(g, TASK_READY) != shown, f"READY TO FIGHT {'hidden' if shown else 'shown'}"
+    g.c.write_mem(_hand(g) + HAND_X, struct.pack(">ff", *BANNER_XY))
+    g.steps("wait 4")
+    assert _u(g.c, _hand(g) + HAND_TARGET) != 5
+    polls = g.c.status().input_polls
+    g.steps("tap A 8", "wait 90")
+    assert g.scene() == "scSelctCharacter"
+    assert g.c.status().input_polls > polls + 60, "the game stopped"
+    assert _scratch(g, 10) & 0xFF != 0x3F, "the CSS was left by its own start"
+    g.shot(shot)
+
+
+@pytest.mark.slow
+def test_ready_banner_between_games(backend: OnlineBackend,
+                                    dolphin: Callable[..., DolphinInstance],
+                                    gpu_backend: str) -> None:
+    """Connected, between games of a Direct set (both back on the CSS after game 1): READY TO
+    FIGHT is up on both until START locks in, A on it starts nothing on either side; both stay
+    connected."""
+    a, b, ua, ub = _connected_direct(backend, dolphin, gpu_backend, "banner-between", ("tara", "udo"))
+    for g in (a, b):
+        _shots("banner-between", g)
+    online_set.play_game([a, b], 1)
+    online_set.wait(lambda: all(online_set.scene(g.c) == online_set.CSS for g in (a, b)), 120,
+                    "both back on the CSS")
+    for g in (a, b):
+        g.steps("wait 60")
+        _a_on_banner(g, f"{g.name}-A-on-banner-between-games", shown=True)
+        assert g.c.mm_status()["state"] == "connection_success"
+    # START locks in the winner (once both are, both go on to the stage select: every player
+    # picks in Direct): its banner goes, the loser's stays.
+    last = online_set.session(a.c)["last_winner"]
+    winner = next(g for g in (a, b) if online_set.local(g.c)["local_port"] == last)
+    winner.press_until("START", winner.locked, "the lock-in")
+    winner.steps("wait 10")
+    assert _hidden(winner, TASK_READY), "READY TO FIGHT while locked in"
+    winner.shot(f"{winner.name}-locked-in")
+    loser = b if winner is a else a
+    assert not _hidden(loser, TASK_READY)
+
+
+@pytest.mark.slow
+def test_stale_settings_do_not_reach_the_match(backend: OnlineBackend,
+                                               dolphin: Callable[..., DolphinInstance],
+                                               gpu_backend: str) -> None:
+    """Player A's machine carries settings of its own into an online Direct match: items on
+    (frequency high, every switch on, as set offline or on the CSS's item switch), the hazard
+    switch on (P+'s stage select keeps it in GameGlobal+0x14 +0x25 from the last offline pick)
+    and 1 stock. The match setup forces the online ruleset on both machines: the same item
+    frequency (none), hazards off (the default since 2026-10-12), stocks and pause, the session runs with agreeing confirmed
+    frames, and A's own settings come back when its menus load.
+    With the plugin before this change (PPHARNESS_PLUGIN) the same steps show what reached the
+    match: see docs/game-code.md §6 "Rules (item 2)"."""
+    stale: dict[str, Any] = {}
+
+    def make_stale(g: Game) -> None:
+        """What player A's machine brings: the item switch's frequency High and every switch on
+        (the bytes the CSS's ITEM screen writes, docs/game-code.md §6), P+'s hazard switch on
+        for the stage (the last offline stage select's pick) and a 1-stock rule."""
+        m = B.Mem(g.c.read_mem)
+        g.c.write_mem(RECORD_MENU, b"\x03")
+        g.c.write_mem(RECORD_MENU + 8, b"\xff" * 8)
+        st = m.chain(B.GAME_GLOBAL_PTR, B.GG_SEL_STAGE_DATA)
+        g.c.write_mem(st + 0x25, b"\x00")
+        rule = m.chain(B.GAME_GLOBAL_PTR, B.GG_SET_RULE)
+        g.c.write_mem(rule + 4, b"\x01")
+        # P+'s Code Menu: Big Head Mode on, hitstun x0.5, P1 infinite shield, and its
+        # activation "PM 3.6" (not in a match).
+        for name, value in CODE_MENU_STALE.items():
+            g.c.write_mem(_code_menu_value(g, name), value)
+        g.c.write_mem(_code_menu_value(g, CODE_MENU_ACTIVATION), struct.pack(">I", 1))
+        stale.update(record=g.c.read_mem(RECORD_MENU, 0x10), hazard=0, stocks=1,
+                     code_menu={k: v for k, (v, _d) in _code_menu_values(g).items()})
+
+    a, b, ua, ub = _connected_direct(backend, dolphin, gpu_backend, "stale-settings", ("olga", "piet"),
+                                     test_rules=False, before_online=(make_stale, None))
+    for g in (a, b):
+        _shots("stale-settings", g)
+    facts: dict[str, Any] = {}
+    online_set.wait(lambda: all(online_set.scene(g.c) == "scMelee" for g in (a, b)), 120,
+                    "both in the match")
+    online_set.wait(lambda: all(online_set.gstatus(g.c)["phase"] == "running" for g in (a, b)), 240,
+                    "the match to run on both")
+    a.steps("wait 600")
+    for g in (a, b):
+        mm = B.Mem(g.c.read_mem).chain(B.GAME_GLOBAL_PTR, B.GG_MODE_MELEE)
+        raw = g.c.read_mem(mm, 0x98 + 2 * 0x5C)
+        facts[g.name] = {"item_frequency": raw[B.MM_ITEM_FREQUENCY],
+                         "hazards_off": bool(raw[0x29] & 0x20),
+                         "stocks": [raw[0x98 + 4], raw[0x98 + 0x5C + 4]],
+                         "rule": raw[0x08:0x28].hex(),
+                         "code_menu": {n: v for n, (v, _d) in _code_menu_values(g).items()}}
+        g.shot("01-in-match")
+    cks = _confirm_checksums(a, b)
+    facts["checksums"] = cks
+    facts["gprb"] = {g.name: {k: online_set.gstatus(g.c).get(k) for k in ("phase", "error")}
+                     for g in (a, b)}
+    print(facts)
+    fa, fb = facts[a.name], facts[b.name]
+    assert fa == fb, facts
+    assert fa["item_frequency"] == 0 and fa["hazards_off"] and fa["stocks"] == [4, 4], facts
+    # The Code Menu: the same on both, the stale lines back at P+'s defaults (B never changed).
+    for name in CODE_MENU_STALE:
+        k = next(k for k in fa["code_menu"] if k.startswith(name))
+        assert fa["code_menu"][k] == 0 or name == "Hitstun Multiplier", (k, fa["code_menu"][k])
+        assert struct.pack(">I", fa["code_menu"][k]) != CODE_MENU_STALE[name], k
+    # Its activation is OFF online, whatever A had (codeMenuOff).
+    k = next(k for k in fa["code_menu"] if k.startswith(CODE_MENU_ACTIVATION))
+    assert fa["code_menu"][k] == CODE_MENU_OFF, (k, fa["code_menu"][k])
+    assert cks["compared"] > 100 and cks["mismatches"] == 0, cks
+    # A's own settings are back once it leaves for the menus: B goes, A's match ends (the
+    # disconnect flow), A holds B on its CSS.
+    b.inst.kill()
+    online_set.wait(lambda: online_set.scene(a.c) == online_set.CSS, 120, "A back on the CSS")
+    a.steps("wait 60", "hold B 90", "until muMenuMain 900", "wait 30")
+    m = B.Mem(a.c.read_mem)
+    assert a.c.read_mem(RECORD_MENU, 0x10) == stale["record"]
+    assert a.c.read_mem(m.chain(B.GAME_GLOBAL_PTR, B.GG_SEL_STAGE_DATA) + 0x25, 1)[0] == stale["hazard"]
+    assert a.c.read_mem(m.chain(B.GAME_GLOBAL_PTR, B.GG_SET_RULE) + 4, 1)[0] == stale["stocks"]
+    assert {k: v for k, (v, _d) in _code_menu_values(a).items()} == stale["code_menu"]
+    a.shot("02-menus-own-settings-back")
+
+
+# Rules the server sends that differ from P+'s competitive set in every field
+# (server/crates/common/src/rules.rs; docs/design/room-rules.md section 3).
+SERVER_RULES = {"style": "stock", "stocks": 3, "timeMinutes": 5, "damageRatio": 1.5,
+                "teamAttack": False, "pause": "hold", "itemFrequency": 1,
+                "itemSwitch": [0, 6, 0, 0, 0, 0, 0, 0], "hazards": False, "autoLCancel": True,
+                "inputAssist": True}
+# P+'s Code Menu also has per-player auto L-cancel lines (0 OFF / 1 ON / 2 Modified); the rules
+# menu's AUTO L-CANCEL is the set rule's +0xB, and the Code Menu lines stay at their defaults.
+CODE_MENU_ALC = "Automatic L-Cancelling"
+
+
+@pytest.fixture(scope="module")
+def rules_backend(tmp_path_factory: pytest.TempPathFactory) -> Iterator[OnlineBackend]:
+    """The server with Direct's rules set to SERVER_RULES."""
+    rulesets = json.loads((ROOT / "server" / "config" / "rulesets.json").read_text(encoding="utf-8"))
+    rulesets["direct"]["rules"] = SERVER_RULES
+    path = tmp_path_factory.mktemp("rulesets") / "rulesets.json"
+    path.write_text(json.dumps(rulesets), encoding="utf-8")
+    be = _make_backend(rulesets_file=path)
+    try:
+        yield be
+    finally:
+        be.stop()
+
+
+@pytest.mark.slow
+def test_server_rules_reach_the_match(rules_backend: OnlineBackend,
+                                      dolphin: Callable[..., DolphinInstance],
+                                      gpu_backend: str) -> None:
+    """The match's rules come from the server (get-ticket-resp `rules`, PPOM v6 SESSION Rules):
+    Direct's rules here differ from P+'s set in every field (3 stocks, a 5-minute stock time
+    limit, damage 1.5, no team attack, hold-START pause, items low, hazards off, auto L-cancel and
+    input assist on). Dolphin takes them from its ticket into SESSION on both machines, the match
+    setup puts them into Brawl's set rule (where P+'s rules menu keeps them, docs/game-code.md
+    section 14), the items and the hazard switch, P+ copies auto L-cancel and input assist into the
+    match (gmGlobalModeMelee+0xE5 bits 0 and 1), the setup key (which now covers all of that) agrees
+    and the match runs with agreeing confirmed frames. A's own settings come back in its menus."""
+    own_rule: dict[str, bytes] = {}
+
+    def remember(g: Game) -> None:
+        m = B.Mem(g.c.read_mem)
+        own_rule["rule"] = g.c.read_mem(m.chain(B.GAME_GLOBAL_PTR, B.GG_SET_RULE), 0x10)
+
+    a, b, ua, ub = _connected_direct(rules_backend, dolphin, gpu_backend, "server-rules", ("quin", "rosa"),
+                                     test_rules=False, before_online=(remember, None))
+    for g in (a, b):
+        _shots("server-rules", g)
+        assert g.c.mm_status()["match"]["rules"] == SERVER_RULES, g.c.mm_status()["match"]
+    online_set.wait(lambda: all(online_set.scene(g.c) == "scMelee" for g in (a, b)), 120,
+                    "both in the match")
+    online_set.wait(lambda: all(online_set.gstatus(g.c)["phase"] == "running" for g in (a, b)), 240,
+                    "the match to run on both")
+    a.steps("wait 600")
+    facts: dict[str, Any] = {}
+    for g in (a, b):
+        m = B.Mem(g.c.read_mem)
+        mm = m.chain(B.GAME_GLOBAL_PTR, B.GG_MODE_MELEE)
+        raw = g.c.read_mem(mm, 0x98 + 2 * 0x5C)
+        alc_assist = g.c.read_mem(mm + 0xE5, 1)[0] & 3
+        rule = g.c.read_mem(m.chain(B.GAME_GLOBAL_PTR, B.GG_SET_RULE), 0x10)
+        values = _code_menu_values(g)
+        facts[g.name] = {
+            "session_rules": ppom.read_session(g.c, ppom.find_block(g.c))["rules"],
+            "style": rule[2] & 7, "target": rule[3], "stocks_rule": rule[4], "damage": rule[6],
+            "time_limit": rule[8], "team_attack": rule[9], "pause": rule[0xA],
+            "alc_rule": rule[0xB], "assist_rule": rule[0xC], "alc_assist_match": alc_assist,
+            "item_frequency": raw[B.MM_ITEM_FREQUENCY], "item_switch": raw[0x30:0x40].hex(),
+            "hazards_off": bool(raw[0x29] & 0x20),
+            "stocks": [raw[0x98 + 4], raw[0x98 + 0x5C + 4]],
+            "alc": [v for k, (v, _d) in values.items() if k.startswith(CODE_MENU_ALC)],
+            "code_menu": {k: v for k, (v, _d) in values.items()},
+        }
+        g.shot("01-in-match")
+    cks = _confirm_checksums(a, b)
+    print(facts, cks)
+    fa, fb = facts[a.name], facts[b.name]
+    assert fa == fb, facts
+    assert fa["session_rules"] == SERVER_RULES, fa
+    assert (fa["style"], fa["target"], fa["stocks_rule"], fa["damage"], fa["time_limit"], fa["team_attack"],
+            fa["pause"], fa["alc_rule"], fa["assist_rule"]) == (1, 0, 3, 15, 5, 0, 0, 1, 1), fa
+    assert fa["alc_assist_match"] == 3, fa   # P+ took both into the match
+    assert fa["item_frequency"] == 1 and fa["hazards_off"] and fa["stocks"] == [3, 3], fa
+    assert fa["alc"] == [0, 0, 0, 0], fa      # the Code Menu's own lines: P+'s defaults
+    assert cks["compared"] > 100 and cks["mismatches"] == 0, cks
+    # A's own rules come back with its menus.
+    b.inst.kill()
+    online_set.wait(lambda: online_set.scene(a.c) == online_set.CSS, 120, "A back on the CSS")
+    a.steps("wait 60", "hold B 90", "until muMenuMain 900", "wait 30")
+    m = B.Mem(a.c.read_mem)
+    assert a.c.read_mem(m.chain(B.GAME_GLOBAL_PTR, B.GG_SET_RULE), 0x10) == own_rule["rule"]
+    a.shot("02-menus-own-settings-back")
+
+
+CODE_MENU_BASE, CODE_MENU_SIZE = 0x804E0000, 0x2520
+CODE_MENU_ACTIVATION, CODE_MENU_OFF = "Code Menu Activation", 2   # Default, PM 3.6, OFF
+CODE_MENU_STALE = {"Big Head Mode": struct.pack(">I", 1),
+                   "Hitstun Multiplier": struct.pack(">f", 0.5),
+                   "Infinite Shield": struct.pack(">I", 1)}
+
+
+def _code_menu_lines(g: Game) -> list[tuple[str, int]]:
+    """P+'s Code Menu value lines as (text, address), found the way the plugin finds them
+    (online_menu.cpp codeMenuLine): value at +8, default at +0x10."""
+    d = g.c.read_mem(CODE_MENU_BASE, CODE_MENU_SIZE)
+    out = []
+    for o in range(0, len(d) - 0x20, 4):
+        size, typ, text = struct.unpack_from(">H", d, o)[0], d[o + 2], d[o + 6]
+        if size & 3 or not 0x20 <= size <= 0x400 or o + size > len(d) or typ > 2 or not 0x1C <= text < size:
+            continue
+        if typ == 0:
+            q = struct.unpack_from(">I", d, o + 0x18)[0]
+            if not CODE_MENU_BASE <= q < CODE_MENU_BASE + CODE_MENU_SIZE:
+                continue
+        elif text != 0x20:
+            continue
+        t = d[o + text:o + size].split(b"\0")[0]
+        if t[:1].isalpha() and b"%" in t and all(0x20 <= c < 0x7F for c in t):
+            out.append((t.decode(), CODE_MENU_BASE + o))
+    return out
+
+
+def _code_menu_value(g: Game, name: str) -> int:
+    """The value address of the first line whose text starts with `name`."""
+    return next(a for t, a in _code_menu_lines(g) if t.startswith(name)) + 8
+
+
+def _code_menu_values(g: Game) -> dict[str, tuple[int, int]]:
+    """{text@address: (value, default)} of every value line."""
+    out = {}
+    for t, a in _code_menu_lines(g):
+        v, dflt = struct.unpack(">I4xI", g.c.read_mem(a + 8, 12))
+        out[f"{t}@{a:#x}"] = (v, dflt)
+    return out
+
+
+def _confirm_checksums(host: Game, join: Game) -> dict[str, Any]:
+    st = [online_set.gstatus(g.c) for g in (host, join)]
+    limit = min(s["current_frame"] for s in st) - online_set.CONFIRM_MARGIN
+    cks = [g.c.call("gprb_checksums", since=0)["rows"] for g in (host, join)]
+    ma = {r[0]: r[1] for r in cks[0] if r[0] <= limit}
+    mb = {r[0]: r[1] for r in cks[1] if r[0] <= limit}
+    common = sorted(set(ma) & set(mb))
+    bad = [f for f in common if ma[f] != mb[f]]
+    return {"compared": len(common), "mismatches": len(bad), "first_mismatch": bad[0] if bad else None}
+
+
+# P+'s hold-shield CSS slots (ProjectM/CSS.asm "Hold Shield for Special Fighter"): Bowser or
+# Wario picked with shield held. Neither form is played online, in any mode.
+CSS_GIGA_SLOT, CSS_WARIOMAN_SLOT = 0x38, 0x36
+HOLD_L_START = [{"buttons": ["L"], "l": 255, "hold": 10},
+                {"buttons": ["L", "START"], "l": 255, "hold": 8},
+                {"buttons": ["L"], "l": 255, "hold": 30},
+                {"hold": 4}]
+TRANSFORMS = ("Giga Bowser", "Wario-Man")
+DEBUG_STATE = ("Code Menu", "Debug Mode", "Display", "Stage Collisions", "Camera Lock")
+
+
+def _banned(g: Game, words: tuple[str, ...]) -> list[str]:
+    return [x for x in B.check_banned(g.c.read_mem) if any(w in x for w in words)]
+
+
+def _area(g: Game) -> int:
+    return _u(g.c, _task(g) + 0x44)
+
+
+def test_last_pick_follows_the_controller(backend: OnlineBackend,
+                                          dolphin: Callable[..., DolphinInstance], gpu_backend: str) -> None:
+    """Two controllers use the same online panel. A lifted coin and a blank record preserve the last pick."""
+    def previous_boot(user_dir: Path) -> None:
+        picks = user_dir / "Online" / "css-picks"
+        picks.mkdir(parents=True, exist_ok=True)
+        (picks / "1.ini").write_text("[Selection]\nCharacter = 40\nCostume = 0\nSlotColour = 0\n")
+        (picks / "3.ini").write_text("[Selection]\nCharacter = 7\nCostume = 65\nSlotColour = 6\n")
+
+    user = backend.create_user("csspicks", "PICK")
+    g = _boot(dolphin, "picks", backend, user, gpu_backend, "last-pick", "record",
+              standard_controllers=(0, 2), before_launch=previous_boot)
+    g.to_main_menu()
+    g.steps("tap DRIGHT 4", "wait 30", "tap A", "wait 90")  # WITH ANYONE
+
+    def enter(port: int) -> B.CssArea:
+        B.tap(g.c, port, ["A"])
+        B.wait_scene(g.c, [B.Scene.CSS], 800)
+        B.step(g.c, 90)
+        area = B.read_css_area(g.c.read_mem, 0)
+        assert area and g.c.read_u32(area.area + 0x1DC) == port
+        return area
+
+    def leave(port: int) -> None:
+        B.tap(g.c, port, ["B"], hold=110, release=15)
+        B.wait_scene(g.c, [B.Scene.MAIN_MENU], 800)
+        B.step(g.c, 90)
+
+    assert not enter(0).placed
+    mario = B.css_pick_character(g.c, 0, B.CSS_ID["mario"])
+    B.tap(g.c, 0, ["X"], release=12)
+    colour = g.c.read_u32(mario.area + 0x1BC)
+    assert colour > 0
+    B.tap(g.c, 0, ["B"])
+    assert not B.read_css_area(g.c.read_mem, 0).placed
+    leave(0)
+    saved = configparser.ConfigParser()
+    saved.read(g.inst.user_dir / "Online" / "css-picks" / "1.ini")
+    assert int(saved["Selection"]["Character"], 0) == B.CSS_ID["mario"]
+    assert int(saved["Selection"]["Costume"], 0) == colour
+
+    fox = enter(2)
+    assert fox.placed and fox.character == B.CSS_ID["fox"]
+    assert g.c.read_u32(fox.area + 0x1BC) == 1
+    assert g.c.read_u32(g.c.read_u32(0x804E02F4) + 8) == 5  # the local panel's slot colour
+    leave(2)
+
+    mario = enter(0)
+    assert mario.placed and mario.character == B.CSS_ID["mario"]
+    assert g.c.read_u32(mario.area + 0x1BC) == colour
+    leave(0)
+    assert enter(2).placed
+    B.tap(g.c, 2, ["START"])
+    _wait(lambda: g.lock_in()["ready"], 5, "restored Fox locked in")
+    assert online_set.local(g.c)["lock"]["costume"] == 0x41
+
+
+def test_hold_shield_forms_lock_in_as_bowser_and_wario(backend: OnlineBackend,
+                                                       dolphin: Callable[..., DolphinInstance],
+                                                       gpu_backend: str) -> None:
+    """Giga Bowser and Wario-Man are not played online. On the Unranked CSS, Bowser and Wario
+    locked in with START while L is held (P+'s way to get the forms) lock in as Bowser and Wario;
+    so does a panel on P+'s special slots themselves."""
+    u = backend.create_user("rosa", "ROSA")
+    g = _boot(dolphin, "game-h", backend, u, gpu_backend, "hold-shield", "record")
+    _shots("hold-shield", g)
+    g.to_main_menu()
+    g.to_online_page()
+    g.to_css("unranked")
+    blk = ppom.find_block(g.c)
+    for name, slot in (("bowser", CSS_GIGA_SLOT), ("wario", CSS_WARIOMAN_SLOT)):
+        for how in ("hold-L", "slot"):
+            B.css_pick_character(g.c, 0, B.CSS_ID[name])
+            g.steps("wait 10")
+            if how == "slot":
+                g.c.write_mem(_area(g) + 0x1B8, struct.pack(">I", slot))
+                g.steps("wait 10")
+            panel = _u(g.c, _area(g) + 0x1B8)
+            n = g.finds()
+            g.c.pad_script(0, HOLD_L_START)
+            _wait(lambda: g.finds() > n, 10, f"{name} {how}: FIND_OPPONENT")
+            g.steps("wait 40")
+            lock = ppom.read_local(g.c, blk)["lock"]
+            g.shot(f"{name}-{how}")
+            assert lock["ready"] and lock["char_kind"] == B.CHAR_KIND[name], (name, how, hex(panel), lock)
+            assert lock["css"] == B.CSS_ID[name], (name, how, hex(panel), lock)
+            g.press_until("Z", lambda: g.c.mm_status()["state"] == "idle", "Z to cancel")
+
+
+@pytest.mark.slow
+def test_no_code_menu_and_no_hold_shield_forms_in_online_match(
+        backend: OnlineBackend, dolphin: Callable[..., DolphinInstance], gpu_backend: str) -> None:
+    """A Direct match where both panels were on P+'s hold-shield slots (A Giga Bowser, B
+    Wario-Man) is played as Bowser vs Wario. In the match, L + R + D-pad Down on either side
+    (playing, and paused) does not open P+'s Code Menu. It reads the player's own controller, so
+    it only ever opened on that player's machine (the plugin before 19cf97db showed it there,
+    mid-match); its activation is OFF online, so it does not open at all (the plugin's fallback
+    close is never needed), the match keeps running, Debug Mode and its displays stay off and
+    the confirmed frames of both machines agree."""
+    def on_slot(slot: int, name: str) -> Callable[[Game], None]:
+        def fn(g: Game) -> None:
+            B.css_pick_character(g.c, 0, B.CSS_ID[name])
+            g.steps("wait 10")
+            g.c.write_mem(_area(g) + 0x1B8, struct.pack(">I", slot))
+            g.steps("wait 10")
+        return fn
+
+    a, b, ua, ub = _connected_direct(backend, dolphin, gpu_backend, "no-code-menu-match", ("vera", "walt"),
+                                     stocks=4, on_css=(on_slot(CSS_GIGA_SLOT, "bowser"),
+                                                       on_slot(CSS_WARIOMAN_SLOT, "wario")))
+    for g in (a, b):
+        _shots("no-code-menu-match", g)
+    online_set.wait(lambda: all(online_set.gstatus(g.c)["phase"] == "running" for g in (a, b)), 240,
+                    "the match to run on both")
+    a.steps("wait 120")
+    for g in (a, b):
+        setup = B.read_match_setup(g.c.read_mem)
+        kinds = sorted(p.character for p in setup.players if p.present)
+        assert kinds == sorted([B.CHAR_KIND["bowser"], B.CHAR_KIND["wario"]]), kinds
+        fts = sorted(ps.ft_kind for ps in B.read_players(g.c.read_mem, setup))
+        assert fts == sorted([B.FT_KIND["bowser"], B.FT_KIND["wario"]]), fts
+        assert not _banned(g, TRANSFORMS), _banned(g, TRANSFORMS)
+        g.shot("01-bowser-vs-wario")
+    for who in (a, b):
+        for paused in (False, True):
+            what = f"{who.name}{'-paused' if paused else ''}"
+            if paused:
+                who.steps("tap START 8", "wait 40")
+            refused = [_scratch(g, SCR_CSS) >> 24 for g in (a, b)]
+            frames = [online_set.gstatus(g.c)["current_frame"] for g in (a, b)]
+            who.c.pad_script(0, CODE_MENU_COMBO)
+            who.steps("wait 60")
+            for g in (a, b):
+                assert _u(g.c, CODE_MENU_STATE) != 4, f"{what}: the Code Menu is open on {g.name}"
+                assert not _banned(g, DEBUG_STATE), (what, g.name, _banned(g, DEBUG_STATE))
+            # It never opened: the fallback close did nothing on either machine.
+            now = {g.name: (_scratch(g, SCR_CSS) >> 24) - r for g, r in zip((a, b), refused)}
+            assert sum(now.values()) == 0, (what, now)
+            who.shot(f"02-{what}-code-menu-combo")
+            if paused:
+                who.steps("tap START 8", "wait 40")
+            assert all(online_set.gstatus(g.c)["current_frame"] > f + 30 for g, f in zip((a, b), frames)), what
+            assert all(online_set.gstatus(g.c)["phase"] == "running" for g in (a, b)), what
+    a.steps("wait 300")
+    cks = _confirm_checksums(a, b)
+    assert cks["compared"] > 100 and cks["mismatches"] == 0, cks
+
+
+# B turns every 7 frames for the whole check: each turn is an input A's machine mispredicts, so
+# under latency both machines roll back and resimulate frames while A holds the combo.
+WALK = [{"main": (40, 128), "hold": 7}, {"main": (216, 128), "hold": 7}]
+# A taps the combo, then holds it (it opens again in every frame it is held and closed).
+COMBO_SPAM = (CODE_MENU_COMBO + [{"hold": 10}]) * 20 + [
+    {"buttons": ["L", "R", "DDOWN"], "l": 255, "r": 255, "hold": 120}, {"hold": 10}]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("preset", ["lan", "bad_wifi"])
+def test_code_menu_combo_spam_keeps_the_match_in_sync(
+        backend: OnlineBackend, dolphin: Callable[..., DolphinInstance], gpu_backend: str,
+        preset: str) -> None:
+    """A spams and holds L + R + D-pad Down in a Direct match while B moves (a player spamming
+    it desynced a real match). P+'s Code Menu control code runs at the end of
+    gfPadSystem::updateLow, on Brawl's pad thread, and reads A's own controller: its open (the
+    menus' freeze flag, its state and buttons) lands on A's machine only, at a time not tied to
+    the game frame or to the session's savestates. Online, the Code Menu Activation line is OFF,
+    so it never opens. `bad_wifi`: the P2P traffic goes through netsim (_p2p_through_netsim), so
+    both machines roll back while A holds the combo. The confirmed frames must agree."""
+    sims, inis = _p2p_through_netsim(preset) if preset != "lan" else ([], (None, None))
+    try:
+        a, b, _ua, _ub = _connected_direct(backend, dolphin, gpu_backend, f"code-menu-spam-{preset}",
+                                           ("ines", "otto"), stocks=4, dolphin_ini=inis)
+        online_set.wait(lambda: all(online_set.gstatus(g.c)["phase"] == "running" for g in (a, b)),
+                        240, "the match to run on both")
+        a.steps("wait 60")
+        refused = _scratch(a, SCR_CSS) >> 24
+        b.c.pad_script(0, WALK * 70)
+        a.c.pad_script(0, COMBO_SPAM)
+        a.steps("wait 760")
+        for g in (a, b):
+            assert _u(g.c, CODE_MENU_STATE) != 4, f"the Code Menu is open on {g.name}"
+            assert not _banned(g, DEBUG_STATE), (g.name, _banned(g, DEBUG_STATE))
+        a.steps("wait 300")
+        st = [online_set.gstatus(g.c) for g in (a, b)]
+        cks = _confirm_checksums(a, b)
+        print(preset, cks, "desyncs", [s.get("desyncs_detected") for s in st],
+              "rollbacks", [s.get("rollbacks") for s in st],
+              "opens closed on A", (_scratch(a, SCR_CSS) >> 24) - refused)
+        assert all(s["phase"] == "running" for s in st), [s["phase"] for s in st]
+        assert cks["compared"] > 600 and cks["mismatches"] == 0, cks
+        assert all(not s.get("desyncs_detected") for s in st), [s.get("desyncs_detected") for s in st]
+        if preset != "lan":
+            assert all(s["rollbacks"] > 0 for s in st), [s["rollbacks"] for s in st]
+    finally:
+        for sim in sims:
+            sim.stop()
+
+
+@pytest.mark.slow
+def test_peer_lock_in_as_giga_bowser_is_refused(backend: OnlineBackend,
+                                                dolphin: Callable[..., DolphinInstance],
+                                                gpu_backend: str) -> None:
+    """A modified game sends a lock-in as Giga Bowser (the bytes the plugin would never write).
+    No match is played with it: Dolphin refuses the lock-in or the setup (Gprb::PeerData), and
+    the games refuse a SESSION with it (OnlineMatch::setupMatch)."""
+    def giga(g: Game) -> None:
+        blk = ppom.find_block(g.c)
+        g.c.write_mem(blk.local + 0x2D, bytes([CSS_GIGA_SLOT, B.CHAR_GIGA_BOWSER]))
+        assert ppom.read_local(g.c, blk)["lock"]["char_kind"] == B.CHAR_GIGA_BOWSER
+
+    a, b, ua, ub = _connected_direct(backend, dolphin, gpu_backend, "peer-giga", ("xena", "yuri"),
+                                     after_first_search=giga)
+    for g in (a, b):
+        _shots("peer-giga", g)
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 45:
+        for g in (a, b):
+            assert online_set.scene(g.c) != "scMelee", f"{g.name}: a match started"
+            assert not _banned(g, TRANSFORMS), _banned(g, TRANSFORMS)
+        time.sleep(0.5)
+    for g in (a, b):
+        g.shot("01-no-match")
+    logs = {g.name: (g.inst.user_dir / "Logs" / "dolphin.log").read_text(errors="replace") for g in (a, b)}
+    errors = {g.name: ppom.read_debug(g.c, ppom.find_block(g.c))["lastError"] for g in (a, b)}
+    print({n: [ln for ln in t.splitlines() if "refused" in ln or "setup" in ln][-5:] for n, t in logs.items()},
+          {n: hex(e) for n, e in errors.items()})
+    assert "peer lock-in refused (char 0x2c" in logs[b.name] or errors[a.name] == 0x5E72, (errors, b.name)
+
+
+# --------------------------------------------------------------------------- 2. keypad
+
+
+def _keypad_text(g: Game) -> str:
+    """The keypad's text (MuSelctChrNameEntry+0x04, full-width UTF-8) as ASCII."""
+    helper = _u(g.c, _task(g) + 0x44) + 0x370
+    raw = g.c.read_mem(_u(g.c, helper + 4), 32).split(b"\0")[0].decode("utf-8", "replace")
+    return "".join(chr(ord(ch) - 0xFEE0) if 0xFF01 <= ord(ch) <= 0xFF5E else ch for ch in raw)
+
+
+def test_code_keypad_hash_key_and_placeholder(backend: OnlineBackend,
+                                              dolphin: Callable[..., DolphinInstance],
+                                              gpu_backend: str) -> None:
+    """The keypad opens on the letters page with the "PLYR#123" placeholder (no recent codes for
+    this account). '#' on an empty field is refused; letters, then '#' turns to the digits page
+    at once; a digit key pressed twice types two digits; erasing the '#' turns back to the
+    letters; a fifth letter is refused."""
+    u = backend.create_user("rosa", "ROSA")
+    g = _boot(dolphin, "game-k", backend, u, gpu_backend, "keypad", "record")
+    _shots("keypad", g)
+    g.to_main_menu()
+    g.to_online_page()
+    g.to_css("direct")
+    g.open_keypad()
+    g.steps("wait 30")
+    sc = _scratch(g, SCR_CSS)
+    assert (sc >> 8) & 0xFF == 0 and _keypad_text(g) == ""
+    g.shot("01-empty-placeholder")
+
+    def move(d: str) -> None:
+        g.steps(f"tap {d} 8", "wait 6")
+
+    def press() -> None:
+        g.steps("tap A 8", "wait 12")
+
+    def refused() -> int:
+        return (_scratch(g, SCR_CSS) >> 16) & 0xFF
+
+    # The cursor starts on the first key, which is '#': refused on an empty field.
+    r0 = refused()
+    press()
+    assert refused() == r0 + 1 and _keypad_text(g) == ""
+    # A (ABC once), D (DEF once)
+    move("DRIGHT"); press(); move("DRIGHT"); press()
+    assert _keypad_text(g) == "AD"
+    g.shot("02-letters-typed")
+    # '#': the digits page at once
+    move("DLEFT"); move("DLEFT"); press()
+    assert _keypad_text(g) == "AD#"
+    _wait(lambda: (_scratch(g, SCR_CSS) >> 8) & 0xFF == 1, 3, "the digits page")
+    g.shot("03-hash-digits-page")
+    # the first key is now '1': twice without moving types two digits
+    press(); press()
+    assert _keypad_text(g) == "AD#11"
+    g.shot("04-digits-typed")
+    # erase the digits and the '#': back to the letters
+    g.steps("tap B 8", "wait 12", "tap B 8", "wait 12")
+    assert _keypad_text(g) == "AD#" and (_scratch(g, SCR_CSS) >> 8) & 0xFF == 1
+    g.steps("tap B 8", "wait 12")
+    assert _keypad_text(g) == "AD"
+    _wait(lambda: (_scratch(g, SCR_CSS) >> 8) & 0xFF == 0, 3, "the letters page again")
+    g.shot("05-hash-erased-letters-page")
+    # letters up to four, the fifth refused (codes have 2-4 letters): A, D again
+    move("DRIGHT"); press(); move("DRIGHT"); press()
+    assert _keypad_text(g) == "ADAD"
+    r1 = refused()
+    move("DLEFT"); press()
+    assert refused() == r1 + 1 and _keypad_text(g) == "ADAD"
+    g.shot("06-fifth-letter-refused")
+    # B on the keypad until it closes, then back to the menus: nothing of ours is left in the
+    # CSS's heap (the menus would not load).
+    for _ in range(6):
+        g.steps("tap B 8", "wait 12")
+    _wait(lambda: g.debug_scratch()[4] == 3, 5, "the keypad closed")
+    g.steps("hold B 90", "until muMenuMain 900", "wait 30")

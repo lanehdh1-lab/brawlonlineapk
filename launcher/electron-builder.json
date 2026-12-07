@@ -1,0 +1,148 @@
+{
+  "productName": "Brawl Online",
+  "appId": "net.brawlonline.launcher",
+  "asar": true,
+  "asarUnpack": [
+    "**\\*.{node,dll}",
+    "./dist/main/*.js",
+    "./node_modules/**/*.{js,json}"
+  ],
+  "files": [
+    "dist",
+    "node_modules",
+    "package.json",
+    "!**/*.map",
+    "!**/*.md"
+  ],
+  "afterPack": ".erb/scripts/linux-steam-wrapper.js",
+  "afterSign": ".erb/scripts/notarize.js",
+  "fileAssociations": {
+    "ext": "brep",
+    "name": "brep",
+    "description": "Brawl Online replay"
+  },
+  "protocols": [
+    {
+      "name": "Brawl Online link",
+      "schemes": [
+        "brawlonline"
+      ]
+    }
+  ],
+  "artifactName": "Brawl-Online-${version}-${arch}-${os}.${ext}",
+  "mac": {
+    "target": [
+      {
+        "target": "default",
+        "arch": [
+          "x64",
+          "arm64"
+        ]
+      }
+    ],
+    "fileAssociations": {
+      "ext": "brep",
+      "role": "Viewer"
+    },
+    "type": "distribution",
+    "hardenedRuntime": true,
+    "notarize": false,
+    "entitlements": "assets/entitlements.mac.plist",
+    "entitlementsInherit": "assets/entitlements.mac.plist",
+    "category": "public.app-category.games",
+    "gatekeeperAssess": false,
+    "extendInfo": {
+      "NSAppTransportSecurity": {
+        "NSAllowsArbitraryLoads": true
+      }
+    },
+    "minimumSystemVersion": "10.13.6"
+  },
+  "dmg": {
+    "artifactName": "Brawl-Online-${version}-${arch}.${ext}",
+    "contents": [
+      {
+        "x": 130,
+        "y": 220
+      },
+      {
+        "x": 410,
+        "y": 220,
+        "type": "link",
+        "path": "/Applications"
+      }
+    ]
+  },
+  "win": {
+    "target": [
+      "nsis"
+    ],
+    "signAndEditExecutable": true
+  },
+  "nsis": {
+    "artifactName": "Brawl-Online-Setup-${version}.${ext}",
+    "include": ".erb/scripts/installer.nsh",
+    "differentialPackage": false,
+    "warningsAsErrors": false,
+    "allowElevation": true,
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": false,
+    "createStartMenuShortcut": false
+  },
+  "linux": {
+    "target": [
+      "AppImage"
+    ],
+    "category": "Game",
+    "icon": "icon.png",
+    "desktop": {
+      "entry": {
+        "StartupWMClass": "Brawl Online"
+      }
+    }
+  },
+  "appImage": {
+    "artifactName": "Brawl-Online-${version}-${arch}.${ext}"
+  },
+  "toolsets": {
+    "appimage": "1.0.3"
+  },
+  "directories": {
+    "app": "release/app",
+    "buildResources": "assets",
+    "output": "release/build"
+  },
+  "extraResources": [
+    "LICENSE",
+    "NOTICE",
+    {
+      "from": "assets/icon.png",
+      "to": "assets/icon.png"
+    },
+    {
+      "from": "assets/icon.ico",
+      "to": "assets/icon.ico"
+    },
+    {
+      "from": "release/dolphin",
+      "to": "dolphin",
+      "filter": [
+        "**/*",
+        "!**/*.md"
+      ]
+    },
+    {
+      "from": "release/plugins",
+      "to": "plugins",
+      "filter": [
+        "PPOnline.rel",
+        "PPOnline.json"
+      ]
+    }
+  ],
+  "publish": {
+    "provider": "generic",
+    "url": "https://brawlonline.net/updates/launcher"
+  }
+}

@@ -1,0 +1,178 @@
+import ChatBubbleOutlineRoundedIcon from "@mui/icons-material/ChatBubbleOutlineRounded";
+import KeyboardDoubleArrowLeftRoundedIcon from "@mui/icons-material/KeyboardDoubleArrowLeftRounded";
+import KeyboardDoubleArrowRightRoundedIcon from "@mui/icons-material/KeyboardDoubleArrowRightRounded";
+import IconButton from "@mui/material/IconButton";
+import Tooltip from "@mui/material/Tooltip";
+import useMediaQuery from "@mui/material/useMediaQuery";
+import type { SocialPlayer } from "@social/types";
+import React, { useMemo } from "react";
+
+import { MainPicture } from "@/components/main_picture/main_picture";
+import { useMainPictureUrl } from "@/components/profile/character_icon";
+import { FriendsIcon } from "@/components/social/friend_icons";
+import { GLOBAL_CHAT_FOLDED_KEY, GlobalChat } from "@/components/social/global_chat";
+import { SocialMessages } from "@/components/social/social.messages";
+import { TwitchGlyph } from "@/components/twitch/twitch";
+import { useLocalStorage } from "@/lib/hooks/use_local_storage";
+import { useGlobalUnread } from "@/lib/social/global_chat_seen";
+import { useFriendUids } from "@/lib/social/use_friends";
+import { useSocial } from "@/lib/social/use_social";
+import { useTwitchStream } from "@/lib/twitch/use_twitch";
+import { type PanelTab, OnlinePlayers, TAB_KEY } from "@/pages/home/overview/online_players/online_players";
+
+import styles from "./players_rail.module.css";
+import { ShellMessages as Messages } from "./shell.messages";
+import { WindowDragStrip } from "./window_drag_strip";
+
+/** The player's choice, remembered on this computer: `auto` folds the rail in a narrow window. */
+type RailChoice = "auto" | "open" | "folded";
+const RAIL_KEY = "PLAYERS_RAIL";
+
+/** Narrower than this, the rail folds by itself (until the player opens it). */
+const NARROW = "(max-width: 1149px)";
+
+/**
+ * The right column on every page (docs/design/launcher-redesign.md §2): the Online / Friends panel that was on Home.
+ * It folds to a strip of the friends online (a click opens a chat with one); unread messages count on the open button,
+ * and the friends button opens it on the Friends tab. Folded, the buttons and stock icons keep the open panel's small
+ * sizes (30 px buttons, 20 px icons).
+ */
+export const PlayersRail = React.memo(function PlayersRail() {
+  const [choice, setChoice] = useLocalStorage<RailChoice>(RAIL_KEY, "auto");
+  const narrow = useMediaQuery(NARROW);
+  const folded = choice === "folded" || (choice === "auto" && narrow);
+  // The global chat under the list (docs/design/global-chat.md), once the social stream is set up.
+  const chatOn = useSocial((s) => s.state.status !== "off");
+  // The panel reads its tab from this computer's storage when it mounts, which opening the rail does.
+  const openOn = (tab: PanelTab) => {
+    try {
+      localStorage.setItem(TAB_KEY, JSON.stringify(tab));
+    } catch {
+      // Opens on the tab it had.
+    }
+    setChoice("open");
+  };
+  if (folded) {
+    return (
+      <FoldedRail
+        onOpen={() => setChoice("open")}
+        onOpenFriends={() => openOn("friends")}
+        onOpenChat={
+          chatOn
+            ? () => {
+                try {
+                  localStorage.setItem(GLOBAL_CHAT_FOLDED_KEY, JSON.stringify(false));
+                } catch {
+                  // Opens folded as it was.
+                }
+                setChoice("open");
+              }
+            : undefined
+        }
+      />
+    );
+  }
+  return (
+    <aside className={styles.rail} data-testid="players-rail">
+      <OnlinePlayers
+        className={styles.block}
+        trailing={
+          <Tooltip title={Messages.hidePlayers()} placement="top" disableInteractive={true}>
+            <IconButton
+              size="small"
+              className={styles.foldButton}
+              aria-label={Messages.hidePlayers()}
+              data-testid="rail-fold"
+              onClick={() => setChoice("folded")}
+            >
+              <KeyboardDoubleArrowRightRoundedIcon fontSize="small" />
+            </IconButton>
+          </Tooltip>
+        }
+      />
+      {chatOn && <GlobalChat />}
+      {/* Over the top of the tabs, above their names; the icons start lower. */}
+      <WindowDragStrip height={12} />
+    </aside>
+  );
+});
+
+const FoldedRail = ({
+  onOpen,
+  onOpenFriends,
+  onOpenChat,
+}: {
+  onOpen: () => void;
+  onOpenFriends: () => void;
+  /** Opens the rail with the global chat unfolded (none while the chat isn't there). */
+  onOpenChat?: () => void;
+}) => {
+  const online = useSocial((s) => s.state.online);
+  const conversations = useSocial((s) => s.state.conversations);
+  const openTab = useSocial((s) => s.openTab);
+  const friendUids = useFriendUids();
+  const friendsOnline = useMemo(() => online.filter((p) => friendUids.has(p.uid)), [online, friendUids]);
+  const unread = Object.values(conversations).reduce((n, c) => n + c.unread, 0);
+  const chatUnread = useGlobalUnread();
+  return (
+    <aside className={styles.folded} data-testid="players-rail-folded">
+      <Tooltip title={Messages.showPlayers()} placement="left">
+        <IconButton
+          size="small"
+          className={styles.foldButton}
+          aria-label={Messages.showPlayers()}
+          data-testid="rail-open"
+          onClick={onOpen}
+        >
+          <KeyboardDoubleArrowLeftRoundedIcon fontSize="small" />
+          {unread > 0 && <span className={styles.unread}>{unread}</span>}
+        </IconButton>
+      </Tooltip>
+      <Tooltip title={SocialMessages.friends()} placement="left">
+        <IconButton
+          size="small"
+          className={styles.foldButton}
+          aria-label={SocialMessages.friends()}
+          data-testid="rail-open-friends"
+          onClick={onOpenFriends}
+        >
+          <FriendsIcon fontSize="small" />
+        </IconButton>
+      </Tooltip>
+      {onOpenChat && (
+        <Tooltip title={SocialMessages.globalChat()} placement="left">
+          <IconButton
+            size="small"
+            className={styles.foldButton}
+            aria-label={SocialMessages.globalChat()}
+            data-testid="rail-open-chat"
+            onClick={onOpenChat}
+          >
+            <ChatBubbleOutlineRoundedIcon fontSize="small" />
+            {chatUnread > 0 && <span className={styles.unread}>{chatUnread}</span>}
+          </IconButton>
+        </Tooltip>
+      )}
+      {friendsOnline.map((p) => (
+        <FriendPicture key={p.uid} player={p} onClick={() => openTab(p.uid, true)} />
+      ))}
+      {/* Its 12 px over the first button. */}
+      <WindowDragStrip height={12} />
+    </aside>
+  );
+};
+
+const FriendPicture = ({ player, onClick }: { player: SocialPlayer; onClick: () => void }) => {
+  const url = useMainPictureUrl(player.main, player.mainIcon);
+  // Live on Twitch: the logo over the picture's top-right corner (no room for it beside a name here).
+  const live = useTwitchStream(player.uid) != null;
+  return (
+    <Tooltip title={player.displayName} placement="left">
+      <button type="button" className={styles.friend} onClick={onClick} aria-label={player.displayName}>
+        <MainPicture url={url ?? null} size={20} />
+        <span className={styles.onlineDot} />
+        {live && <TwitchGlyph size={13} className={styles.twitchCorner} />}
+      </button>
+    </Tooltip>
+  );
+};

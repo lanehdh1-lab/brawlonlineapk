@@ -1,0 +1,32 @@
+# Local-only: game files, local runs, toolchains, notes
+/refs/
+/game/
+/run/
+/toolchains/
+/research/
+/MONOREPO.md
+# Sarah's video and marketing assets (promo cuts, launcher shots, Emissary art, overlays)
+/.marketing/
+*.iso
+*.raw
+*.rvz
+*.wbfs
+*.gcz
+*.ciso
+*.part
+
+# Build outputs and dependencies
+build*.log
+node_modules/
+target/
+.asset-cache/
+__pycache__/
+*.pyc
+.venv/
+.claude
+/game-code/**/*.rel
+
+# Rank badges: Layerlab's emblems may ship in the launcher and the website but not be published as
+# files; tools/rank-badges/fetch_badges.sh puts them here at build time.
+/launcher/src/renderer/components/rank_badge/images/
+/website/assets/ranks/

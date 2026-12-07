@@ -1,0 +1,67 @@
+/* Brawlback crossplay's shared pieces (docs/design/brawlback-crossplay.md): Home's Brawlback button and the sentence
+   that EmissaryRecomp does not play Brawlback's matches. */
+
+/* Home's Brawlback button: the logo in a small round button beside Unranked's ETA; crossed out and dimmed while
+   Unranked does not search Brawlback (also before Brawlback is set up, when it leads to its card). */
+.toggleSlot {
+  display: inline-flex;
+}
+
+.toggle {
+  all: unset;
+  box-sizing: border-box;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 999px;
+  background: rgb(0 0 0 / 35%);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: color 180ms ease, border-color 180ms ease;
+}
+
+.toggle:hover:not(:disabled) {
+  border-color: rgb(255 255 255 / 35%);
+}
+
+.off > svg {
+  opacity: 0.4;
+}
+
+/* The line through it, from the lower left to the upper right, with a dark edge so it reads over the logo. */
+.off::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 1px;
+  background: currentcolor;
+  box-shadow: 0 0 0 1.5px rgb(18 18 22);
+  transform: rotate(-45deg);
+}
+
+.toggle:focus-visible {
+  outline: 2px solid var(--accent-primary-bright);
+  outline-offset: 1px;
+}
+
+.toggle:disabled {
+  cursor: default;
+}
+
+/* The sentence, in the launcher's warning colour (as Other Games' controller note); its size is its place's. */
+.notice {
+  color: #f2b33d;
+  line-height: 1.4;
+}
+
+/* Each of its two sentences keeps to its own line. */
+.noticeLine {
+  white-space: nowrap;
+}

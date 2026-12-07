@@ -1,0 +1,1047 @@
+/* Brawl Online landing page. No external requests: everything is served from this folder. */
+
+@font-face {
+  font-family: "Barlow Condensed";
+  font-style: italic;
+  font-weight: 900;
+  font-display: block;
+  src: url("assets/fonts/barlow-condensed-900-italic.woff2") format("woff2");
+}
+
+:root {
+  --bg: #08080b;
+  --fg: #f1f1f4;
+  --dim: rgba(241, 241, 244, 0.42);
+  --video-opacity: 0.16;
+
+  /* Menu-button frame colours: a hand-made take on Project M's green menu buttons (see README.md). */
+  --pm-rim: #03190a;        /* dark outer stroke */
+  --pm-edge: #b9f59a;       /* light inner border */
+  --pm-hi: #74de55;         /* face, top */
+  --pm-mid: #2c9d34;        /* face, middle */
+  --pm-lo: #0f5f20;         /* face, bottom */
+  --pm-glow: rgba(116, 222, 85, 0.35);
+  --pm-skew: -11deg;        /* the slant of the frame, in step with the italic lettering */
+
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* Elements styled with a display (the top 10 and its hint) stay hidden while [hidden]. */
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font: 400 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+/* Background gameplay video: full-bleed, very dim. With no video file the page is plain dark. */
+.bg {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: var(--video-opacity);
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* Darkens the edges so the logo and button read over any footage. */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(ellipse at center, transparent 40%, rgba(0, 0, 0, 0.55) 100%);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* The logo and the button sit together in the middle of the screen. */
+main {
+  position: relative;
+  z-index: 2;
+  min-height: 100vh;
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(22px, 5vh, 44px);
+  padding:
+    max(32px, calc(env(safe-area-inset-top) + 24px))
+    max(16px, env(safe-area-inset-right))
+    max(72px, calc(env(safe-area-inset-bottom) + 56px))
+    max(16px, env(safe-area-inset-left));
+  text-align: center;
+}
+
+/* ---- Menu-button frame ------------------------------------------------------
+   Drawn entirely in CSS, after the menu buttons of Brawl / Project M: a slanted,
+   rounded plate with a dark rim, a thin light inner border, a green gradient face,
+   a glossy upper half and a bevel (lighter top edge, darker bottom edge).
+   Everything is in em, so the frame scales with the element's font-size. */
+.plate {
+  position: relative;
+  isolation: isolate;
+}
+
+.plate::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  transform: skewX(var(--pm-skew));
+  border: 0.16em solid var(--pm-rim);
+  border-radius: 0.5em 0.22em 0.5em 0.22em;
+  background:
+    /* gloss: a soft light band over the top half */
+    linear-gradient(180deg, rgba(255, 255, 255, 0.3) 0%, rgba(255, 255, 255, 0.1) 46%, rgba(255, 255, 255, 0) 47%) padding-box,
+    linear-gradient(180deg, var(--pm-hi) 0%, var(--pm-mid) 52%, var(--pm-lo) 100%) padding-box,
+    var(--pm-rim);
+  box-shadow:
+    inset 0 0 0 0.06em var(--pm-edge),              /* light inner border */
+    inset 0 0.14em 0.12em rgba(255, 255, 255, 0.28),/* bevel: lit top edge */
+    inset 0 -0.22em 0.24em rgba(0, 20, 6, 0.45),    /* bevel: shaded bottom edge */
+    0 0 0 0.04em rgba(150, 235, 130, 0.28),         /* hairline so the dark rim reads on a dark page */
+    0 0.3em 1.2em rgba(0, 0, 0, 0.6);               /* drop shadow */
+  transition: filter 0.15s, box-shadow 0.15s;
+}
+
+/* Logo, with the tagline under its bottom right corner. */
+.brand {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: 100%;
+}
+
+.tagline {
+  margin: 0.55em 0.4em 0 0;
+  font-family: "Barlow Condensed", system-ui, sans-serif;
+  font-style: italic;
+  font-weight: 900;
+  font-synthesis: none;
+  font-size: clamp(0.95rem, min(3.6vw, 3.2vh), 1.4rem);
+  line-height: 1;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  color: var(--dim);
+}
+
+.logo {
+  margin: 0;
+  max-width: 100%;
+  font: inherit;
+  line-height: 1;
+}
+
+.logo.plate {
+  /* Size of the whole logo: the frame and the lettering follow it. */
+  font-size: clamp(2rem, min(14vw, 12vh), 5.25rem);
+  padding: 0.2em 0.62em 0.24em 0.56em;
+}
+
+.wordmark {
+  display: block;
+  font-family: "Barlow Condensed", system-ui, sans-serif;
+  font-style: italic;
+  font-weight: 900;
+  font-synthesis: none;
+  font-size: 1em;
+  line-height: 0.86;
+  letter-spacing: 0.015em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-align: left;
+  color: #fff;
+  padding-bottom: 10px;
+  /* Smash menu lettering: white with a heavy dark outline. */
+  -webkit-text-stroke: 0.1em var(--pm-rim);
+  paint-order: stroke fill;
+  text-shadow: 0 0.05em 0 var(--pm-rim), 0 0.06em 0.18em rgba(0, 0, 0, 0.45);
+}
+
+/* "BRAWL" top left, "ONLINE" bottom right, offset. */
+.wordmark .w1,
+.wordmark .w2 {
+  display: block;
+}
+
+.wordmark .w2 {
+  padding-left: 1.55em;
+}
+
+.logo img {
+  display: block;
+  width: min(560px, 100%);
+  height: auto;
+  max-height: 30vh;
+  object-fit: contain;
+}
+
+/* The one-sentence pitch above the feature lines. */
+.pitch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(14px, 2.6vh, 22px);
+}
+
+.lede {
+  margin: 0;
+  max-width: 34em;
+  font-weight: 600;
+  font-size: clamp(16px, 2.2vw, 19px);
+  line-height: 1.35;
+  text-wrap: balance;
+  color: var(--fg);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8);
+}
+
+/* What Brawl Online does: two columns of short lines, one column on phones. */
+.features {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  justify-content: center;
+  gap: 12px 44px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+}
+
+.features li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-weight: 500;
+  font-size: clamp(15px, 1.9vw, 17px);
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+  color: var(--fg);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8);
+}
+
+/* A small slanted green bar, in step with the frames. */
+.features li::before {
+  content: "";
+  flex: none;
+  width: 0.38em;
+  height: 0.9em;
+  transform: skewX(var(--pm-skew));
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--pm-hi), var(--pm-mid));
+  box-shadow: 0 0 0 1px var(--pm-rim);
+}
+
+@media (max-width: 560px) {
+  .features {
+    grid-template-columns: auto;
+    gap: 10px;
+  }
+}
+
+/* Download button and the other-OS list */
+.get {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.dl.plate {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5em;
+  font-size: 22px; /* sizes the frame */
+  height: 2.7em;
+  padding: 0 1.15em 0 1em;
+  color: #fff;
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.15s;
+}
+
+/* The button's frame has no gloss band: a flatter face reads as a button, not an ad. */
+.dl.plate::before {
+  background:
+    linear-gradient(180deg, var(--pm-hi) 0%, var(--pm-mid) 55%, var(--pm-lo) 100%) padding-box,
+    var(--pm-rim);
+}
+
+.dl svg {
+  height: 26px;
+  width: auto;
+  flex: none;
+  filter: drop-shadow(0 0 1px var(--pm-rim)) drop-shadow(0 2px 0 var(--pm-rim));
+}
+
+.dl-label {
+  font-family: "Barlow Condensed", system-ui, sans-serif;
+  font-style: italic;
+  font-weight: 900;
+  font-synthesis: none;
+  font-size: 1.05em;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  -webkit-text-stroke: 0.14em var(--pm-rim);
+  paint-order: stroke fill;
+  text-shadow: 0 0.06em 0 var(--pm-rim);
+}
+
+/* "v0.1.46 · 95 MB" under the button. Keeps its height while empty so nothing jumps. */
+.dl-meta {
+  margin: 2px 0 -4px;
+  min-height: 1.4em;
+  font-size: 12px;
+  color: rgba(241, 241, 244, 0.6);
+  font-variant-numeric: tabular-nums;
+}
+
+.dl:hover {
+  transform: translateY(-1px);
+}
+
+.dl:hover::before,
+.dl:focus-visible::before {
+  filter: brightness(1.14) saturate(1.05);
+  box-shadow:
+    inset 0 0 0 0.06em #e2ffd0,
+    inset 0 0.14em 0.12em rgba(255, 255, 255, 0.34),
+    inset 0 -0.22em 0.24em rgba(0, 20, 6, 0.4),
+    0 0 0 0.06em rgba(190, 255, 170, 0.55),
+    0 0 1.1em var(--pm-glow),
+    0 0.3em 1.2em rgba(0, 0, 0, 0.6);
+}
+
+.dl:active {
+  transform: translateY(1px);
+}
+
+.dl:active::before {
+  filter: brightness(0.95);
+}
+
+a:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 4px;
+}
+
+.dl:focus-visible {
+  outline-offset: 7px;
+}
+
+.more {
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.more summary {
+  display: inline-block;
+  list-style: none;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 4px;
+  user-select: none;
+}
+
+.more summary::-webkit-details-marker {
+  display: none;
+}
+
+.more summary:hover,
+.more[open] summary {
+  color: var(--fg);
+}
+
+.more summary:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* The list hangs below the toggle, so opening it does not move the logo or the button. */
+.more ul {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 24px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.more ul a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px;
+  color: var(--fg);
+  text-decoration: none;
+  font-size: 13px;
+  opacity: 0.75;
+  transition: opacity 0.15s;
+}
+
+.more ul a:hover {
+  opacity: 1;
+}
+
+.more ul svg {
+  height: 18px;
+  width: auto;
+}
+
+/* ---- Corner links: FAQ and Credits top left, Discord and GitHub bottom right -- */
+.corner {
+  position: fixed;
+  z-index: 3;
+  color: var(--dim);
+  text-decoration: none;
+  transition: color 0.15s, border-color 0.15s;
+}
+
+.corner:hover {
+  color: var(--fg);
+}
+
+.top-nav {
+  top: max(16px, env(safe-area-inset-top));
+  left: max(16px, env(safe-area-inset-left));
+  display: flex;
+  gap: 8px;
+}
+
+/* The FAQ and Credits buttons, at the top left and at the bottom of the FAQ. */
+.pill {
+  display: inline-block;
+  color: var(--dim);
+  text-decoration: none;
+  transition: color 0.15s, border-color 0.15s;
+  padding: 7px 14px 6px;
+  border: 1px solid rgba(241, 241, 244, 0.2);
+  border-radius: 999px;
+  font-family: "Barlow Condensed", system-ui, sans-serif;
+  font-style: italic;
+  font-weight: 900;
+  font-synthesis: none;
+  font-size: 1rem;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  background: rgba(8, 8, 11, 0.45);
+}
+
+.pill:hover {
+  color: var(--fg);
+  border-color: rgba(241, 241, 244, 0.5);
+}
+
+/* A blog post the visitor hasn't seen yet (script.js): the Blog button lights up green and a
+   little "!" in the menu buttons' green sits on its corner, pulsing a ring and giving a wiggle
+   now and then. Gone once they've opened /blog (its cookie), until the next post. */
+.blog-pill {
+  position: relative;
+}
+
+.blog-pill.has-new {
+  color: var(--fg);
+  border-color: rgba(185, 245, 154, 0.6);
+  box-shadow: 0 0 14px var(--pm-glow), inset 0 0 10px rgba(116, 222, 85, 0.12);
+}
+
+.new-badge {
+  position: absolute;
+  top: -9px;
+  right: -9px;
+  display: grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  padding-right: 1px; /* the italic "!" leans right */
+  border: 1.5px solid var(--pm-edge);
+  border-radius: 50%;
+  background: linear-gradient(180deg, var(--pm-hi) 0%, var(--pm-mid) 55%, var(--pm-lo) 100%);
+  box-shadow: 0 0 0 1.5px var(--pm-rim), 0 0 10px 1px var(--pm-glow);
+  color: #fff;
+  font-size: 0.82rem;
+  line-height: 1;
+  letter-spacing: 0;
+  text-shadow: 0 1px 0 var(--pm-rim), 0 0 3px rgba(3, 25, 10, 0.8);
+  pointer-events: none;
+}
+
+/* The ring that pulses out of the badge. */
+.new-badge::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 2px solid var(--pm-hi);
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .new-badge {
+    animation: new-badge-wiggle 4s ease-in-out 0.6s infinite;
+  }
+
+  .new-badge::after {
+    animation: new-badge-ring 2s ease-out infinite;
+  }
+}
+
+@keyframes new-badge-ring {
+  0% {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+  80%,
+  100% {
+    transform: scale(2.3);
+    opacity: 0;
+  }
+}
+
+/* Still most of the time; a quick shake and hop every 4 s. */
+@keyframes new-badge-wiggle {
+  0%,
+  78%,
+  100% {
+    transform: none;
+  }
+  82% {
+    transform: translateY(-3px) rotate(-16deg) scale(1.12);
+  }
+  86% {
+    transform: translateY(-3px) rotate(14deg) scale(1.12);
+  }
+  90% {
+    transform: translateY(-1px) rotate(-8deg) scale(1.05);
+  }
+  94% {
+    transform: rotate(4deg);
+  }
+}
+
+.gh {
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(16px, env(safe-area-inset-bottom));
+  padding: 6px;
+  line-height: 0;
+}
+
+.gh svg {
+  width: 24px;
+  height: 24px;
+}
+
+/* Left of the GitHub icon: its 36px box plus an 8px gap. */
+.dc {
+  right: calc(max(16px, env(safe-area-inset-right)) + 44px);
+  bottom: max(16px, env(safe-area-inset-bottom));
+  padding: 6px;
+  line-height: 0;
+}
+
+.dc svg {
+  width: 27px;
+  height: 24px;
+}
+
+/* ---- Ranked top 10 ------------------------------------------------------------
+   Wide screens: a small panel tucked into the top right corner, never wider than the space beside the
+   centre column. Phones and narrow or short windows: a second full-screen page under the first, with
+   scroll snap between the two and a hint at the bottom of the first ("P+ top 10" and a chevron). */
+.top {
+  position: relative;
+  z-index: 2;
+}
+
+.top-card {
+  padding: 18px 24px 14px;
+  border: 1px solid rgba(241, 241, 244, 0.12);
+  border-top: 3px solid var(--pm-mid);
+  border-radius: 14px;
+  background: rgba(17, 17, 22, 0.88);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+}
+
+.top-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-bottom: 8px;
+}
+
+.top h2 {
+  margin: 0;
+  font-family: "Barlow Condensed", system-ui, sans-serif;
+  font-style: italic;
+  font-weight: 900;
+  font-synthesis: none;
+  font-size: 1.6em;
+  line-height: 1.1;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.top-total {
+  margin: 0;
+  font-size: 0.87em;
+  color: var(--dim);
+}
+
+.top table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.top th,
+.top td {
+  padding: 0.6em 0.53em;
+  text-align: left;
+  border-bottom: 1px solid rgba(241, 241, 244, 0.08);
+}
+
+.top tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.top th {
+  font-size: 0.8em;
+  font-weight: 500;
+  color: var(--dim);
+}
+
+.top .pos,
+.top .rating {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.top td.pos {
+  width: 3em;
+  font-family: "Barlow Condensed", system-ui, sans-serif;
+  font-style: italic;
+  font-weight: 900;
+  font-synthesis: none;
+  font-size: 1.15em;
+  color: var(--pm-hi);
+}
+
+.top td.name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.top td.name a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.top td.name a:hover,
+.top td.name a:focus-visible {
+  text-decoration: underline;
+}
+
+.top td.code {
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+/* Rank badge: the emblem (its division is the numeral on it); hovering names the rank. */
+.top th.rank,
+.top td.rank {
+  width: 1%;
+  text-align: center;
+  padding-top: 0.25em;
+  padding-bottom: 0.25em;
+}
+
+.rb {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  outline: none;
+}
+
+.rb img,
+.rb svg {
+  display: block;
+  width: 2.9em;
+  height: 2.9em;
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.45));
+}
+
+.rb::after {
+  content: attr(data-name);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 2px);
+  transform: translateX(-50%);
+  padding: 0.25em 0.6em;
+  white-space: nowrap;
+  font-size: 0.8em;
+  font-weight: 600;
+  color: var(--fg);
+  background: #26262d;
+  border: 1px solid rgba(241, 241, 244, 0.15);
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s;
+  z-index: 3;
+}
+
+.rb:hover::after,
+.rb:focus-visible::after {
+  opacity: 1;
+}
+
+/* Placing: the emblem's dotted outline and a dashed tag with the sets left. */
+.rb[data-tier="placing"] svg {
+  filter: none;
+}
+.rb[data-tier="placing"] path {
+  fill: rgba(255, 255, 255, 0.03);
+  stroke: rgba(241, 241, 244, 0.5);
+  stroke-width: 1.5px;
+  stroke-linecap: round;
+  stroke-dasharray: 0.1px 3.5px;
+  vector-effect: non-scaling-stroke;
+}
+.rb-tag {
+  margin-top: -0.9em;
+  padding: 0 0.4em;
+  white-space: nowrap;
+  font: 700 0.62em/1.3 system-ui, sans-serif;
+  color: rgba(241, 241, 244, 0.75);
+  background: #17171c;
+  border: 1px dashed rgba(241, 241, 244, 0.45);
+  border-radius: 0.4em;
+}
+
+/* "P+ top 10 v" at the bottom of the first screen, "^ Back up" at the top of the second. */
+.swipe {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  color: var(--dim);
+  text-decoration: none;
+  font-family: "Barlow Condensed", system-ui, sans-serif;
+  font-style: italic;
+  font-weight: 900;
+  font-synthesis: none;
+  font-size: 0.95rem;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.swipe:hover {
+  color: var(--fg);
+}
+
+.swipe svg {
+  width: 26px;
+  height: 26px;
+}
+
+.swipe-down {
+  position: absolute;
+  left: 50%;
+  bottom: max(14px, calc(env(safe-area-inset-bottom) + 8px));
+  transform: translateX(-50%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+  .swipe-down svg {
+    animation: nudge 1.8s ease-in-out infinite;
+  }
+}
+
+@keyframes nudge {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(4px); }
+}
+
+/* Wide screens: the corner panel. The centre column is about 640px wide; the panel takes what is left
+   of the right half, up to 330px, and its text scales with it. */
+@media (min-width: 1180px) and (min-height: 560px) {
+  .swipe {
+    display: none;
+  }
+  .top {
+    position: fixed;
+    top: max(16px, env(safe-area-inset-top));
+    right: max(16px, env(safe-area-inset-right));
+    width: min(330px, calc((100vw - 680px) / 2 - 32px));
+    font-size: clamp(11.5px, min(1vw, 1.75vh), 14px);
+  }
+  .top-card {
+    padding: 1em 1.1em 0.5em;
+    border-radius: 12px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+  }
+  .top-head {
+    flex-direction: column;
+    gap: 0.15em;
+    margin-bottom: 0.4em;
+  }
+  .top h2 {
+    font-size: 1.35em;
+  }
+  .top th,
+  .top td {
+    padding: 0.42em 0.4em;
+  }
+  .top th.code,
+  .top td.code {
+    display: none;
+  }
+  /* Ten rows of badges have to fit beside the centre column and in the window's height. */
+  .top-card {
+    max-height: calc(100vh - 88px);
+    overflow-y: auto;
+  }
+  .top td.name {
+    max-width: 0;
+    width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .top td.rank {
+    padding: 0.2em 0.3em;
+  }
+  .rb img,
+  .rb svg {
+    width: 2.4em;
+    height: 2.4em;
+  }
+}
+
+/* Phones, narrow and short windows: two snapping pages. The corner links stay on the first one. */
+@media not all and (min-width: 1180px) and (min-height: 560px) {
+  html {
+    scroll-snap-type: y mandatory;
+  }
+  main {
+    scroll-snap-align: start;
+  }
+  .corner {
+    position: absolute;
+  }
+  .top {
+    min-height: 100vh;
+    min-height: 100svh;
+    scroll-snap-align: start;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 18px;
+    padding:
+      max(20px, calc(env(safe-area-inset-top) + 12px))
+      max(16px, env(safe-area-inset-right))
+      max(28px, calc(env(safe-area-inset-bottom) + 20px))
+      max(16px, env(safe-area-inset-left));
+  }
+  .top-card {
+    width: min(560px, 100%);
+  }
+}
+
+@media (max-width: 480px) {
+  .top-card {
+    padding: 16px 14px 10px;
+  }
+  .top th.code,
+  .top td.code {
+    display: none;
+  }
+}
+
+/* ---- FAQ dialog ------------------------------------------------------------- */
+.faq {
+  width: min(540px, calc(100vw - 32px));
+  max-height: min(80vh, 680px);
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid rgba(241, 241, 244, 0.12);
+  border-top: 3px solid var(--pm-mid);
+  border-radius: 14px;
+  background: #111116;
+  color: var(--fg);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7);
+}
+
+.faq::backdrop {
+  background: rgba(4, 4, 6, 0.72);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+}
+
+.faq-head {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18px 18px 4px 28px;
+  background: #111116;
+}
+
+.faq h2 {
+  margin: 0;
+  font-family: "Barlow Condensed", system-ui, sans-serif;
+  font-style: italic;
+  font-weight: 900;
+  font-synthesis: none;
+  font-size: 1.6rem;
+  letter-spacing: 0.03em;
+}
+
+.faq-close {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  color: var(--dim);
+  transition: color 0.15s, background 0.15s;
+}
+
+.faq-close:hover {
+  color: var(--fg);
+  background: rgba(241, 241, 244, 0.08);
+}
+
+.faq-close svg {
+  width: 14px;
+  height: 18px;
+}
+
+.faq dl {
+  margin: 0;
+  padding: 0 28px 28px;
+}
+
+.faq dt {
+  margin-top: 24px;
+  font-weight: 600;
+  font-size: 16px;
+}
+
+.faq dd {
+  margin: 6px 0 0;
+  color: rgba(241, 241, 244, 0.72);
+  line-height: 1.6;
+}
+
+.faq dd strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.faq dd a {
+  color: var(--pm-hi);
+  text-underline-offset: 3px;
+}
+
+.faq dd a.link-blue {
+  color: #6cb4ff;
+}
+
+.inline-icon {
+  width: 1.15em;
+  height: 1.15em;
+  vertical-align: -0.2em;
+  color: var(--fg);
+}
+
+.faq dd.names {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 10px;
+}
+
+.faq dd ul {
+  margin: 0;
+  padding-left: 20px;
+}
+
+.faq-foot {
+  padding: 0 28px 28px;
+}
+
+/* Phones: nearly full screen, with a margin of page around it so it still reads as a popup. */
+@media (max-width: 600px) {
+  .faq {
+    width: calc(100vw - 24px);
+    height: calc(100svh - 72px);
+    max-height: none;
+  }
+}
+
+/* Without JavaScript (or without <dialog> support) the FAQ link shows the dialog by #faq. */
+html:not(.js-dialog) .faq:target {
+  display: block;
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  margin: auto;
+  height: fit-content;
+  box-shadow: 0 0 0 100vmax rgba(4, 4, 6, 0.8);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dl,
+  .plate::before {
+    transition: none;
+  }
+  .dl:hover,
+  .dl:active {
+    transform: none;
+  }
+}

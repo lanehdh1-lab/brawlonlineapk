@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#08080b">
+<title>Ruleset · Brawl Online</title>
+<!-- Share links only: every /r/<anything> is this page, so keep them out of search results. -->
+<meta name="robots" content="noindex">
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" href="/assets/icon-512.png" type="image/png" sizes="512x512">
+<link rel="preload" href="/assets/fonts/barlow-condensed-900-italic.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/r/ruleset.css">
+<script src="/r/ruleset.js" defer></script>
+<!--
+  A published ruleset: brawlonline.net/r/<code> (docs/rulesets-protocol.md §4). nginx serves this
+  file for every /r/<code>; the script reads the code from the address and the ruleset from the
+  accounts API (GET /v1/rulesets/<code>). Credits as on the landing page (LICENSES.txt).
+-->
+</head>
+<body>
+
+<header>
+  <a class="home" href="/" aria-label="Brawl Online home"><span class="w1">Brawl</span> <span class="w2">Online</span></a>
+</header>
+
+<main>
+  <section class="card actions" id="actions" hidden>
+    <div class="creates">
+      <a class="create" id="create-public" href="#">Create public room</a>
+      <a class="create" id="create-private" href="#">Create private room</a>
+    </div>
+    <p class="hint">Opens Brawl Online &amp; creates a room with this ruleset.<br>Private rooms can only be joined via the room code.</p>
+    <p class="hint" id="no-launcher">Don't have the launcher? <a href="/">Download Brawl Online</a>.</p>
+  </section>
+
+  <!-- Filled by ruleset.js. Without JavaScript only this shows. -->
+  <section class="card" id="card" aria-live="polite">
+    <p class="status" id="status">Loading the ruleset...</p>
+    <noscript><p class="status">This page needs JavaScript to show the ruleset.</p></noscript>
+  </section>
+</main>
+
+</body>
+</html>

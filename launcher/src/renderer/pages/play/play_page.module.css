@@ -1,0 +1,262 @@
+/* Play (docs/design/launcher-redesign.md §8). */
+.page {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 20px 28px 0;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 44px;
+  margin-bottom: 16px;
+}
+
+.title {
+  margin: 0;
+  font-size: 28px;
+  white-space: nowrap;
+}
+
+.inGame {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: #74c27a;
+}
+
+.grow {
+  flex: 1;
+}
+
+.launch {
+  text-transform: none !important;
+  white-space: nowrap;
+}
+
+/* The launch button and, under it without moving the row, EmissaryRecomp's version. */
+.launchSlot {
+  position: relative;
+  display: inline-flex;
+}
+
+/* One line box filling the head's 16px margin, so the text sits centred between the button and the panel below
+   (Sarah's board: it sat 3px down in a 13px line, about 2px low). */
+.emissaryVersion {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-secondary);
+  text-align: center;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.emissaryVersion:hover {
+  color: var(--text-primary);
+}
+
+/* The ranked card and the three Play buttons, one panel. */
+.panel {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 12px 20px;
+  border-radius: 10px;
+  background-color: var(--raised);
+  flex: none;
+}
+
+.rankedSide {
+  flex: 1;
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.ranked {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+
+  --rank-badge-size: 76px;
+}
+
+.emblem {
+  flex: none;
+  display: flex;
+}
+
+.numbers {
+  min-width: 0;
+  flex: none;
+}
+
+.tier {
+  font-size: 15px;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.ranked[data-tier="bronze"] .tier { color: #d99063; }
+.ranked[data-tier="silver"] .tier { color: #c9d2dc; }
+.ranked[data-tier="gold"] .tier { color: #f0c24a; }
+.ranked[data-tier="emerald"] .tier { color: #43d488; }
+.ranked[data-tier="diamond"] .tier { color: #77baf2; }
+.ranked[data-tier="master"] .tier { color: #b98af0; }
+.ranked[data-tier="legendary"] .tier { color: #f4785e; }
+
+.rating {
+  font-size: 30px;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.sub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Under the numbers: the card is narrow beside the Play buttons, and the line never covers them. */
+.spark {
+  display: block;
+  margin-top: 6px;
+}
+
+.cardTools {
+  position: absolute;
+  top: -10px;
+  right: -8px;
+  display: flex;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  color: var(--text-dim);
+}
+
+.panel:hover .cardTools,
+.cardTools:focus-within {
+  opacity: 1;
+}
+
+.cardTools button {
+  color: var(--text-dim);
+}
+
+/* The ruleset new rooms start with (ruleset_chip.tsx): no box; its name gives way first. */
+.ruleset {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 6px;
+  min-width: 26px;
+  max-width: 190px;
+  flex: 0 1 auto;
+  height: 34px;
+  padding: 0 4px !important;
+  border-radius: 6px;
+  color: var(--text-secondary) !important;
+  font-size: 13px !important;
+  white-space: nowrap;
+}
+
+.ruleset:hover {
+  color: var(--text-primary) !important;
+}
+
+.rulesetIcon {
+  flex: none;
+  font-size: 18px !important;
+}
+
+.rulesetName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Round 4 (Sarah's board): the Play buttons on the left, the rank on the right; narrow windows shrink the card first. */
+.panel {
+  container-type: inline-size;
+}
+
+.rankedSide {
+  display: flex;
+  justify-content: flex-end;
+  container-type: normal;
+}
+
+/* The rank card fits its side of the panel, whatever is beside it (the Other Games block took 190 px of it, and the
+   line under the rating went off the panel's edge; Sarah's board, 2026-12-02: "graph goes off the side"). Its side
+   is the measure: the numbers give way (the small line is cut with dots, the line under them is as wide as they
+   are), then the card is the small one, then the line and the small line go. */
+.rankedSide {
+  container-type: inline-size;
+}
+
+.ranked {
+  max-width: 100%;
+}
+
+.numbers {
+  flex: 0 1 auto;
+}
+
+.sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.spark {
+  max-width: 100%;
+  height: auto;
+}
+
+@container (max-width: 300px) {
+  .ranked {
+    --rank-badge-size: 56px;
+
+    gap: 10px;
+  }
+
+  .rating {
+    font-size: 24px;
+  }
+}
+
+@container (max-width: 195px) {
+  .sub {
+    display: none;
+  }
+}
+
+@container (max-width: 165px) {
+  .spark {
+    display: none;
+  }
+}

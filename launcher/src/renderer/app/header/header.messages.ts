@@ -1,0 +1,22 @@
+export const HeaderMessages = {
+  logIn: () => "Log in",
+  checkForUpdates: () => "Check for updates",
+  checkingForUpdates: () => "Checking for updates...",
+  failedToGetUpdates: () => "Failed to get updates",
+  noUpdateAvailable: () => "No update available",
+  noMeleeIsoFile: () => "No Brawl disc image set. Choose one in Settings > Game.",
+  isoWillNotWork: (productName: string) =>
+    "Your disc image will not work with {0}. Please choose an unmodified NTSC-U Brawl disc image (revision 1 or 2) in Settings > Game.",
+  settings: () => "Settings",
+  discord: () => "Discord",
+  tournaments: () => "Tournaments",
+  toggleNotificationSounds: () => "Toggle Notification Sounds",
+  chooseAConnectCode: () => "Choose a connect code",
+  youAreNotLoggedIn: () => "You are not logged in",
+  onlyLoggedInUsersCanPlayOnline: () => "Only logged in users can play online.",
+  noNetworkConnection: () => "No network connection",
+  wouldYouLikeToPlayOffline: () => "Would you like to play offline?",
+  playOffline: () => "Play offline",
+  cancel: () => "Cancel",
+  verifyYourEmail: () => "Verify your email",
+};

@@ -1,0 +1,769 @@
+/* View Profile (profile_view.tsx in profile_dialog.tsx): the same parts, in the same order, as the
+   website's /profile/<code> page (website/profile/profile.css). */
+
+.dialog {
+  position: relative;
+  padding: 24px 24px 20px;
+}
+
+/* The pencil (own profile) and the X, top right. */
+.corner {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 2px;
+}
+
+.editOn {
+  color: var(--accent-primary) !important;
+}
+
+.status {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 0 8px;
+  color: var(--text-secondary);
+}
+
+.profile {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+/* The badge left of the name, code and rank. */
+.who {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding-right: 32px;
+}
+
+/* The player's own profile: the pencil (or check) beside the X. */
+.dialog:has(.corner > :nth-child(2)) .who {
+  padding-right: 60px;
+}
+
+/* The name (or its input in edit mode). */
+.nameRow {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* The friend button after the name (docs/design/friends.md). */
+.nameExtra {
+  display: inline-flex;
+  flex-shrink: 0;
+  margin-left: 10px;
+}
+
+/* The badges an admin gave the player, before the name (docs/design/profiles.md §10). */
+.badges {
+  margin-right: 8px;
+}
+
+.badge {
+  --rank-badge-size: 88px;
+
+  flex-shrink: 0;
+}
+
+.names {
+  min-width: 0;
+}
+
+.name {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+}
+
+.code {
+  margin-top: 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 14px;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+}
+
+.standing {
+  margin-top: 6px;
+  font-weight: 600;
+}
+
+.who[data-tier="bronze"] .standing { color: #d99063; }
+.who[data-tier="silver"] .standing { color: #c9d2dc; }
+.who[data-tier="gold"] .standing { color: #f0c24a; }
+.who[data-tier="emerald"] .standing { color: #43d488; }
+.who[data-tier="diamond"] .standing { color: #77baf2; }
+.who[data-tier="master"] .standing { color: #b98af0; }
+.who[data-tier="legendary"] .standing { color: #f4785e; }
+.who[data-tier="none"] .standing { color: var(--text-secondary); }
+
+.section {
+  padding-top: 14px;
+  border-top: 1px solid rgb(255 255 255 / 8%);
+}
+
+.sectionTitle {
+  margin-bottom: 10px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+/* Stat tiles: label over value. */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: 12px 16px;
+  margin: 0;
+}
+
+.stats dt {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.stats dd {
+  margin: 2px 0 0;
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding-top: 14px;
+  border-top: 1px solid rgb(255 255 255 / 8%);
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+.actions:empty {
+  display: none;
+}
+
+/* Someone else's profile: Invite to game and Message on a row of their own, then Ignore user (quiet, as the player's
+   own account links) and the web link on the row under them. */
+.actions:has(.peerButtons) {
+  display: contents;
+}
+
+.peerButtons {
+  flex-basis: 100%;
+  display: flex;
+  gap: 8px;
+}
+
+.peerButtons > * {
+  flex: 1;
+}
+
+.footer:has(.peerButtons) .accountLink {
+  margin-left: -6px;
+}
+
+.webLink {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.webLink a {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  text-decoration: none;
+}
+
+.webLink a:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+}
+
+/* Edit mode: the name as a text box. */
+.nameInput {
+  width: 100%;
+  max-width: 230px;
+  padding: 2px 6px;
+  margin-left: -7px;
+  border: 1px solid rgb(255 255 255 / 25%);
+  border-radius: 6px;
+  background: rgb(0 0 0 / 25%);
+  font-family: inherit;
+}
+
+.nameInput:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+}
+
+.nameInput.invalid {
+  border-color: var(--red-error, #f28b82);
+}
+
+.problem {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--red-error, #f28b82);
+}
+
+/* Mains and country, between the name and Ranked. */
+.about {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+
+.label {
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.pencil {
+  margin: 0 -4px 0 -8px !important;
+}
+
+
+.none {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+/* Up to 9 stock icons at 32 px in one row; more at 16 px in two even rows (at most 18 a row, 324 px). */
+.mainIcons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  width: 324px;
+  max-width: 100%;
+}
+
+.mainIcons.small {
+  display: grid;
+  gap: 2px;
+  width: auto;
+}
+
+.mainTags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.stock {
+  display: block;
+  image-rendering: auto;
+}
+
+/* A character's name in a rounded border (no disc, so no stock icons). */
+.tag {
+  display: inline-block;
+  padding: 1px 8px;
+  border: 1px solid rgb(255 255 255 / 30%);
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.primaryTag {
+  border-color: #f0c24a;
+}
+
+.country {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.countryButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.countryButton:hover {
+  border-color: rgb(255 255 255 / 20%);
+  background: rgb(255 255 255 / 5%);
+}
+
+/* Social media: one row of logos; edit mode a logo and a text box each. */
+.socials {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: -5px;
+}
+
+.socialButton {
+  color: var(--text-secondary) !important;
+}
+
+.socialButton:hover {
+  color: var(--text-primary) !important;
+}
+
+.socialsEditor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.socialField {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-secondary);
+}
+
+.socialInput {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid rgb(255 255 255 / 15%);
+  border-radius: 6px;
+  background: rgb(0 0 0 / 20%);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+}
+
+.socialInput:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+}
+
+/* The mains and country pickers (popovers). */
+.picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 420px;
+  padding: 12px;
+}
+
+.iconGrid {
+  display: grid;
+  grid-template-columns: repeat(9, 40px);
+  gap: 4px;
+}
+
+.tagGrid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.flagGrid {
+  display: grid;
+  grid-template-columns: repeat(10, 36px);
+  gap: 3px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+/* A choice: no outline until picked; picked a bright rounded square; the primary main gold, with a star. */
+.choice {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 30px;
+  padding: 3px;
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.choice:hover {
+  background: rgb(255 255 255 / 8%);
+}
+
+.choice.selected {
+  border-color: rgb(255 255 255 / 85%);
+  background: rgb(255 255 255 / 10%);
+}
+
+.choice.primary {
+  border-color: #f0c24a;
+}
+
+.choice:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.tagGrid .choice {
+  padding: 1px;
+}
+
+.star {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  font-size: 16px !important;
+  color: #f0c24a;
+  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 60%));
+}
+
+.pickerFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.search {
+  padding: 6px 10px;
+  border: 1px solid rgb(255 255 255 / 20%);
+  border-radius: 6px;
+  background: rgb(0 0 0 / 25%);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+}
+
+.search:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+}
+
+/* Random: just a "?", centered, on nothing (the square is transparent). */
+.randomIcon {
+  display: block;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.randomIcon text {
+  fill: #fff;
+  font: 800 26px system-ui, sans-serif;
+  paint-order: stroke;
+  stroke: rgb(0 0 0 / 70%);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+/* The flag and country's name, under the code. */
+.countryRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 4px;
+}
+
+.countryRow .country,
+.countryRow .countryButton {
+  font-size: 13px;
+}
+
+.countryRow .countryButton {
+  margin-left: -9px;
+  padding: 2px 8px;
+}
+
+/* Edit mode: "Show next to name". */
+.showToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.showToggle input {
+  margin: 0;
+  accent-color: var(--accent-primary);
+  cursor: pointer;
+}
+
+.about .showToggle {
+  margin-left: 26px;
+}
+
+/* A name's hover card (mini_profile.tsx). */
+.miniTooltip {
+  max-width: 260px !important;
+  padding: 10px 12px !important;
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 10px !important;
+  background: #262626 !important;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 55%);
+  color: var(--text-primary) !important;
+}
+
+.mini {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 170px;
+}
+
+.miniTop {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.miniName {
+  font-size: 15px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.miniBadges {
+  margin-right: 5px;
+  vertical-align: -2px;
+}
+
+.miniCountry {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.miniRank {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.miniRating {
+  color: var(--text-primary);
+}
+
+.miniMains {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+}
+
+/* The player's own profile, until they have clicked this pencil once (use_own_profile_hint.ts): it glows gold, as the
+   header's name does until then (user_menu.module.css .profileGlow). */
+.pencilGlow {
+  --profile-glow: 255 205 70;
+
+  color: rgb(var(--profile-glow)) !important;
+  box-shadow: 0 0 0 2px rgb(var(--profile-glow) / 85%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pencilGlow {
+    animation: pencilGlow 3.6s ease-in-out;
+  }
+}
+
+@keyframes pencilGlow {
+  0%,
+  50% {
+    box-shadow:
+      0 0 0 1px rgb(var(--profile-glow) / 55%),
+      0 0 4px 1px rgb(var(--profile-glow) / 20%);
+  }
+
+  25%,
+  75% {
+    box-shadow:
+      0 0 0 2px rgb(var(--profile-glow) / 90%),
+      0 0 12px 3px rgb(var(--profile-glow) / 45%);
+  }
+
+  /* Two pulses, then it eases into the resting style, so it does not jump there when it ends. */
+  100% {
+    box-shadow: 0 0 0 2px rgb(var(--profile-glow) / 85%);
+  }
+}
+
+/* The player's own profile: Switch account and Log out under the web link, on the right; Activate online play and
+   Verify email above them until they're done. */
+.account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 8px;
+  margin-top: 10px;
+}
+
+/* Without the web link's footer above (no connect code yet, or the profile didn't load): its rule instead. */
+.account.ruled {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid rgb(255 255 255 / 8%);
+}
+
+/* Activate online play / Verify email: a row of their own above. */
+.account .todo {
+  flex-basis: 100%;
+  display: flex;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.accountLink {
+  padding: 2px 6px !important;
+  min-width: 0 !important;
+  font-size: 13px !important;
+  text-transform: none !important;
+  color: var(--text-secondary) !important;
+}
+
+.accountLink:hover {
+  color: var(--text-primary) !important;
+}
+
+/* The player's own account links sit on the footer's left, beside the link (no row of their own). */
+.footer .account {
+  justify-content: flex-start;
+  margin-top: 0;
+}
+
+/* The player's own profile: Switch account and Log out, then the link, on one row (the link gives way first). */
+.footer:has(.account) {
+  flex-wrap: nowrap;
+}
+
+.footer:has(.account) .actions {
+  flex: none;
+}
+
+.footer .account .todo {
+  flex-basis: auto;
+}
+
+/* The player's live Twitch stream (docs/design/twitch-live.md), under the mains. */
+.stream {
+  display: flex;
+}
+
+/* Edit mode's Twitch row (profile_view.tsx TwitchField): a box shaped as the text boxes above and below it. Not
+   connected, the whole box is Connect account; connected, the account with Disconnect at its right. */
+.socialConnect,
+.socialLinked {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  line-height: normal;
+  text-align: left;
+}
+
+.socialConnect {
+  color: var(--accent-primary);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.socialConnect:hover,
+.socialConnect:focus-visible {
+  border-color: var(--accent-primary);
+  outline: none;
+}
+
+.socialConnect:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+/* The Twitch hint's last step (lib/twitch/use_twitch.ts): gold, as the pencil before it. */
+.socialConnectGlow {
+  --profile-glow: 255 205 70;
+
+  box-shadow: 0 0 0 2px rgb(var(--profile-glow) / 85%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .socialConnectGlow {
+    animation: pencilGlow 3.6s ease-in-out;
+  }
+}
+
+/* Not a text box: the same outline without its fill (a dashed one here means empty, as the missing flag's). */
+.socialLinked {
+  background: none;
+}
+
+.socialLinkedName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.socialBoxAction {
+  flex: none;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  line-height: inherit;
+  cursor: pointer;
+}
+
+.socialBoxAction:hover,
+.socialBoxAction:focus-visible {
+  color: var(--text-primary);
+  text-decoration: underline;
+  outline: none;
+}

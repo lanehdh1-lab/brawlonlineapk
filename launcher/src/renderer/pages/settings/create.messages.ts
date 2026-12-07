@@ -1,0 +1,17 @@
+export const SettingsCreateMessages = {
+  generalSettings: () => "General Settings",
+  game: () => "Game",
+  replays: () => "Replays",
+  clips: () => "Clips",
+  addons: () => "Add-ons",
+  social: () => "Social",
+  dolphinSettings: () => "Dolphin Settings",
+  netplay: () => "Netplay",
+  playback: () => "Replays & Spectating",
+  appSettings: () => "App Settings",
+  appearance: () => "Appearance",
+  advanced: () => "Advanced",
+  changelog: () => "Changelog",
+  help: () => "Help",
+  credits: () => "Credits",
+};

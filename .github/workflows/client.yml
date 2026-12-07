@@ -1,0 +1,946 @@
+# Client: the game plugin, our Dolphin (Linux, Windows, macOS) and the launcher packages (AppImage
+# for x86_64 and arm64, NSIS installer, DMG), published to https://brawlonline.net/downloads/ and to the launcher's
+# electron-updater feed https://brawlonline.net/updates/launcher/ (generic provider). Installed
+# launchers update themselves from that feed; the bundled Dolphin and plugin update with them.
+#
+# Version: 0.2.<run number of this workflow - VERSION_FIRST_RUN> (0.2.0 is the first run after
+# 0.1.141; 0.1.<run number> before), stamped into the launcher, Dolphin's version string and its
+# matchmaking appVersion (.github/scripts/stamp-version.sh). The plugin job works it out (outputs
+# version); the other jobs take it from there. Moving to a new minor version: set VERSION_MINOR and
+# VERSION_FIRST_RUN to the next run's number (gh run list --workflow client.yml --limit 1).
+#
+# Runners:
+#   - Linux builds (plugin, Dolphin, launcher tests, AppImage): Namespace runner profile
+#     namespace-profile-brawlonline (Ubuntu 24.04, x64) in the plugin and linux jobs; the optional
+#     repository variable CLIENT_LINUX_RUNNER (a JSON list of labels) overrides it. On Namespace
+#     the jobs install the build packages and keep $CI_CACHE (build tree, ccache, plugin toolchain)
+#     on the profile's cache volume; on GitHub-hosted ubuntu-24.04 they install the packages and
+#     keep ccache and the toolchain in the Actions cache; on our own self-hosted machines they use
+#     the runner's own packages and $CI_CACHE. sarahvps2 (production) only publishes.
+#   - Windows: GitHub-hosted (paths below, caches).
+#   - arm64 Linux: GitHub-hosted ubuntu-24.04-arm (linux-arm64 job; free on this public
+#     repository), ccache in the Actions cache. publish-linux-arm64 publishes it on its own as soon
+#     as it is built (latest-linux-arm64.yml): like macOS it never holds back Linux and Windows, and
+#     arm64 launchers read only their own feed, so they see an update once their build is out.
+#   - Publishing: always sarahvps2 (pp-release client). Builds from other machines arrive as
+#     Actions artifacts (1-day retention, deleted after publishing).
+#   - macOS: Sarah's Mac (self-hosted runner, label brawlmac, tools/ci/mac-runner) when it answers
+#     within 90 s, otherwise the Namespace runner profile namespace-profile-brawlonline-mac (Apple
+#     silicon; the mac-runner job decides; the repository variable CLIENT_MAC_RUNNER, a JSON list
+#     of labels, overrides it). $CI_CACHE (Qt, build tree, ccache) on the profile's cache volume or
+#     in the Mac's runner folder. Developer ID signed (repository secrets, see
+#     the macos job). Its DMG is submitted to Apple's notary service without waiting, and the job
+#     uploads the build (launcher-mac) and the submission (mac-notary), kept 90 days.
+#     start-mac-publish starts client-mac-publish.yml right after it (not when the whole run ends,
+#     which waits for arm64 Linux), and that publishes it once Apple accepts it, however long that
+#     takes, and never an older version over a newer one. Linux and Windows never wait for it,
+#     and a failed or skipped macOS build never holds them back.
+#
+# Concurrency is per job (group client-<job>, never cancelled while running): a newer push's
+# Linux and Windows builds start as soon as the previous ones finish, even while that run's macOS
+# job still waits for Apple; each job still finishes and saves its caches, and each platform's
+# feed is published in push order. A job waiting for its turn is replaced by a newer push's.
+#
+# Runs only on pushes to main and by hand, never on pull requests (self-hosted runners).
+#
+# Finishing a run whose Linux job failed (by hand, inputs version and windows_from_run): builds
+# only Linux, stamped with that run's version, and publishes it with that run's Windows build
+# (its launcher-windows artifact, kept 1 day); Windows and macOS are not built again and no new
+# version number is used. Dispatch it on a ref with the fix, e.g. a branch of the failed run's
+# commit plus the fix (only pushes to main start this workflow by themselves):
+#   gh workflow run client.yml --ref <branch> -f version=0.2.3 -f windows_from_run=<run id>
+name: client
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "dolphin/**"
+      - "core/**"
+      - "launcher/**"
+      - "game-code/**"
+      - "tools/gamecode/**"
+      - "NOTICE"
+      - ".github/workflows/client.yml"
+      - ".github/scripts/**"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Finishing a run: its version (e.g. 0.2.3). Empty: the next version"
+        required: false
+        default: ""
+      windows_from_run:
+        description: "Finishing a run: its run id. Only Linux is built; that run's Windows build is published with it"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  VERSION_MINOR: "0.2"
+  VERSION_FIRST_RUN: "142"
+  NODE_VERSION: "24"
+
+jobs:
+  plugin:
+    # The game plugin (PPOnline.rel) is platform independent: built once, on Linux.
+    concurrency:
+      group: client-plugin
+      cancel-in-progress: false
+    # Linux client runner (same default as the linux job):
+    runs-on: ${{ fromJSON(vars.CLIENT_LINUX_RUNNER || '["namespace-profile-brawlonline"]') }}
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            v="$INPUT_VERSION"
+          else
+            n=$((GITHUB_RUN_NUMBER - VERSION_FIRST_RUN))
+            [ "$n" -ge 0 ] || { echo "run $GITHUB_RUN_NUMBER is before VERSION_FIRST_RUN $VERSION_FIRST_RUN" >&2; exit 1; }
+            v="$VERSION_MINOR.$n"
+          fi
+          echo "version $v"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          path: client
+          persist-credentials: false
+      - name: Cache volume (Namespace runner)
+        if: startsWith(runner.name, 'nsc-runner-')
+        run: echo "CI_CACHE=$NSC_CACHE_PATH/ci-cache" >> "$GITHUB_ENV"
+      - uses: actions/cache@v5
+        if: runner.environment == 'github-hosted'
+        with:
+          path: ~/ci-cache/toolchains
+          key: gamecode-toolchain-${{ hashFiles('client/tools/gamecode/setup_toolchain.py') }}
+      - name: Build
+        working-directory: client
+        run: |
+          git submodule update --init --recursive --depth 1 -- game-code
+          cache="${CI_CACHE:-$HOME/ci-cache}"; mkdir -p "$cache/toolchains"
+          # setup_toolchain.py installs into <repo>/toolchains; keep the toolchain between runs.
+          ln -sfn "$cache/toolchains" toolchains
+          python3 tools/gamecode/setup_toolchain.py
+          nice -n 19 sh game-code/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: plugin
+          path: client/game-code/PPOnline/PPOnline.rel
+          retention-days: 1
+          if-no-files-found: error
+
+  linux:
+    needs: plugin
+    concurrency:
+      group: client-linux
+      cancel-in-progress: false
+    # Linux client runner (same default as the plugin job):
+    runs-on: ${{ fromJSON(vars.CLIENT_LINUX_RUNNER || '["namespace-profile-brawlonline"]') }}
+    timeout-minutes: 240
+    env:
+      VERSION: ${{ needs.plugin.outputs.version }}
+      NODE_OPTIONS: --max-old-space-size=4096
+      USE_HARD_LINKS: "false"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: client
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Build packages (Namespace or GitHub-hosted runner)
+        if: startsWith(runner.name, 'nsc-runner-') || runner.environment == 'github-hosted'
+        run: |
+          # Dolphin's Linux build dependencies (dolphin/Tools/docker/linux-build.Dockerfile) and
+          # qmake6 for linuxdeploy's Qt plugin. Our own self-hosted runners have them in their image.
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends             cmake ninja-build ccache pkg-config gettext qt6-base-dev qt6-base-private-dev qt6-svg-dev             qmake6 qt6-qpa-plugins libavcodec-dev libavformat-dev libavutil-dev libswscale-dev             libxi-dev libxrandr-dev libudev-dev libevdev-dev libsfml-dev libminiupnpc-dev             libmbedtls-dev libcurl4-openssl-dev libhidapi-dev libsystemd-dev libbluetooth-dev             libasound2-dev libpulse-dev libpugixml-dev libbz2-dev libzstd-dev liblzo2-dev libpng-dev             libusb-1.0-0-dev libgl-dev libegl-dev file patchelf
+          echo "JOBS=$(nproc)" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=2G" >> "$GITHUB_ENV"
+      - name: Cache volume (Namespace runner)
+        if: startsWith(runner.name, 'nsc-runner-')
+        run: |
+          # The profile's cache volume (50 GB) keeps the build tree and ccache between runs.
+          echo "CI_CACHE=$NSC_CACHE_PATH/ci-cache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=5G" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v5
+        if: runner.environment == 'github-hosted'
+        with:
+          path: ~/ci-cache/ccache
+          key: linux-ccache-${{ github.run_id }}
+          restore-keys: linux-ccache-
+      - name: Stamp version ${{ env.VERSION }}
+        run: client/.github/scripts/stamp-version.sh "$VERSION"
+      - name: Dolphin
+        run: client/.github/scripts/build-dolphin-linux.sh "$VERSION" "$GITHUB_WORKSPACE/client/launcher/release/dolphin"
+      # Saved right after the build, also when a later step fails.
+      - uses: actions/cache/save@v5
+        if: ${{ runner.environment == 'github-hosted' && !cancelled() }}
+        with:
+          path: ~/ci-cache/ccache
+          key: linux-ccache-${{ github.run_id }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: plugin
+          path: ${{ runner.temp }}/plugin
+      - name: Launcher dependencies
+        working-directory: client/launcher
+        run: |
+          nice -n 19 npm ci --no-audit --no-fund
+          node node_modules/electron/install.js
+      - name: Rank badges (not in git, tools/rank-badges/fetch_badges.sh)
+        working-directory: client
+        shell: bash
+        env:
+          RANK_BADGES_TOKEN: ${{ secrets.RANK_BADGES_TOKEN }}
+        run: bash tools/rank-badges/fetch_badges.sh
+      - name: Launcher build
+        working-directory: client/launcher
+        env:
+          PPO_PLUGIN_PATH: ${{ runner.temp }}/plugin/PPOnline.rel
+        run: |
+          npm run stage:plugin
+          nice -n 19 npm run build
+      - name: Launcher checks and tests
+        working-directory: client/launcher
+        run: |
+          npm run typecheck
+          nice -n 19 npm test
+      - name: Package (AppImage)
+        working-directory: client/launcher
+        run: |
+          nice -n 19 npx electron-builder build --linux --publish never
+          ls -l release/build
+      - name: Check the package
+        working-directory: client/launcher/release/build
+        run: |
+          ../../../.github/scripts/check-package.sh linux-unpacked
+          mkdir -p "$RUNNER_TEMP/out-linux"
+          mv latest-linux.yml *.AppImage "$RUNNER_TEMP/out-linux/"
+          ls -l "$RUNNER_TEMP/out-linux"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: launcher-linux
+          path: ${{ runner.temp }}/out-linux/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - name: Clean up
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/out-linux" "$RUNNER_TEMP/plugin" client/launcher/release/build client/launcher/release/dolphin
+          # Keep the caches bounded (ccache trims itself to CCACHE_MAXSIZE).
+          du -sh "${CI_CACHE:-$HOME/ci-cache}"/* 2>/dev/null || true
+          df -h / | tail -n 1
+
+  linux-arm64:
+    # The arm64 Linux launcher (AppImage: Asahi Linux on Apple silicon, Snapdragon laptops and the
+    # like), on GitHub's arm64 runner (ubuntu-24.04-arm, free on this public repository; the
+    # optional repository variable CLIENT_LINUX_ARM64_RUNNER, a JSON list of labels, overrides it).
+    # The linux job's steps on the runner's own CPU: Dolphin runs JitArm64, as on macOS.
+    # Its own pipeline, as macOS has: publish-linux-arm64 publishes it (latest-linux-arm64.yml) as
+    # soon as it is built, it never holds back the other platforms, and arm64 launchers only see an
+    # update once their own build is out. DISABLE_LINUX_ARM64="true" turns it off.
+    # Not when finishing another run (windows_from_run): that run's arm64 build is its own.
+    if: ${{ vars.DISABLE_LINUX_ARM64 != 'true' && !inputs.windows_from_run }}
+    needs: plugin
+    concurrency:
+      group: client-linux-arm64
+      cancel-in-progress: false
+    runs-on: ${{ fromJSON(vars.CLIENT_LINUX_ARM64_RUNNER || '["ubuntu-24.04-arm"]') }}
+    timeout-minutes: 240
+    env:
+      VERSION: ${{ needs.plugin.outputs.version }}
+      NODE_OPTIONS: --max-old-space-size=4096
+      USE_HARD_LINKS: "false"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: client
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Build packages (Namespace or GitHub-hosted runner)
+        if: startsWith(runner.name, 'nsc-runner-') || runner.environment == 'github-hosted'
+        run: |
+          # The linux job's packages (Dolphin's Linux build dependencies and qmake6), and the
+          # libraries Electron loads even as node (npm test), which the arm64 image lacks.
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            cmake ninja-build ccache pkg-config gettext qt6-base-dev qt6-base-private-dev qt6-svg-dev \
+            qmake6 qt6-qpa-plugins libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
+            libxi-dev libxrandr-dev libudev-dev libevdev-dev libsfml-dev libminiupnpc-dev \
+            libmbedtls-dev libcurl4-openssl-dev libhidapi-dev libsystemd-dev libbluetooth-dev \
+            libasound2-dev libpulse-dev libpugixml-dev libbz2-dev libzstd-dev liblzo2-dev libpng-dev \
+            libusb-1.0-0-dev libgl-dev libegl-dev file patchelf \
+            libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libgtk-3-0t64 libxcomposite1 \
+            libxdamage1 libatspi2.0-0t64
+          echo "JOBS=$(nproc)" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=2G" >> "$GITHUB_ENV"
+      - name: Cache volume (Namespace runner)
+        if: startsWith(runner.name, 'nsc-runner-')
+        run: |
+          echo "CI_CACHE=$NSC_CACHE_PATH/ci-cache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=5G" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v5
+        if: runner.environment == 'github-hosted'
+        with:
+          path: ~/ci-cache/ccache
+          key: linux-arm64-ccache-${{ github.run_id }}
+          restore-keys: linux-arm64-ccache-
+      - name: Stamp version ${{ env.VERSION }}
+        run: client/.github/scripts/stamp-version.sh "$VERSION"
+      - name: Dolphin
+        run: client/.github/scripts/build-dolphin-linux.sh "$VERSION" "$GITHUB_WORKSPACE/client/launcher/release/dolphin"
+      # Saved right after the build, also when a later step fails.
+      - uses: actions/cache/save@v5
+        if: ${{ runner.environment == 'github-hosted' && !cancelled() }}
+        with:
+          path: ~/ci-cache/ccache
+          key: linux-arm64-ccache-${{ github.run_id }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: plugin
+          path: ${{ runner.temp }}/plugin
+      - name: Launcher dependencies
+        working-directory: client/launcher
+        run: |
+          nice -n 19 npm ci --no-audit --no-fund
+          node node_modules/electron/install.js
+      - name: Rank badges (not in git, tools/rank-badges/fetch_badges.sh)
+        working-directory: client
+        shell: bash
+        env:
+          RANK_BADGES_TOKEN: ${{ secrets.RANK_BADGES_TOKEN }}
+        run: bash tools/rank-badges/fetch_badges.sh
+      - name: Launcher build
+        working-directory: client/launcher
+        env:
+          PPO_PLUGIN_PATH: ${{ runner.temp }}/plugin/PPOnline.rel
+        run: |
+          npm run stage:plugin
+          nice -n 19 npm run build
+      - name: Launcher checks and tests
+        working-directory: client/launcher
+        run: |
+          npm run typecheck
+          nice -n 19 npm test
+      - name: Package (AppImage)
+        working-directory: client/launcher
+        run: |
+          nice -n 19 npx electron-builder build --linux --arm64 --publish never
+          ls -l release/build
+      - name: Check the package
+        working-directory: client/launcher/release/build
+        run: |
+          ../../../.github/scripts/check-package.sh linux-arm64-unpacked
+          file linux-arm64-unpacked/resources/dolphin/usr/bin/project-plus-dolphin | grep -q 'ARM aarch64' ||
+            { echo "::error::the bundled Dolphin is not an arm64 build"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/out-linux-arm64"
+          mv latest-linux-arm64.yml *-arm64.AppImage "$RUNNER_TEMP/out-linux-arm64/"
+          ls -l "$RUNNER_TEMP/out-linux-arm64"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: launcher-linux-arm64
+          path: ${{ runner.temp }}/out-linux-arm64/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - name: Clean up
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/out-linux-arm64" "$RUNNER_TEMP/plugin" client/launcher/release/build client/launcher/release/dolphin
+          du -sh "${CI_CACHE:-$HOME/ci-cache}"/* 2>/dev/null || true
+          df -h / | tail -n 1
+
+  windows:
+    # Not when finishing another run (windows_from_run): its Windows build is published.
+    if: ${{ !inputs.windows_from_run }}
+    needs: plugin
+    concurrency:
+      group: client-windows
+      cancel-in-progress: false
+    runs-on: windows-latest
+    timeout-minutes: 180
+    env:
+      VERSION: ${{ needs.plugin.outputs.version }}
+      CCACHE_DIR: ${{ github.workspace }}\.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "1"
+      CCACHE_COMPRESS: "1"
+      # One full build is ~2.3 GB (/Z7 puts the debug info in every object): at 1.5 GB a cold
+      # build kept only ~1200 of its ~2000 entries, and the next run missed the rest again.
+      CCACHE_MAXSIZE: 3G
+      NODE_OPTIONS: --max-old-space-size=8192
+      USE_HARD_LINKS: "false"
+      # Code signing with Azure Artifact Signing (formerly Trusted Signing), on once the repository
+      # variable WIN_SIGN_ACCOUNT is set (see docs/ci.md, "Windows signing"): electron-builder
+      # signs Brawl Online.exe, every .exe under resources (Dolphin.exe, DolphinTool.exe,
+      # elevate.exe), the installer and its uninstaller. While WIN_SIGN_ACCOUNT is unset the build
+      # stays unsigned, as before. A .pfx still works instead: secrets WIN_CSC_LINK and
+      # WIN_CSC_KEY_PASSWORD.
+      CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+      CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      WIN_SIGN_ACCOUNT: ${{ vars.WIN_SIGN_ACCOUNT }}
+      WIN_SIGN_ENDPOINT: ${{ vars.WIN_SIGN_ENDPOINT }}
+      WIN_SIGN_PROFILE: ${{ vars.WIN_SIGN_PROFILE }}
+      WIN_SIGN_PUBLISHER: ${{ vars.WIN_SIGN_PUBLISHER }}
+    steps:
+      - name: Long paths
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Submodules
+        shell: bash
+        run: |
+          # Dolphin's only, in parallel and not recursively (a recursive update runs one submodule
+          # at a time). Not game-code's (the plugin is built on Linux), gtest (ENABLE_TESTS=OFF),
+          # libadrenotools (Android) or cubeb's googletest; cubeb needs its sanitizers-cmake.
+          paths=$(git config -f .gitmodules --get-regexp '^submodule\..*\.path$' | awk '{ print $2 }' |
+            grep '^dolphin/' | grep -vE '^dolphin/Externals/(gtest|libadrenotools)$')
+          git -c protocol.version=2 submodule update --init --depth 1 --jobs 8 -- $paths
+          git -C dolphin/Externals/cubeb/cubeb -c protocol.version=2 submodule update --init --depth 1 -- cmake/sanitizers-cmake
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      # node_modules itself (npm ci, its postinstall and Electron's download), exact key only: on a
+      # hit the Launcher dependencies step is skipped. Before Stamp version, which edits
+      # release/app/package-lock.json.
+      - uses: actions/cache@v5
+        id: node-modules
+        with:
+          path: |
+            launcher/node_modules
+            launcher/release/app/node_modules
+          key: win-node-modules-node${{ env.NODE_VERSION }}-${{ hashFiles('launcher/package-lock.json', 'launcher/release/app/package-lock.json') }}
+      - name: ccache
+        shell: pwsh
+        run: |
+          $v = "4.14.1"
+          $sha = "6219f3865ca59aec41ee4b678df171d5d35855ecb2b6dbbbd20690b3a68af7b4"
+          $zip = "$env:RUNNER_TEMP\ccache.zip"
+          Invoke-WebRequest "https://github.com/ccache/ccache/releases/download/v$v/ccache-$v-windows-x86_64.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $sha) { throw "ccache sha256 mismatch" }
+          Expand-Archive $zip "$env:RUNNER_TEMP\ccache"
+          (Get-ChildItem "$env:RUNNER_TEMP\ccache" -Directory)[0].FullName | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      # The compiler as ccache sees it: a hash of the MSVC toolset's binaries and the INCLUDE path
+      # vcvars64 sets (Windows SDK, STL). ccache's default (cl.exe's mtime and size) changed with
+      # every runner image, as Visual Studio is installed afresh, so the first run on each new
+      # image missed everything (0 of 2018, ~45 min) with the same 14.51.36231 toolset, and while
+      # GitHub rolled an image out, runs on the old and new image evicted each other's entries.
+      # The ccache key carries it too: each compiler restores its own newest cache.
+      - name: Compiler
+        id: compiler
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcenv = @{}
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { $vcenv[$Matches[1]] = $Matches[2] }
+          }
+          $bin = Join-Path $vcenv["VCToolsInstallDir"] "bin\Hostx64\x64"
+          $lines = @("INCLUDE=$($vcenv["INCLUDE"])")
+          $lines += Get-ChildItem "$bin\*" -File -Include *.exe, *.dll | Sort-Object Name |
+            ForEach-Object { "$($_.Name) $((Get-FileHash $_.FullName -Algorithm SHA256).Hash)" }
+          $bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))
+          $hash = -join ([Security.Cryptography.SHA256]::HashData($bytes)[0..7] | ForEach-Object { $_.ToString("x2") })
+          $id = "$($vcenv["VCToolsVersion"])-$hash"
+          Write-Host "MSVC $id ($($lines.Count - 1) files in $bin)"
+          "CCACHE_COMPILERCHECK=string:msvc-$id" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "id=$id" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+      - uses: actions/cache/restore@v5
+        with:
+          path: .ccache
+          key: win-ccache-${{ steps.compiler.outputs.id }}-${{ github.run_id }}
+          restore-keys: win-ccache-${{ steps.compiler.outputs.id }}-
+      - uses: actions/cache@v5
+        with:
+          path: ~/AppData/Local/electron/Cache
+          key: win-electron-${{ hashFiles('launcher/package-lock.json') }}
+          restore-keys: win-electron-
+      - name: Stamp version ${{ env.VERSION }}
+        shell: bash
+        run: .github/scripts/stamp-version.sh "$VERSION"
+      # Dolphin's configure results (CMakeCache.txt and the compiler checks): configure takes ~5 s
+      # with them instead of ~75 s. Exact key only (the runner image, the configure flags, every
+      # CMake file), so a changed option default is never hidden behind a cached value.
+      - name: Configure cache key
+        id: cmake-key
+        shell: bash
+        run: echo "image=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v5
+        id: cmake-cache
+        with:
+          path: |
+            dolphin/build/release/x64/CMakeCache.txt
+            dolphin/build/release/x64/CMakeFiles/[0-9]*
+          key: win-cmake-${{ steps.cmake-key.outputs.image }}-${{ hashFiles('.github/scripts/build-dolphin-windows.ps1', 'dolphin/CMakePresets.json', 'dolphin/**/CMakeLists.txt', 'dolphin/**/*.cmake', 'core/**/CMakeLists.txt') }}
+      - name: Dolphin
+        id: dolphin
+        shell: pwsh
+        run: .github/scripts/build-dolphin-windows.ps1 -Version $env:VERSION -Out launcher/release/dolphin
+      # Saved right after the build, also when a later step fails (actions/cache saves on success only).
+      - uses: actions/cache/save@v5
+        if: ${{ !cancelled() }}
+        with:
+          path: .ccache
+          key: win-ccache-${{ steps.compiler.outputs.id }}-${{ github.run_id }}
+      - uses: actions/cache/save@v5
+        if: ${{ steps.dolphin.outcome == 'success' && steps.cmake-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            dolphin/build/release/x64/CMakeCache.txt
+            dolphin/build/release/x64/CMakeFiles/[0-9]*
+          key: ${{ steps.cmake-cache.outputs.cache-primary-key }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: plugin
+          path: ${{ runner.temp }}/plugin
+      - name: Launcher dependencies
+        if: steps.node-modules.outputs.cache-hit != 'true'
+        working-directory: launcher
+        run: |
+          npm ci --no-audit --no-fund
+          node node_modules/electron/install.js
+      # On a hit, the one thing npm ci's postinstall made outside the cached paths: the
+      # src/node_modules junction to release/app/node_modules, without which webpack cannot
+      # resolve the app's own dependencies (threads) from src/.
+      - name: Launcher module link
+        if: steps.node-modules.outputs.cache-hit == 'true'
+        working-directory: launcher/release/app
+        run: npm run link-modules
+      - name: Rank badges (not in git, tools/rank-badges/fetch_badges.sh)
+        working-directory: .
+        shell: bash
+        env:
+          RANK_BADGES_TOKEN: ${{ secrets.RANK_BADGES_TOKEN }}
+        run: bash tools/rank-badges/fetch_badges.sh
+      - name: Package (NSIS)
+        working-directory: launcher
+        shell: bash
+        env:
+          PPO_PLUGIN_PATH: ${{ runner.temp }}/plugin/PPOnline.rel
+          # The Azure app registration that may sign with the account's certificate profile
+          # (role "Artifact Signing Certificate Profile Signer"); read by the TrustedSigning
+          # PowerShell module electron-builder installs.
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: |
+          sign=()
+          if [ -n "$WIN_SIGN_ACCOUNT" ]; then
+            # Once a signed launcher is out it only installs updates signed by the same publisher
+            # (electron-updater checks win.azureSignOptions.publisherName, written into
+            # app-update.yml), so a half-configured run fails here instead of publishing an
+            # unsigned build that every signed launcher would refuse.
+            for v in WIN_SIGN_ENDPOINT WIN_SIGN_PROFILE WIN_SIGN_PUBLISHER AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET; do
+              [ -n "${!v}" ] || { echo "::error::WIN_SIGN_ACCOUNT is set but $v is not (docs/ci.md, Windows signing)"; exit 1; }
+            done
+            sign=(
+              "-c.win.azureSignOptions.codeSigningAccountName=$WIN_SIGN_ACCOUNT"
+              "-c.win.azureSignOptions.endpoint=$WIN_SIGN_ENDPOINT"
+              "-c.win.azureSignOptions.certificateProfileName=$WIN_SIGN_PROFILE"
+              "-c.win.azureSignOptions.publisherName=$WIN_SIGN_PUBLISHER"
+            )
+          fi
+          npm run stage:plugin
+          npm run build
+          npx electron-builder build --win --publish never "${sign[@]}"
+          ls -l release/build
+      - name: Check the package
+        working-directory: launcher/release/build
+        shell: bash
+        run: |
+          ../../../.github/scripts/check-package.sh win-unpacked
+          mkdir -p "$RUNNER_TEMP/out-win"
+          mv latest.yml *.exe "$RUNNER_TEMP/out-win/"
+          # No blockmap while nsis.differentialPackage is false (the updater downloads in full).
+          mv *.exe.blockmap "$RUNNER_TEMP/out-win/" 2>/dev/null || true
+          ls -l "$RUNNER_TEMP/out-win"
+      - name: Check the signatures
+        if: ${{ vars.WIN_SIGN_ACCOUNT != '' }}
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem "$env:RUNNER_TEMP\out-win\*.exe") +
+            @(Get-ChildItem "launcher\release\build\win-unpacked" -Recurse -File -Filter *.exe)
+          # As electron-updater checks an update: valid, and the subject's CN exactly the publisher name.
+          $bad = 0
+          foreach ($f in $files) {
+            $s = Get-AuthenticodeSignature -LiteralPath $f.FullName
+            $cn = ([regex]'(?:^|,\s*)CN=("[^"]*"|[^,]*)').Match("$($s.SignerCertificate.Subject)").Groups[1].Value.Trim('"')
+            Write-Host "$($s.Status) $($f.Name) $($s.SignerCertificate.Subject)"
+            if ($s.Status -ne "Valid" -or $cn -cne $env:WIN_SIGN_PUBLISHER) { $bad++ }
+          }
+          if ($bad) { Write-Host "::error::$bad exe(s) not signed by $env:WIN_SIGN_PUBLISHER"; exit 1 }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: launcher-windows
+          path: ${{ runner.temp }}/out-win/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  mac-runner:
+    # Where the macOS build runs: Sarah's Mac when its runner answers, Namespace otherwise
+    # (docs/ci.md "Sarah's Mac"). Namespace bills by the minute (a Mac minute is 10 Linux ones);
+    # the Mac costs nothing but is only there while it is on, awake, at home and switched on
+    # (~/runners/ci). GITHUB_TOKEN cannot read the runners' status, so this asks the Mac: it starts
+    # mac-ping.yml (one job on the Mac's labels) and waits up to 90 s for that job to start. Not
+    # started: the ping run is cancelled and Namespace builds. The Mac running an earlier run's job
+    # counts as there (the macos job's concurrency group waits for that job anyway).
+    # CLIENT_MAC_RUNNER (JSON labels) skips the question.
+    if: ${{ vars.DISABLE_MACOS != 'true' && !inputs.windows_from_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # start and cancel mac-ping.yml
+    outputs:
+      runs_on: ${{ steps.pick.outputs.runs_on }}
+    steps:
+      - name: Pick the macOS runner
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          OVERRIDE: ${{ vars.CLIENT_MAC_RUNNER }}
+        run: |
+          set +e +o pipefail # any failed question ends in Namespace, never in a failed job
+          mac='["self-hosted","macOS","ARM64","brawlmac"]'
+          namespace='["namespace-profile-brawlonline-mac"]'
+          pick() { echo "runs_on=$1" >>"$GITHUB_OUTPUT"; echo "macOS build: $1 ($2)"; exit 0; }
+          [ -z "$OVERRIDE" ] || pick "$OVERRIDE" "CLIENT_MAC_RUNNER"
+          for run in $(gh api "repos/$REPO/actions/runs?status=in_progress&per_page=30" --jq '.workflow_runs[].id' 2>/dev/null); do
+            if gh api "repos/$REPO/actions/runs/$run/jobs?filter=latest&per_page=100" \
+                --jq '.jobs[] | select(.status == "in_progress" and (.labels | index("brawlmac"))) | .id' 2>/dev/null | grep -q .; then
+              pick "$mac" "the Mac is running run $run"
+            fi
+          done
+          nonce="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          started="$(gh workflow run mac-ping.yml -R "$REPO" --ref "$DEFAULT_BRANCH" -f nonce="$nonce" 2>&1)" ||
+            pick "$namespace" "could not start mac-ping.yml"
+          echo "$started"
+          # gh prints the new run's URL: the id from there, as the workflow's run list can leave a run out for good
+          # (EmissaryRecomp v0.7.10: the Mac ran the ping in 3 s, the list never showed it, the build left the Mac).
+          ping_run="$(printf '%s\n' "$started" | sed -n 's|.*/actions/runs/\([0-9][0-9]*\).*|\1|p' | head -n 1)"
+          for i in $(seq 1 18); do
+            sleep 5
+            [ -n "$ping_run" ] || ping_run="$(gh api "repos/$REPO/actions/workflows/mac-ping.yml/runs?event=workflow_dispatch&per_page=20" \
+              --jq ".workflow_runs[] | select(.display_title == \"mac ping $nonce\") | .id" 2>/dev/null | head -n 1)"
+            [ -n "$ping_run" ] || continue
+            status="$(gh api "repos/$REPO/actions/runs/$ping_run/jobs" --jq '.jobs[0].status // ""' 2>/dev/null)"
+            case "$status" in
+              in_progress|completed) pick "$mac" "the Mac answered (mac-ping run $ping_run)" ;;
+            esac
+          done
+          [ -z "$ping_run" ] || gh run cancel "$ping_run" -R "$REPO" || true
+          pick "$namespace" "the Mac did not answer within 90 s"
+
+  macos:
+    # Apple silicon (the mac-runner job picks Sarah's Mac or Namespace's
+    # namespace-profile-brawlonline-mac): a native build (Xcode's clang, Qt from aqtinstall,
+    # macdeployqt, codesign). Apple silicon only for now. Qt, the build tree and ccache stay in
+    # $CI_CACHE: the Namespace profile's cache volume, or the Mac's runner folder (its .env sets
+    # CI_CACHE). DISABLE_MACOS="true" turns it off. A failed or skipped macOS build never holds
+    # back the Linux and Windows release.
+    #
+    # Signed with the Developer ID Application certificate and notarized with an App Store Connect
+    # API key (repository secrets MACOS_SIGNING_P12 (base64 .p12 with the certificate, its key and
+    # Apple's intermediate), MACOS_SIGNING_P12_PASSWORD, APPLE_API_KEY_P8 (the .p8's text),
+    # APPLE_API_KEY_ID, APPLE_API_ISSUER). The job fails without them: the launcher updates itself
+    # on macOS (MAC_SELF_UPDATE in launcher/src/common/product.ts), and an ad-hoc build in the
+    # feed could not be installed over a signed one. npm ci runs before the signing keychain exists.
+    # Not when finishing another run (windows_from_run): that run's macOS build is its own.
+    if: ${{ vars.DISABLE_MACOS != 'true' && !inputs.windows_from_run }}
+    needs: [plugin, mac-runner]
+    concurrency:
+      group: client-macos
+      cancel-in-progress: false
+    runs-on: ${{ fromJSON(needs.mac-runner.outputs.runs_on) }}
+    timeout-minutes: 150
+    env:
+      VERSION: ${{ needs.plugin.outputs.version }}
+      NODE_OPTIONS: --max-old-space-size=4096
+      USE_HARD_LINKS: "false"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: client
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          # The Mac keeps ~/.npm itself; downloading it from the Actions cache would only cost time.
+          cache: ${{ startsWith(runner.name, 'nsc-runner-') && 'npm' || '' }}
+          cache-dependency-path: client/launcher/package-lock.json
+      - name: Build tools
+        run: |
+          # Sarah's Mac links its tools into ~/runners/bin (tools/ci/mac-runner/setup.sh).
+          command -v ninja >/dev/null && command -v ccache >/dev/null || brew install ninja ccache
+          # The profile's cache volume (50 GB) keeps Qt, the build tree and ccache between runs;
+          # on the Mac, CI_CACHE comes from its runner's .env.
+          if [[ "$RUNNER_NAME" == nsc-runner-* ]]; then
+            echo "CI_CACHE=$NSC_CACHE_PATH/ci-cache" >> "$GITHUB_ENV"
+          fi
+          echo "CCACHE_MAXSIZE=5G" >> "$GITHUB_ENV"
+      - name: Stamp version ${{ env.VERSION }}
+        run: client/.github/scripts/stamp-version.sh "$VERSION"
+      - uses: actions/download-artifact@v7
+        with:
+          name: plugin
+          path: ${{ runner.temp }}/plugin
+      - name: Launcher dependencies
+        working-directory: client/launcher
+        run: |
+          npm ci --no-audit --no-fund
+          node node_modules/electron/install.js
+      - name: Rank badges (not in git, tools/rank-badges/fetch_badges.sh)
+        working-directory: client
+        shell: bash
+        env:
+          RANK_BADGES_TOKEN: ${{ secrets.RANK_BADGES_TOKEN }}
+        run: bash tools/rank-badges/fetch_badges.sh
+      - name: Launcher build
+        working-directory: client/launcher
+        env:
+          PPO_PLUGIN_PATH: ${{ runner.temp }}/plugin/PPOnline.rel
+        run: |
+          npm run stage:plugin
+          npm run build
+      - name: Signing keychain
+        env:
+          P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+          API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          for v in P12 P12_PASSWORD API_KEY_P8 API_KEY_ID API_ISSUER; do
+            [ -n "${!v}" ] || { echo "::error::a signing secret is missing ($v), see the macos job"; exit 1; }
+          done
+          # A throwaway keychain, unlocked for this job only, first in the search list (codesign
+          # and Dolphin's mac-codesign.sh find the identity there).
+          kc="$RUNNER_TEMP/signing.keychain-db"
+          kc_pass="$(openssl rand -hex 24)"
+          echo "::add-mask::$kc_pass"
+          security create-keychain -p "$kc_pass" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kc_pass" "$kc"
+          umask 077
+          printf '%s' "$P12" | base64 --decode >"$RUNNER_TEMP/signing.p12"
+          security import "$RUNNER_TEMP/signing.p12" -k "$kc" -f pkcs12 -P "$P12_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          rm -f "$RUNNER_TEMP/signing.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kc_pass" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$kc"
+          identity="$(security find-identity -v -p codesigning "$kc" | awk '/"Developer ID Application: / { print $2; exit }')"
+          [ -n "$identity" ] || { echo "::error::MACOS_SIGNING_P12 has no valid Developer ID Application identity"; exit 1; }
+          printf '%s\n' "$API_KEY_P8" >"$RUNNER_TEMP/notary-key.p8"
+          {
+            echo "MAC_SIGN_IDENTITY=$identity"
+            echo "MAC_SIGN_KEYCHAIN=$kc"
+            echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/notary-key.p8"
+            echo "APPLE_API_KEY_ID=$API_KEY_ID"
+            echo "APPLE_API_ISSUER=$API_ISSUER"
+          } >>"$GITHUB_ENV"
+      - name: Dolphin
+        run: client/.github/scripts/build-dolphin-macos.sh "$VERSION" "$GITHUB_WORKSPACE/client/launcher/release/dolphin" arm64
+      - name: Package (app, DMG, zip) and submit the DMG to Apple
+        env:
+          # Don't wait for Apple: client-mac-publish.yml publishes the build once it is accepted.
+          MAC_NOTARY_SUBMIT: ${{ runner.temp }}/notary/notary.json
+        run: client/.github/scripts/package-launcher-macos.sh "$RUNNER_TEMP/out-mac" arm64
+      - name: Check the package
+        working-directory: client/launcher/release/build
+        run: ../../../.github/scripts/check-package.sh mac-arm64
+      - name: Remove the signing keychain
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/signing.p12"
+      # Both wait for Apple's answer (client-mac-publish.yml deletes them once the build is
+      # published or dropped). launcher-mac is exactly what pp-release publishes.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: launcher-mac
+          path: ${{ runner.temp }}/out-mac/
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mac-notary
+          path: ${{ runner.temp }}/notary/notary.json
+          retention-days: 90
+          if-no-files-found: error
+
+  start-mac-publish:
+    # Starts client-mac-publish.yml as soon as the macOS build is uploaded. Its workflow_run
+    # trigger fires only when this whole run has finished, and linux-arm64 takes longer than the
+    # other builds, so Macs used to wait for arm64 Linux (0.2.4 on 2026-11-17). GITHUB_TOKEN may
+    # start workflow_dispatch runs. A GitHub-hosted runner: the Mac runner keeps read-only rights.
+    needs: macos
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start client-mac-publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run client-mac-publish.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+
+  publish:
+    # Linux (x86_64) and Windows. The arm64 Linux build is published by publish-linux-arm64, the
+    # macOS build by client-mac-publish.yml once Apple
+    # accepts it. Finishing another run (windows_from_run): that run's Windows build.
+    needs: [plugin, linux, windows]
+    if: >-
+      ${{ !cancelled() && needs.linux.result == 'success' && (needs.windows.result == 'success' ||
+      (inputs.windows_from_run && needs.windows.result == 'skipped')) }}
+    concurrency:
+      group: client-publish
+      cancel-in-progress: false
+    runs-on: [self-hosted, linux, x64, sarahvps2, brawlonline]
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.plugin.outputs.version }}
+    permissions:
+      contents: read
+      actions: write # delete this run's artifacts after publishing
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: launcher-linux
+          path: ${{ runner.temp }}/client
+      - uses: actions/download-artifact@v7
+        if: ${{ !inputs.windows_from_run }}
+        with:
+          name: launcher-windows
+          path: ${{ runner.temp }}/client
+      - uses: actions/download-artifact@v7
+        if: ${{ inputs.windows_from_run }}
+        with:
+          name: launcher-windows
+          path: ${{ runner.temp }}/client
+          run-id: ${{ inputs.windows_from_run }}
+          github-token: ${{ github.token }}
+      - name: Publish
+        run: |
+          ls -l "$RUNNER_TEMP/client"
+          # Both feeds must name this run's version (another run's Windows build: its version).
+          for f in latest.yml latest-linux.yml; do
+            got=$(sed -n 's/^version: //p' "$RUNNER_TEMP/client/$f")
+            [ "$got" = "$VERSION" ] || { echo "$f is $got, not $VERSION" >&2; exit 1; }
+          done
+          sudo -n /usr/local/sbin/pp-release client "$RUNNER_TEMP/client"
+      - name: Check
+        env:
+          FEEDS: latest.yml latest-linux.yml
+          DOWNLOADS: BrawlOnline-Setup.exe BrawlOnline.AppImage
+        run: |
+          base=https://brawlonline.net
+          for f in $FEEDS; do
+            got=$(curl -fsS --max-time 20 "$base/updates/launcher/$f?nocache=$GITHUB_RUN_ID" | sed -n 's/^version: //p')
+            echo "$f: $got"
+            [ "$got" = "$VERSION" ] || { echo "$f does not name $VERSION" >&2; exit 1; }
+          done
+          for f in $DOWNLOADS; do
+            curl -fsS --max-time 20 -o /dev/null -r 0-0 -w "$f: %{http_code}\n" "$base/downloads/$f?v=$VERSION"
+          done
+      - name: Delete the published artifacts
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAMES: launcher-linux launcher-windows
+          RUNS: ${{ github.run_id }} ${{ inputs.windows_from_run }}
+        run: |
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions"
+          ids=$(for run in $RUNS; do
+            curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$api/runs/$run/artifacts?per_page=100" |
+              python3 -c 'import json,os,sys; names=os.environ["NAMES"].split(); print(" ".join(str(a["id"]) for a in json.load(sys.stdin)["artifacts"] if a["name"] in names))'
+          done)
+          for id in $ids; do
+            curl -fsS -X DELETE -H "Authorization: Bearer $GH_TOKEN" "$api/artifacts/$id" && echo "deleted artifact $id"
+          done
+          rm -rf "$RUNNER_TEMP/client"
+
+  publish-linux-arm64:
+    # The arm64 Linux build, as soon as it is built: the publish job never waits for it, nor it for
+    # the other platforms. Never an older version over a newer one: runs of this job don't overlap
+    # (its concurrency group), and a build older than the site's latest-linux-arm64.yml is dropped.
+    needs: [plugin, linux-arm64]
+    if: ${{ !cancelled() && needs.linux-arm64.result == 'success' }}
+    concurrency:
+      group: client-publish-linux-arm64
+      cancel-in-progress: false
+    runs-on: [self-hosted, linux, x64, sarahvps2, brawlonline]
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.plugin.outputs.version }}
+    permissions:
+      contents: read
+      actions: write # delete this run's artifact after publishing
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: launcher-linux-arm64
+          path: ${{ runner.temp }}/client-linux-arm64
+      - name: Publish
+        id: publish
+        run: |
+          dir="$RUNNER_TEMP/client-linux-arm64"
+          ls -l "$dir"
+          got=$(sed -n 's/^version: //p' "$dir/latest-linux-arm64.yml")
+          [ "$got" = "$VERSION" ] || { echo "latest-linux-arm64.yml is $got, not $VERSION" >&2; exit 1; }
+          # The site's arm64 version (none before the first one is published).
+          site=$(curl -fsS --max-time 20 "https://brawlonline.net/updates/launcher/latest-linux-arm64.yml?nocache=$GITHUB_RUN_ID" |
+            sed -n 's/^version: //p') || site=""
+          if [ -n "$site" ] && [ "$site" != "$VERSION" ] &&
+            [ "$(printf '%s\n%s\n' "$site" "$VERSION" | sort -V | tail -n 1)" = "$site" ]; then
+            echo "::notice::the site already has arm64 Linux $site, newer than $VERSION: not published"
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          sudo -n /usr/local/sbin/pp-release client "$dir"
+          echo "published=true" >> "$GITHUB_OUTPUT"
+      - name: Check
+        if: steps.publish.outputs.published == 'true'
+        env:
+          FEEDS: latest-linux-arm64.yml
+          DOWNLOADS: BrawlOnline-arm64.AppImage
+        run: |
+          base=https://brawlonline.net
+          for f in $FEEDS; do
+            got=$(curl -fsS --max-time 20 "$base/updates/launcher/$f?nocache=$GITHUB_RUN_ID" | sed -n 's/^version: //p')
+            echo "$f: $got"
+            [ "$got" = "$VERSION" ] || { echo "$f does not name $VERSION" >&2; exit 1; }
+          done
+          for f in $DOWNLOADS; do
+            curl -fsS --max-time 20 -o /dev/null -r 0-0 -w "$f: %{http_code}\n" "$base/downloads/$f?v=$VERSION"
+          done
+      - name: Delete the published artifact
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions"
+          ids=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$api/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
+            python3 -c 'import json,sys; print(" ".join(str(a["id"]) for a in json.load(sys.stdin)["artifacts"] if a["name"] == "launcher-linux-arm64"))')
+          for id in $ids; do
+            curl -fsS -X DELETE -H "Authorization: Bearer $GH_TOKEN" "$api/artifacts/$id" && echo "deleted artifact $id"
+          done
+          rm -rf "$RUNNER_TEMP/client-linux-arm64"

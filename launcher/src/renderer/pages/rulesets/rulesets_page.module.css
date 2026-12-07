@@ -1,0 +1,432 @@
+.page {
+  display: flex;
+  gap: 20px;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  padding: 20px 20px 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  container-type: inline-size;
+}
+
+.listColumn {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.info {
+  display: inline-flex;
+  color: var(--text-secondary);
+  cursor: help;
+}
+
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.headerActions button {
+  white-space: nowrap;
+}
+
+/* Too narrow for the list and an open ruleset side by side: the open one takes the page (Close brings the list back). */
+@container (max-width: 760px) {
+  .page[data-open] .listColumn {
+    display: none;
+  }
+
+  .page[data-open] .editorColumn {
+    padding-left: 0;
+    border-left: none;
+  }
+}
+
+.lists {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  padding-bottom: 20px;
+  container-type: inline-size;
+}
+
+.listTitleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.listTitle {
+  margin: 14px 0 6px;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 12px;
+}
+
+.empty {
+  padding: 4px 0 8px;
+}
+
+/* The name and its line, the buttons on the right; when they don't fit beside it, the buttons go under, on the right. */
+.item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background-color: rgb(255 255 255 / 4%);
+  margin-bottom: 6px;
+}
+
+.selected {
+  outline: 1px solid rgb(255 255 255 / 35%);
+}
+
+.hiddenItem {
+  opacity: 0.55;
+}
+
+.itemMain {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 220px;
+  min-width: 0;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  padding: 2px 0;
+  cursor: default;
+}
+
+button.itemMain {
+  cursor: pointer;
+}
+
+.itemName {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.itemVersion {
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.itemMeta {
+  display: flex;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.itemActions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.itemActions button {
+  white-space: nowrap;
+}
+
+.code {
+  font-family: monospace;
+  letter-spacing: 0.08em;
+}
+
+/* A ruleset's code with its copy icon on the left: one click target. */
+.codeCopy {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 4px;
+  font-size: 14px;
+  cursor: pointer;
+  border-radius: 4px;
+  outline: none;
+}
+
+.codeCopy:hover,
+.codeCopy:focus-visible {
+  color: var(--text-primary);
+}
+
+.codeCopy:focus-visible {
+  box-shadow: 0 0 0 1px currentcolor;
+}
+
+.itemSummary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codeCopyIcon {
+  font-size: 0.85em !important;
+}
+
+/* The viewed ruleset's code in the header: the row's chip at the title's size (h6). */
+.headerCode {
+  font-size: 1.43rem;
+  color: var(--text-secondary);
+}
+
+.warn {
+  color: #e8b45a;
+}
+
+.inUse {
+  color: #74c27a;
+}
+
+.editorColumn {
+  display: flex;
+  flex-direction: column;
+  flex: 1.2 1 0;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid rgb(255 255 255 / 10%);
+  padding-left: 20px;
+}
+
+.editorHeader {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+/* (The theme's display font at h6 size took three lines for a name and its publisher.) */
+.editorTitle {
+  min-width: 0;
+  font-size: 1.15rem !important;
+  line-height: 1.25 !important;
+  overflow-wrap: anywhere;
+}
+
+.unsaved {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.editorScroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 8px 12px 0;
+}
+
+/* Its words on the left, the buttons on the right; buttons that don't fit go to the next line, each on one line. */
+.editorFooter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 0 14px;
+  border-top: 1px solid rgb(255 255 255 / 10%);
+}
+
+.problem {
+  flex: 1 1 160px;
+  min-width: 0;
+  font-size: 13px;
+  color: #f28b82;
+}
+
+.ok {
+  color: #74c27a;
+}
+
+.footerButtons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.editorFooter button,
+.editorFooter .inUse {
+  white-space: nowrap;
+}
+
+.editorFields {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sectionTitle {
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 12px;
+}
+
+/* A setting: its name and help on the left, its control on the right, or under them when the column is narrow (the
+   help no longer squeezed into a word a line beside a wide control, Sarah's board). */
+.row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 16px;
+  min-height: 36px;
+}
+
+.rowLabel {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.rowHelp {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.rowControl {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+  margin-left: auto;
+}
+
+.centered {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex: 1;
+  min-height: 160px;
+  padding: 24px;
+}
+
+.copyLine {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.copyLabel {
+  width: 40px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.copyValue {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.details {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 18px;
+  margin: 0;
+}
+
+.detailRow {
+  display: contents;
+}
+
+.detailRow dt {
+  color: var(--text-secondary);
+}
+
+.detailRow dd {
+  margin: 0;
+}
+
+.stageChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.stageChip {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgb(255 255 255 / 15%);
+  font-size: 13px;
+}
+
+.inlineStatus {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  color: var(--text-secondary);
+}
+
+.itemBy {
+  font-weight: 400;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.viewActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.viewActions button,
+.viewActions .inUse {
+  white-space: nowrap;
+}
+
+.previewTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
