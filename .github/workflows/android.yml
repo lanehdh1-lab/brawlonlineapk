@@ -38,8 +38,9 @@ jobs:
           java-version: "17"
       - name: Install NDK and CMake
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager --install "ndk;30.0.15729638" "cmake;3.31.6" "platforms;android-37" "build-tools;37.0.0"
+          SDKM=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          yes | "$SDKM" --licenses >/dev/null || true
+          "$SDKM" --install "ndk;30.0.15729638" "cmake;3.31.6" "platforms;android-37" "build-tools;37.0.0"
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends ninja-build ccache gettext
       - uses: actions/cache@v5
