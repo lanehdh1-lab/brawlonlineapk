@@ -58,7 +58,14 @@ jobs:
           CCACHE_MAXSIZE: 3G
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
-        run: ./gradlew --no-daemon assembleDebug -Pandroid.injected.build.abi=arm64-v8a
+        run: ./gradlew --no-daemon assembleDebug -Pandroid.injected.build.abi=arm64-v8a 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: android-build-log
+          path: build.log
+          retention-days: 7
       - uses: actions/upload-artifact@v5
         with:
           name: brawlonline-android-debug
