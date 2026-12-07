@@ -40,7 +40,9 @@ jobs:
         run: |
           SDKM=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
           yes | "$SDKM" --licenses >/dev/null || true
-          "$SDKM" --install "ndk;30.0.15729638" "cmake;3.31.6" "platforms;android-37" "build-tools;37.0.0"
+          # Missing packages are fetched by Gradle (licenses are accepted above), so a name that
+          # sdkmanager does not know must not fail the job.
+          for pkg in "ndk;30.0.15729638" "cmake;3.31.6"; do "$SDKM" --install "$pkg" || true; done
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends ninja-build ccache gettext
       - uses: actions/cache@v5
