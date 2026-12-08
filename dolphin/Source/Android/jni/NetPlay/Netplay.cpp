@@ -157,7 +157,7 @@ Java_org_dolphinemu_dolphinemu_features_netplay_NetplaySession_nativeHost(JNIEnv
   const std::string network_mode = Config::Get(Config::NETPLAY_NETWORK_MODE);
   const bool host_input_authority = network_mode == "hostinputauthority" || network_mode == "golf";
   server->SetHostInputAuthority(host_input_authority);
-  server->AdjustPadBufferSize(Config::Get(Config::NETPLAY_BUFFER_SIZE));
+  server->AdjustPadBufferSize(Config::Get(Config::NETPLAY_PLAYER_BUFFER_SIZE));
 
   return reinterpret_cast<jlong>(server.release());
 }

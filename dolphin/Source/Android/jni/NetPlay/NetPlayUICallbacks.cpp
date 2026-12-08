@@ -208,12 +208,26 @@ void NetPlayUICallbacks::OnPlayerDisconnect(const std::string&)
 {
 }
 
-void NetPlayUICallbacks::OnPadBufferChanged(u32 buffer)
+void NetPlayUICallbacks::OnMinimumPadBufferChanged(u32 buffer)
 {
   WithSession([&](JNIEnv* env, jobject session) {
     env->CallVoidMethod(session, IDCache::GetNetplayOnPadBufferChanged(),
                         static_cast<jint>(buffer));
   });
+}
+
+// The Android UI has no separate player buffer, rollback toggle or spectator mode.
+void NetPlayUICallbacks::OnPlayerPadBufferChanged(u32)
+{
+}
+
+void NetPlayUICallbacks::OnRollbackModeChanged(bool)
+{
+}
+
+bool NetPlayUICallbacks::IsSpectator()
+{
+  return false;
 }
 
 void NetPlayUICallbacks::OnHostInputAuthorityChanged(bool enabled)
