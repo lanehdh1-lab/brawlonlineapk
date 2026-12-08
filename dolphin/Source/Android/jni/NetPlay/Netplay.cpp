@@ -61,7 +61,7 @@ Java_org_dolphinemu_dolphinemu_features_netplay_NetplaySession_nativeAdjustClien
     JNIEnv* env, jobject obj, jint buffer)
 {
   if (auto* client = GetClientPointer(env, obj))
-    client->AdjustPadBufferSize(static_cast<u32>(buffer));
+    client->AdjustPlayerPadBufferSize(static_cast<u32>(buffer));
 }
 
 JNIEXPORT void JNICALL
