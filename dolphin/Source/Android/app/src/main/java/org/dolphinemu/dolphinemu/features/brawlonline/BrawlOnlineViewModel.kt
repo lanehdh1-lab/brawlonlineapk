@@ -27,14 +27,13 @@ data class OnlineUiState(
     val notice: String? = null,
     val gamePath: String? = null,
     val gameRunning: Boolean = false,
-    val touchControls: Boolean = true,
 )
 
 class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
     private val api = BrawlOnlineApi()
     private val store = BrawlOnlineStore(app)
 
-    private val _state = MutableStateFlow(OnlineUiState(gamePath = store.gamePath, touchControls = store.touchControls))
+    private val _state = MutableStateFlow(OnlineUiState(gamePath = store.gamePath))
     val state = _state.asStateFlow()
 
     /** The activity starts the emulator (it needs an Activity) with this game file. */
@@ -75,7 +74,7 @@ class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
         val token = store.sessionToken
         poller?.cancel()
         store.clearLogin()
-        _state.value = OnlineUiState(gamePath = store.gamePath, touchControls = store.touchControls)
+        _state.value = OnlineUiState(gamePath = store.gamePath)
         if (token != null)
             viewModelScope.launch(Dispatchers.IO) { runCatching { api.logout(token) } }
     }
@@ -97,16 +96,6 @@ class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
     fun setGame(path: String) {
         store.gamePath = path
         _state.value = _state.value.copy(gamePath = path)
-    }
-
-    /** The on-screen controls on or off; the game takes it at its next start (its own menu has Toggle Controls). */
-    fun setTouchControls(enabled: Boolean) {
-        store.touchControls = enabled
-        _state.value = _state.value.copy(touchControls = enabled)
-        viewModelScope.launch(Dispatchers.IO) {
-            if (!store.isGameRunning())
-                runCatching { BrawlControls.apply(enabled) }
-        }
     }
 
     fun queue(kind: String) = handOff(HandOff.Queue(kind))
@@ -142,7 +131,7 @@ class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
             throw ApiException("busy", "The game is busy (a match or a search). Go back to its menus first.")
         store.writeHandOff(request)
         if (!running)
-            runCatching { BrawlControls.apply(store.touchControls) }
+            runCatching { BrawlControls.apply() }
         if (!running)
             runCatching { BrawlSave.ensure(java.io.File(DirectoryInitialization.getUserDirectory())) }
         // The activity opens the game: a running one is brought to the front, else it is started.

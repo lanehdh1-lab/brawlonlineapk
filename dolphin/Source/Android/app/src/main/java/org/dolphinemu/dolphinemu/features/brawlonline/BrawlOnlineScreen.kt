@@ -29,7 +29,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -146,23 +145,6 @@ private fun Home(state: OnlineUiState, account: Account, games: List<GameChoice>
                 "${account.userJson?.connectCode}  ·  ${rooms?.online ?: "?"} online",
                 style = MaterialTheme.typography.bodyMedium,
             )
-        }
-        item {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Touch controls", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "On-screen buttons in the game. Turn off to play with a controller. " +
-                            "Applies the next time the game starts (in the game: menu, Toggle Controls).",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Switch(checked = state.touchControls, onCheckedChange = vm::setTouchControls)
-            }
         }
         item {
             val game = games.firstOrNull { it.path == state.gamePath }

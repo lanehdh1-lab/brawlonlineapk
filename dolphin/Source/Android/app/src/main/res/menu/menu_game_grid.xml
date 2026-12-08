@@ -14,10 +14,6 @@
             <item
                 android:id="@+id/menu_brawl_setup"
                 android:title="@string/grid_menu_brawl_setup"/>
-            <item
-                android:id="@+id/menu_brawl_touch"
-                android:checkable="true"
-                android:title="@string/grid_menu_brawl_touch"/>
         </menu>
     </item>
 
