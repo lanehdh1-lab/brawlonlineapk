@@ -46,6 +46,20 @@ class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
         // The emulator's log (saved from Game setup) is how a game that does not start is looked into.
         runCatching { org.dolphinemu.dolphinemu.features.brawlonline.setup.BrawlDiagnostics.enableLogging() }
         store.sessionToken?.let { restore(it) }
+        refreshPlugin()
+    }
+
+    /**
+     * An app update brings a newer game plugin: put it on the SD card now, without a screen to
+     * open (Game setup does the same by hand). Not while the game runs: it has the card open.
+     */
+    private fun refreshPlugin() = viewModelScope.launch(Dispatchers.IO) {
+        runCatching {
+            val installer = org.dolphinemu.dolphinemu.features.brawlonline.setup.BrawlSetupInstaller(getApplication())
+            val status = installer.status()
+            if (status.filesInstalled && status.pluginAvailable && !status.pluginInstalled && !store.isGameRunning())
+                installer.installPlugin()
+        }
     }
 
     private fun restore(token: String) = launchIo {

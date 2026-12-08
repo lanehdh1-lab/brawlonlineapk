@@ -140,6 +140,30 @@ private fun Home(state: OnlineUiState, account: Account, games: List<GameChoice>
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
+            val latest = account.userJson?.latestVersion.orEmpty()
+            val mine = Regex("""\d+\.\d+\.\d+""").find(org.dolphinemu.dolphinemu.BuildConfig.VERSION_NAME)?.value
+            val context = androidx.compose.ui.platform.LocalContext.current
+            if (mine != null && latest.isNotEmpty() && isNewerVersion(latest, mine)) {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Update needed to play online", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Brawl Online $latest is out; this app is $mine. Download the new app and install it over this one; your game setup stays.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Button(onClick = {
+                            context.startActivity(
+                                android.content.Intent(
+                                    android.content.Intent.ACTION_VIEW,
+                                    android.net.Uri.parse(UPDATE_URL),
+                                )
+                            )
+                        }) { Text("Download update") }
+                    }
+                }
+            }
+        }
+        item {
             Text(account.displayName, style = MaterialTheme.typography.titleLarge)
             Text(
                 "${account.userJson?.connectCode}  ·  ${rooms?.online ?: "?"} online",
@@ -239,4 +263,19 @@ private fun RoomCard(room: Room, vm: BrawlOnlineViewModel) {
             Button({ vm.joinRoom(room.code) }, enabled = room.joinable) { Text("Join") }
         }
     }
+}
+
+private const val UPDATE_URL =
+    "https://github.com/lanehdh1-lab/brawlonlineapk/releases/download/android-latest/brawlonline-android.apk"
+
+/** Whether [a] is a later "major.minor.patch" than [b]. */
+private fun isNewerVersion(a: String, b: String): Boolean {
+    val x = a.split('.', '-').mapNotNull { it.toIntOrNull() }
+    val y = b.split('.', '-').mapNotNull { it.toIntOrNull() }
+    for (i in 0 until 3) {
+        val d = x.getOrElse(i) { 0 } - y.getOrElse(i) { 0 }
+        if (d != 0)
+            return d > 0
+    }
+    return false
 }
