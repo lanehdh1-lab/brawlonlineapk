@@ -57,7 +57,8 @@ class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
         runCatching {
             val installer = org.dolphinemu.dolphinemu.features.brawlonline.setup.BrawlSetupInstaller(getApplication())
             val status = installer.status()
-            if (status.filesInstalled && status.pluginAvailable && !status.pluginInstalled && !store.isGameRunning())
+            if (status.filesInstalled && status.pluginAvailable && !status.pluginInstalled && !store.isGameRunning() &&
+                !org.dolphinemu.dolphinemu.NativeLibrary.IsRunning())
                 installer.installPlugin()
         }
     }

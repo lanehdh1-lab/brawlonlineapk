@@ -62,6 +62,13 @@ object BrawlDiagnostics {
         File(user, "Launcher").listFiles()?.sorted()?.forEach { line("Launcher/${it.name}: ${it.length()} bytes") }
         line("NetplaySave files: ${File(user, "NetplaySave").walkTopDown().count { it.isFile }}")
         line("Brawl NAND save files: ${File(user, "Wii/title/00010000/52534245/data").walkTopDown().count { it.isFile }}")
+        runCatching {
+            val card = installer.sdCard
+            line("sd.raw modified: ${Instant.ofEpochMilli(card.lastModified())}")
+        }
+        File(user, "Wii/title/00010000/52534245/data").listFiles()?.sorted()
+            ?.forEach { line("  NAND save ${it.name}: ${it.length()} bytes") }
+        File(user, "SaveBackups/RSBE").listFiles()?.sorted()?.forEach { line("  save backup: ${it.name}") }
         runCatching { line("setup.json: " + File(user, "Online/setup.json").readText().replace("\n", " ")) }
         runCatching {
             line("game-status.json: " + File(user, "Online/game-status.json").readText().replace("\n", " "))
@@ -74,6 +81,10 @@ object BrawlDiagnostics {
             line("GFX backend: ${StringSetting.MAIN_GFX_BACKEND.string}")
             line("CPU core: ${IntSetting.MAIN_CPU_CORE.int}, dual core: ${BooleanSetting.MAIN_CPU_THREAD.boolean}")
             line("Wii SD card: ${BooleanSetting.MAIN_WII_SD_CARD.boolean}")
+            line("Wii SD card path: ${StringSetting.MAIN_WII_SD_CARD_IMAGE_PATH.string}")
+            line("SD folder sync: ${BooleanSetting.MAIN_WII_SD_CARD_ENABLE_FOLDER_SYNC.boolean}")
+            line("Wii Remote 1 source: ${IntSetting.WIIMOTE_1_SOURCE.int}, GC port 1 device: ${IntSetting.MAIN_SI_DEVICE_0.int}")
+            line("Touch overlay: ${BooleanSetting.MAIN_SHOW_INPUT_OVERLAY.boolean}, cheats: ${BooleanSetting.MAIN_ENABLE_CHEATS.boolean}")
         }.onFailure { line("settings failed: $it") }
         line("")
 
