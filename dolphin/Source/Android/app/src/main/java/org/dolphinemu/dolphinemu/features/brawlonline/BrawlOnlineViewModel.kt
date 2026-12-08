@@ -43,6 +43,8 @@ class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
     private var poller: Job? = null
 
     init {
+        // The emulator's log (saved from Game setup) is how a game that does not start is looked into.
+        runCatching { org.dolphinemu.dolphinemu.features.brawlonline.setup.BrawlDiagnostics.enableLogging() }
         store.sessionToken?.let { restore(it) }
     }
 

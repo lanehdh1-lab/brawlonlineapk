@@ -35,6 +35,7 @@ fun BrawlSetupScreen(
     onInstallPlugin: () -> Unit,
     onCancel: () -> Unit,
     onPickDisc: () -> Unit,
+    onSaveReport: () -> Unit,
 ) {
     val s = state.status
     val busy = state.running != null
@@ -92,6 +93,16 @@ fun BrawlSetupScreen(
                     OutlinedButton(onClick = onPickDisc) { Text(if (s.discOk) "Choose another" else "Choose disc") }
             }
 
+            StepCard(
+                title = "Game does not start?",
+                done = false,
+                text = "Start the game once, come back here and save the report. It holds the setup " +
+                    "state and the emulator's log; send me the file.",
+                showStatus = false,
+            ) {
+                OutlinedButton(onClick = onSaveReport) { Text("Save diagnostic report") }
+            }
+
             if (busy) {
                 val p = state.progress
                 Card(Modifier.fillMaxWidth()) {
@@ -129,12 +140,19 @@ fun BrawlSetupScreen(
 }
 
 @Composable
-private fun StepCard(title: String, done: Boolean, text: String, action: @Composable () -> Unit) {
+private fun StepCard(
+    title: String,
+    done: Boolean,
+    text: String,
+    showStatus: Boolean = true,
+    action: @Composable () -> Unit,
+) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
-                Text(if (done) "Done" else "To do", style = MaterialTheme.typography.labelLarge)
+                if (showStatus)
+                    Text(if (done) "Done" else "To do", style = MaterialTheme.typography.labelLarge)
             }
             Text(text, style = MaterialTheme.typography.bodyMedium)
             action()

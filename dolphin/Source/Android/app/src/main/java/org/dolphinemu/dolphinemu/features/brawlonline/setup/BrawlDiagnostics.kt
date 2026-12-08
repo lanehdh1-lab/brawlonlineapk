@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package org.dolphinemu.dolphinemu.features.brawlonline.setup
+
+import android.content.Context
+import android.os.Build
+import android.os.StatFs
+import org.dolphinemu.dolphinemu.BuildConfig
+import org.dolphinemu.dolphinemu.NativeLibrary
+import org.dolphinemu.dolphinemu.features.settings.model.BooleanSetting
+import org.dolphinemu.dolphinemu.features.settings.model.IntSetting
+import org.dolphinemu.dolphinemu.features.settings.model.NativeConfig
+import org.dolphinemu.dolphinemu.features.settings.model.StringSetting
+import org.dolphinemu.dolphinemu.utils.DirectoryInitialization
+import java.io.File
+import java.io.RandomAccessFile
+import java.time.Instant
+
+/**
+ * A log of what the emulator does and a report of the setup, for a game that does not start (the
+ * desktop launcher does the same: Logs/dolphin.log at info level, netplay_args.ts LOGGING_CONFIG_ARGS).
+ */
+object BrawlDiagnostics {
+    private const val LOG_TAIL_BYTES = 400 * 1024L
+
+    // Dolphin's log types (Common/Logging/LogManager.cpp); a name it does not know is ignored.
+    private val LOG_TYPES = listOf(
+        "MASTER", "BOOT", "CORE", "OSREPORT", "OSREPORT_HLE", "DVD", "DISCIO", "IOS", "IOS_DI",
+        "IOS_ES", "IOS_FS", "IOS_SD", "HLE", "VIDEO", "NETPLAY", "Brawlback",
+    )
+
+    /** Writes Logs/dolphin.log at info level for the next game run (takes effect at once). */
+    fun enableLogging() {
+        val layer = NativeConfig.LAYER_BASE
+        val file = "Logger"
+        NativeConfig.setBoolean(layer, file, "Options", "WriteToFile", true)
+        NativeConfig.setInt(layer, file, "Options", "Verbosity", 4)
+        for (type in LOG_TYPES)
+            NativeConfig.setBoolean(layer, file, "Logs", type, true)
+        NativeConfig.save(layer)
+        NativeLibrary.ReloadLoggerConfig()
+    }
+
+    private fun logFile() = File(File(DirectoryInitialization.getUserDirectory(), "Logs"), "dolphin.log")
+
+    /** The report: the device, the setup on disk, and the end of the emulator's log. */
+    fun report(context: Context, installer: BrawlSetupInstaller): String {
+        val user = File(DirectoryInitialization.getUserDirectory())
+        val out = StringBuilder()
+        fun line(text: String) { out.append(text).append('\n') }
+
+        line("Brawl Online diagnostic report, ${Instant.now()}")
+        line("App ${BuildConfig.VERSION_NAME}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), " +
+            "${Build.MANUFACTURER} ${Build.MODEL}, ABIs ${Build.SUPPORTED_ABIS.joinToString()}")
+        line("Free space: ${runCatching { StatFs(user.path).availableBytes / (1024 * 1024) }.getOrNull()} MB")
+        line("")
+
+        line("== Setup ==")
+        val status = runCatching { installer.status() }
+        status.onSuccess { line(it.toString()) }.onFailure { line("status failed: $it") }
+        line("sd.raw: ${installer.sdCard.let { "${it.exists()}, ${it.length()} bytes" }}")
+        File(user, "Launcher").listFiles()?.sorted()?.forEach { line("Launcher/${it.name}: ${it.length()} bytes") }
+        line("NetplaySave files: ${File(user, "NetplaySave").walkTopDown().count { it.isFile }}")
+        line("Brawl NAND save files: ${File(user, "Wii/title/00010000/52534245/data").walkTopDown().count { it.isFile }}")
+        runCatching { line("setup.json: " + File(user, "Online/setup.json").readText().replace("\n", " ")) }
+        runCatching {
+            line("game-status.json: " + File(user, "Online/game-status.json").readText().replace("\n", " "))
+        }
+        line("")
+
+        line("== Settings ==")
+        runCatching {
+            line("DefaultISO: ${StringSetting.MAIN_DEFAULT_ISO.string}")
+            line("GFX backend: ${StringSetting.MAIN_GFX_BACKEND.string}")
+            line("CPU core: ${IntSetting.MAIN_CPU_CORE.int}, dual core: ${BooleanSetting.MAIN_CPU_THREAD.boolean}")
+            line("Wii SD card: ${BooleanSetting.MAIN_WII_SD_CARD.boolean}")
+        }.onFailure { line("settings failed: $it") }
+        line("")
+
+        line("== Emulator log (end of Logs/dolphin.log) ==")
+        val log = logFile()
+        if (!log.isFile) {
+            line("(no log yet: start the game once with this version of the app open, then save the report again)")
+        } else {
+            runCatching {
+                RandomAccessFile(log, "r").use { f ->
+                    val start = maxOf(0L, f.length() - LOG_TAIL_BYTES)
+                    f.seek(start)
+                    val bytes = ByteArray((f.length() - start).toInt())
+                    f.readFully(bytes)
+                    if (start > 0)
+                        line("(first ${start / 1024} KB left out)")
+                    out.append(String(bytes, Charsets.UTF_8))
+                }
+            }.onFailure { line("could not read the log: $it") }
+        }
+        return out.toString()
+    }
+}
