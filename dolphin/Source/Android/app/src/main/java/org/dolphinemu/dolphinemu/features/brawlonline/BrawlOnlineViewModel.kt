@@ -2,6 +2,8 @@
 
 package org.dolphinemu.dolphinemu.features.brawlonline
 
+import org.dolphinemu.dolphinemu.features.brawlonline.setup.BrawlSave
+import org.dolphinemu.dolphinemu.utils.DirectoryInitialization
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -41,7 +43,23 @@ class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
     private var poller: Job? = null
 
     init {
+        // The emulator's log (saved from Game setup) is how a game that does not start is looked into.
+        runCatching { org.dolphinemu.dolphinemu.features.brawlonline.setup.BrawlDiagnostics.enableLogging() }
         store.sessionToken?.let { restore(it) }
+        refreshPlugin()
+    }
+
+    /**
+     * An app update brings a newer game plugin: put it on the SD card now, without a screen to
+     * open (Game setup does the same by hand). Not while the game runs: it has the card open.
+     */
+    private fun refreshPlugin() = viewModelScope.launch(Dispatchers.IO) {
+        runCatching {
+            val installer = org.dolphinemu.dolphinemu.features.brawlonline.setup.BrawlSetupInstaller(getApplication())
+            val status = installer.status()
+            if (status.filesInstalled && status.pluginAvailable && !status.pluginInstalled && !store.isGameRunning())
+                installer.installPlugin()
+        }
     }
 
     private fun restore(token: String) = launchIo {
@@ -126,11 +144,14 @@ class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
         if (running && status?.busy == true)
             throw ApiException("busy", "The game is busy (a match or a search). Go back to its menus first.")
         store.writeHandOff(request)
-        if (running) {
-            _state.value = _state.value.copy(notice = "Sent to the game. Switch back to it.")
-        } else {
-            _launchGame.tryEmit(game!!)
-        }
+        if (!running)
+            runCatching { BrawlControls.apply() }
+        if (!running)
+            runCatching { BrawlSave.ensure(java.io.File(DirectoryInitialization.getUserDirectory())) }
+        // The activity opens the game: a running one is brought to the front, else it is started.
+        _launchGame.tryEmit(game ?: "")
+        if (running)
+            _state.value = _state.value.copy(notice = "Sent to the game.")
     }
 
     private fun startSession(login: Login) {

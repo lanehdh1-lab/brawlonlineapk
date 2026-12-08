@@ -3,6 +3,21 @@
       xmlns:app="http://schemas.android.com/apk/res-auto">
 
     <item
+        android:id="@+id/menu_brawl_group"
+        android:title="@string/grid_menu_brawl_group"
+        android:icon="@drawable/ic_brawl_online"
+        app:showAsAction="ifRoom">
+        <menu>
+            <item
+                android:id="@+id/menu_brawl_online"
+                android:title="@string/grid_menu_brawl_online"/>
+            <item
+                android:id="@+id/menu_brawl_setup"
+                android:title="@string/grid_menu_brawl_setup"/>
+        </menu>
+    </item>
+
+    <item
         android:id="@+id/menu_settings"
         android:title="@string/grid_menu_settings"
         android:icon="@drawable/ic_settings"
@@ -49,16 +64,6 @@
     <item
         android:id="@+id/menu_online_system_update"
         android:title="@string/grid_menu_online_system_update"
-        app:showAsAction="never"/>
-
-    <item
-        android:id="@+id/menu_brawl_setup"
-        android:title="@string/grid_menu_brawl_setup"
-        app:showAsAction="never"/>
-
-    <item
-        android:id="@+id/menu_brawl_online"
-        android:title="@string/grid_menu_brawl_online"
         app:showAsAction="never"/>
 
     <item

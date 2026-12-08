@@ -165,6 +165,7 @@ class BrawlSetupInstaller(context: Context) {
         if (!newSave.renameTo(netplaySave))
             throw IOException("Could not install the save template.")
         writeMarker { put("pplus", PplusRelease.VERSION) }
+        runCatching { BrawlSave.ensure(userDir) }
     }
 
     // ---- B: the game plugin -------------------------------------------------------------------

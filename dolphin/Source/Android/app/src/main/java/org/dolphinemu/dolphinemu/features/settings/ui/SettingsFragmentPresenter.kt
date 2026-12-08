@@ -1364,6 +1364,14 @@ class SettingsFragmentPresenter(
 
     private fun addGcPadSettings(sl: ArrayList<SettingsItem>) {
         sl.add(
+            SwitchSetting(
+                context,
+                BooleanSetting.MAIN_SHOW_INPUT_OVERLAY,
+                R.string.touch_controls,
+                R.string.touch_controls_description
+            )
+        )
+        sl.add(
             SingleChoiceSetting(
                 context,
                 IntSetting.MAIN_SI_DEVICE_0,
