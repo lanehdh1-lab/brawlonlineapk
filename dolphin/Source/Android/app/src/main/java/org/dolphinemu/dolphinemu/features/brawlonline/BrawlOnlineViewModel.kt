@@ -2,6 +2,8 @@
 
 package org.dolphinemu.dolphinemu.features.brawlonline
 
+import org.dolphinemu.dolphinemu.features.brawlonline.setup.BrawlSave
+import org.dolphinemu.dolphinemu.utils.DirectoryInitialization
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -141,6 +143,8 @@ class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
         store.writeHandOff(request)
         if (!running)
             runCatching { BrawlControls.apply(store.touchControls) }
+        if (!running)
+            runCatching { BrawlSave.ensure(java.io.File(DirectoryInitialization.getUserDirectory())) }
         // The activity opens the game: a running one is brought to the front, else it is started.
         _launchGame.tryEmit(game ?: "")
         if (running)
