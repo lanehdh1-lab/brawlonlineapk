@@ -509,8 +509,10 @@
     <string name="grid_menu_import_nand_backup">Import BootMii NAND Backup</string>
     <string name="grid_menu_online_system_update">Perform Online System Update</string>
     <string name="grid_menu_netplay">Netplay</string>
-    <string name="grid_menu_brawl_online">Brawl Online</string>
-    <string name="grid_menu_brawl_setup">Brawl Online game setup</string>
+    <string name="grid_menu_brawl_group">Brawl Online</string>
+    <string name="grid_menu_brawl_online">Play online</string>
+    <string name="grid_menu_brawl_setup">Game setup</string>
+    <string name="grid_menu_brawl_touch">Touch controls</string>
     <string name="grid_menu_load_wii_system_menu">Load Wii System Menu</string>
     <string name="grid_menu_load_wii_system_menu_installed">Load Wii System Menu (%s)</string>
     <string name="grid_menu_load_vwii_system_menu_installed">Load vWii System Menu (%s)</string>

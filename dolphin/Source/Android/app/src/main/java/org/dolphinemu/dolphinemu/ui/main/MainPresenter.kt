@@ -196,6 +196,18 @@ class MainPresenter(private val mainView: MainView, private val activity: Fragme
             true
         }
 
+        R.id.menu_brawl_touch -> {
+            val store = org.dolphinemu.dolphinemu.features.brawlonline.BrawlOnlineStore(activity)
+            val enabled = !store.touchControls
+            store.touchControls = enabled
+            AfterDirectoryInitializationRunner().runWithLifecycle(activity) {
+                runCatching {
+                    org.dolphinemu.dolphinemu.features.brawlonline.BrawlControls.apply(enabled)
+                }
+            }
+            true
+        }
+
         R.id.menu_brawl_online -> {
             BrawlOnlineActivity.launch(activity)
             true
