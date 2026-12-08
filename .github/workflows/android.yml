@@ -52,6 +52,34 @@ jobs:
             ~/.gradle/caches
           key: android-${{ github.sha }}
           restore-keys: android-
+      # The online game plugin (PPOnline.rel) is built here and bundled into the APK as an asset;
+      # the app writes it onto Project+'s SD card (Game setup, step 2). It is platform independent.
+      - uses: actions/cache@v5
+        with:
+          path: ~/ci-cache/toolchains
+          key: gamecode-toolchain-${{ hashFiles('tools/gamecode/setup_toolchain.py') }}
+      - name: Build the game plugin
+        id: plugin
+        continue-on-error: true
+        run: |
+          mkdir -p ~/ci-cache/toolchains
+          ln -sfn ~/ci-cache/toolchains toolchains   # setup_toolchain.py installs into <repo>/toolchains
+          python3 tools/gamecode/setup_toolchain.py
+          sh game-code/build.sh
+          assets=dolphin/Source/Android/app/src/main/assets/brawlonline
+          mkdir -p "$assets"
+          cp game-code/PPOnline/PPOnline.rel "$assets/PPOnline.rel"
+          python3 - "$assets" <<'PY'
+          import hashlib, json, os, sys
+          d = sys.argv[1]
+          data = open(os.path.join(d, "PPOnline.rel"), "rb").read()
+          json.dump({"file": "PPOnline.rel", "size": len(data), "sha256": hashlib.sha256(data).hexdigest()},
+                    open(os.path.join(d, "PPOnline.json"), "w"))
+          print("plugin", len(data), "bytes")
+          PY
+      - name: Plugin build failed
+        if: steps.plugin.outcome == 'failure'
+        run: echo "::warning::The game plugin did not build; this APK has no plugin (Game setup step 2 will say so)."
       - name: Build APK (arm64-v8a)
         working-directory: dolphin/Source/Android
         shell: bash  # runs with pipefail, so a failed gradlew is not hidden by tee

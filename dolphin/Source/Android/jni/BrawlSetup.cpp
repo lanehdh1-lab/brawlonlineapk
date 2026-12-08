@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// Brawl Online's game setup, the native half: puts the game plugin (PPOnline.rel) on Project+'s
+// SD card image and tells whether an image is Project+'s card. The launcher does the same with
+// its own FAT32 writer (launcher/src/dolphin/install/sd_card.ts); here Dolphin's FatFs does it.
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include <jni.h>
+
+#include "jni/AndroidCommon/AndroidCommon.h"
+
+#include <ff.h>
+#include <diskio.h>
+
+#include "Common/FatFsUtil.h"
+#include "Common/ScopeGuard.h"
+
+namespace
+{
+constexpr unsigned SECTOR = 512;
+
+// Where the plugin goes on the card: P+'s Syriinge loads every /Project+/pf/plugins/*.rel.
+constexpr const char* PLUGIN_DIRS[] = {"/Project+", "/Project+/pf", "/Project+/pf/plugins"};
+constexpr const char* REPLAY_DIR = "/Project+/rp";
+// P+ writes every match to /Project+/rp; a full card stalls the game (launcher bug report #48),
+// so with little room left the oldest replays go.
+constexpr uint64_t LOW_FREE_BYTES = 16ull * 1024 * 1024;
+constexpr uint64_t PRUNED_FREE_BYTES = 32ull * 1024 * 1024;
+
+// Results of the JNI calls: 0 is success, FatFs errors are 100 + FRESULT.
+enum Result : jint
+{
+  OK = 0,
+  CANNOT_OPEN_IMAGE = 1,
+  CANNOT_OPEN_PLUGIN = 2,
+  WRITE_FAILED = 3,
+  NOT_PROJECT_PLUS = 4,
+  FATFS_BASE = 100,
+};
+
+class FileCallbacks final : public Common::FatFsCallbacks
+{
+public:
+  explicit FileCallbacks(FILE* file) : m_file(file) {}
+
+  int DiskRead(u8, u8* buff, u32 sector, unsigned int count) override
+  {
+    if (fseeko(m_file, static_cast<off_t>(sector) * SECTOR, SEEK_SET) != 0)
+      return RES_ERROR;
+    return fread(buff, SECTOR, count, m_file) == count ? RES_OK : RES_ERROR;
+  }
+
+  int DiskWrite(u8, const u8* buff, u32 sector, unsigned int count) override
+  {
+    if (fseeko(m_file, static_cast<off_t>(sector) * SECTOR, SEEK_SET) != 0)
+      return RES_ERROR;
+    return fwrite(buff, SECTOR, count, m_file) == count ? RES_OK : RES_ERROR;
+  }
+
+  int DiskIOCtl(u8, u8 cmd, void* buff) override
+  {
+    switch (cmd)
+    {
+    case CTRL_SYNC:
+      return fflush(m_file) == 0 ? RES_OK : RES_ERROR;
+    case GET_SECTOR_COUNT:
+    {
+      if (fseeko(m_file, 0, SEEK_END) != 0)
+        return RES_ERROR;
+      *static_cast<LBA_t*>(buff) = static_cast<LBA_t>(ftello(m_file) / SECTOR);
+      return RES_OK;
+    }
+    case GET_SECTOR_SIZE:
+      *static_cast<WORD*>(buff) = SECTOR;
+      return RES_OK;
+    case GET_BLOCK_SIZE:
+      *static_cast<DWORD*>(buff) = 1;
+      return RES_OK;
+    default:
+      return RES_OK;
+    }
+  }
+
+private:
+  FILE* m_file;
+};
+
+jint FatError(FRESULT r)
+{
+  return FATFS_BASE + static_cast<jint>(r);
+}
+
+// Makes `path` (one level at a time, so each parent exists).
+FRESULT MakeDir(const char* path)
+{
+  const FRESULT r = f_mkdir(path);
+  return r == FR_EXIST ? FR_OK : r;
+}
+
+// Deletes the oldest of P+'s replays (`rp_YYMMDD_HHMM_SS.bin`, so by name is by date) until
+// PRUNED_FREE_BYTES are free, when fewer than LOW_FREE_BYTES are.
+void PruneReplays()
+{
+  const auto free_bytes = [&]() -> uint64_t {
+    DWORD free_clusters = 0;
+    FATFS* out = nullptr;
+    if (f_getfree("", &free_clusters, &out) != FR_OK)
+      return UINT64_MAX;
+    return static_cast<uint64_t>(free_clusters) * out->csize * SECTOR;
+  };
+  if (free_bytes() >= LOW_FREE_BYTES)
+    return;
+
+  std::vector<std::string> names;
+  DIR dir;
+  if (f_opendir(&dir, REPLAY_DIR) != FR_OK)
+    return;
+  FILINFO info;
+  while (f_readdir(&dir, &info) == FR_OK && info.fname[0] != 0)
+  {
+    const std::string name = info.fname;
+    // rp_YYMMDD_HHMM_SS.bin
+    if (name.size() == 21 && name.compare(0, 3, "rp_") == 0 && name.compare(17, 4, ".bin") == 0)
+      names.push_back(name);
+  }
+  f_closedir(&dir);
+  std::sort(names.begin(), names.end());
+  for (const std::string& name : names)
+  {
+    if (free_bytes() >= PRUNED_FREE_BYTES)
+      break;
+    f_unlink((std::string(REPLAY_DIR) + "/" + name).c_str());
+  }
+}
+
+jint WritePlugin(FILE* image, const std::string& plugin_path, const std::string& sd_path)
+{
+  FILE* plugin = fopen(plugin_path.c_str(), "rb");
+  if (!plugin)
+    return CANNOT_OPEN_PLUGIN;
+  Common::ScopeGuard close_plugin{[&] { fclose(plugin); }};
+
+  jint result = OK;
+  FileCallbacks callbacks(image);
+  Common::RunInFatFsContext(callbacks, [&] {
+    FATFS fs{};
+    FRESULT r = f_mount(&fs, "", 1);
+    if (r != FR_OK)
+    {
+      result = FatError(r);
+      return;
+    }
+    Common::ScopeGuard unmount{[] { f_unmount(""); }};
+
+    // Only Project+'s card gets the plugin: a blank card (Dolphin's own) has no /Project+.
+    FILINFO info;
+    if (f_stat("/Project+", &info) != FR_OK || !(info.fattrib & AM_DIR))
+    {
+      result = NOT_PROJECT_PLUS;
+      return;
+    }
+
+    for (const char* dir : PLUGIN_DIRS)
+    {
+      r = MakeDir(dir);
+      if (r != FR_OK)
+      {
+        result = FatError(r);
+        return;
+      }
+    }
+
+    PruneReplays();
+
+    FIL dst;
+    r = f_open(&dst, sd_path.c_str(), FA_CREATE_ALWAYS | FA_WRITE);
+    if (r != FR_OK)
+    {
+      result = FatError(r);
+      return;
+    }
+    std::vector<uint8_t> buffer(64 * 1024);
+    size_t read;
+    while ((read = fread(buffer.data(), 1, buffer.size(), plugin)) > 0)
+    {
+      UINT written = 0;
+      r = f_write(&dst, buffer.data(), static_cast<UINT>(read), &written);
+      if (r != FR_OK || written != read)
+      {
+        f_close(&dst);
+        result = r != FR_OK ? FatError(r) : WRITE_FAILED;
+        return;
+      }
+    }
+    r = f_close(&dst);
+    if (r != FR_OK)
+      result = FatError(r);
+  });
+  return result;
+}
+
+jint CheckProjectPlus(FILE* image)
+{
+  jint result = NOT_PROJECT_PLUS;
+  FileCallbacks callbacks(image);
+  Common::RunInFatFsContext(callbacks, [&] {
+    FATFS fs{};
+    if (f_mount(&fs, "", 1) != FR_OK)
+      return;
+    Common::ScopeGuard unmount{[] { f_unmount(""); }};
+    FILINFO info;
+    if (f_stat("/Project+", &info) == FR_OK && (info.fattrib & AM_DIR))
+      result = OK;
+  });
+  return result;
+}
+}  // namespace
+
+extern "C" {
+
+/** Writes `pluginPath` to `sdPath` (a path on the card) in the SD card image `imagePath`. */
+JNIEXPORT jint JNICALL Java_org_dolphinemu_dolphinemu_features_brawlonline_setup_BrawlSetupNative_installPlugin(
+    JNIEnv* env, jclass, jstring j_image, jstring j_plugin, jstring j_sd_path)
+{
+  const std::string image_path = GetJString(env, j_image);
+  FILE* image = fopen(image_path.c_str(), "r+b");
+  if (!image)
+    return CANNOT_OPEN_IMAGE;
+  Common::ScopeGuard close_image{[&] { fclose(image); }};
+  return WritePlugin(image, GetJString(env, j_plugin), GetJString(env, j_sd_path));
+}
+
+/** OK (0) when the image is a FAT card with a /Project+ folder. */
+JNIEXPORT jint JNICALL Java_org_dolphinemu_dolphinemu_features_brawlonline_setup_BrawlSetupNative_checkProjectPlusCard(
+    JNIEnv* env, jclass, jstring j_image)
+{
+  FILE* image = fopen(GetJString(env, j_image).c_str(), "rb");
+  if (!image)
+    return CANNOT_OPEN_IMAGE;
+  Common::ScopeGuard close_image{[&] { fclose(image); }};
+  return CheckProjectPlus(image);
+}
+}

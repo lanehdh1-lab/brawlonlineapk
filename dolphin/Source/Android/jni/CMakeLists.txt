@@ -1,6 +1,7 @@
 add_library(main SHARED
   AchievementAdapter.cpp
   ActivityTracker.cpp
+  BrawlSetup.cpp
   Cheats/ARCheat.cpp
   Cheats/Cheats.h
   Cheats/GeckoCheat.cpp
@@ -44,6 +45,7 @@ PRIVATE
   androidcommon
   common
   core
+  FatFs
   inputcommon
   uicommon
 )

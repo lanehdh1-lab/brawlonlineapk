@@ -22,6 +22,7 @@ import org.dolphinemu.dolphinemu.features.sysupdate.ui.SystemMenuNotInstalledDia
 import org.dolphinemu.dolphinemu.features.sysupdate.ui.SystemUpdateProgressBarDialogFragment
 import org.dolphinemu.dolphinemu.features.sysupdate.ui.SystemUpdateViewModel
 import org.dolphinemu.dolphinemu.features.brawlonline.BrawlOnlineActivity
+import org.dolphinemu.dolphinemu.features.brawlonline.setup.BrawlSetupActivity
 import org.dolphinemu.dolphinemu.features.netplay.ui.NetplaySetupActivity
 import org.dolphinemu.dolphinemu.fragments.AboutDialogFragment
 import org.dolphinemu.dolphinemu.model.GameFileCache
@@ -187,6 +188,11 @@ class MainPresenter(private val mainView: MainView, private val activity: Fragme
             AfterDirectoryInitializationRunner().runWithLifecycle(
                 activity
             ) { requestNandBinFile.launch("*/*") }
+            true
+        }
+
+        R.id.menu_brawl_setup -> {
+            BrawlSetupActivity.launch(activity)
             true
         }
 
