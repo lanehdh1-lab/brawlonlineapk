@@ -202,7 +202,7 @@ private fun Home(state: OnlineUiState, account: Account, games: List<GameChoice>
             title = { Text("Choose the Brawl game") },
             text = {
                 if (games.isEmpty()) {
-                    Text("No games found. Add your Brawl (Project+) disc image in Dolphin's game list first.")
+                    Text("No games found. Open Brawl Online game setup from the main menu first.")
                 } else {
                     LazyColumn {
                         items(games, key = { it.path }) { g ->

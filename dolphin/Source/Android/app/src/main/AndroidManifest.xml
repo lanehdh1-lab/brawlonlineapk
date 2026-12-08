@@ -144,6 +144,11 @@
             android:theme="@style/Theme.Dolphin.Main" />
 
         <activity
+            android:name=".features.brawlonline.setup.BrawlSetupActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Dolphin.Main" />
+
+        <activity
             android:name=".features.netplay.ui.NetplayActivity"
             android:exported="false"
             android:theme="@style/Theme.Dolphin.Main" />

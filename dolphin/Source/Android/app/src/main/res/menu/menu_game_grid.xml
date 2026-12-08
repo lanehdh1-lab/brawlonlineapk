@@ -52,6 +52,11 @@
         app:showAsAction="never"/>
 
     <item
+        android:id="@+id/menu_brawl_setup"
+        android:title="@string/grid_menu_brawl_setup"
+        app:showAsAction="never"/>
+
+    <item
         android:id="@+id/menu_brawl_online"
         android:title="@string/grid_menu_brawl_online"
         app:showAsAction="never"/>
