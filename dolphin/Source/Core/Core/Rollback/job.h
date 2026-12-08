@@ -17,6 +17,20 @@
 #include <malloc.h>
 #define JOB_ALIGNED_ALLOC(align, size) _aligned_malloc((size), (align))
 #define JOB_ALIGNED_FREE(ptr) _aligned_free(ptr)
+#elif defined(__ANDROID__)
+/* The NDK only declares aligned_alloc from API 28; minSdk is 24, so use posix_memalign (available
+ * on all API levels). Memory from it is released with plain free(). */
+static inline void* job_posix_aligned_alloc(size_t align, size_t size)
+{
+  void* p = nullptr;
+  const size_t a = align < sizeof(void*) ? sizeof(void*) : align;
+  const size_t rounded = ((size + align - 1) / align) * align;
+  if (::posix_memalign(&p, a, rounded) != 0)
+    return nullptr;
+  return p;
+}
+#define JOB_ALIGNED_ALLOC(align, size) job_posix_aligned_alloc((align), (size))
+#define JOB_ALIGNED_FREE(ptr) ::free(ptr)
 #else
 /* C11 aligned_alloc wants size to be a multiple of the alignment (macOS enforces it). */
 #define JOB_ALIGNED_ALLOC(align, size)                                                           \
