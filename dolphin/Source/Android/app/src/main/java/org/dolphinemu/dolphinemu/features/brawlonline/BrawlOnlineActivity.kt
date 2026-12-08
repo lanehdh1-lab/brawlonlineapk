@@ -44,6 +44,7 @@ class BrawlOnlineActivity : AppCompatActivity(), ThemeProvider {
                     )
                 } else if (path.isNotEmpty()) {
                     EmulationActivity.launch(this, path, false)
+                    BrawlBootAssist.start(lifecycleScope, BrawlOnlineStore(this))
                 }
             }
             .launchIn(lifecycleScope)

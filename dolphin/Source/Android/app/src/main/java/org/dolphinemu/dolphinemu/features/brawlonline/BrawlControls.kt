@@ -22,9 +22,8 @@ object BrawlControls {
         // ...and the overlay (0..3 are the GameCube ports, 4..7 the Wii Remotes) drives it.
         NativeConfig.setInt(layer, Settings.FILE_DOLPHIN, Settings.SECTION_INI_ANDROID, "OverlayWiiController", 0)
         NativeConfig.setInt(layer, Settings.FILE_DOLPHIN, Settings.SECTION_INI_ANDROID, "OverlayGCController", 0)
-        // Only that pad: with an emulated Wii Remote connected, Brawl's strap screen ("Press A to
-        // continue") waits for the Wii Remote's A, which a GameCube overlay never presses.
-        NativeConfig.setInt(layer, Settings.FILE_WIIMOTE, "Wiimote1", "Source", 0)
+        // The emulated Wii Remote 1 stays: Brawl's first screen waits for its A (BrawlBootAssist).
+        NativeConfig.setInt(layer, Settings.FILE_WIIMOTE, "Wiimote1", "Source", 1)
         // The SD card as the desktop launcher pins it (netplay_args.ts): this card, in, written to,
         // not rebuilt from a folder.
         val sd = java.io.File(DirectoryInitialization.getUserDirectory(), "Wii/sd.raw").path

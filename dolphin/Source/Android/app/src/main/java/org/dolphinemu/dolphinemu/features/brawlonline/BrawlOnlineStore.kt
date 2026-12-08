@@ -76,6 +76,15 @@ class BrawlOnlineStore(context: Context) {
         null
     }
 
+    /** The game's scene (`scBoot`, `scSelctCharacter`...) from a status that is still being written, else null. */
+    fun freshScene(): String? = try {
+        val o = JSONObject(File(onlineDir(), "game-status.json").readText())
+        val age = System.currentTimeMillis() - Instant.parse(o.getString("updatedAt")).toEpochMilli()
+        if (age <= STATUS_FRESH_MS) o.optString("scene", "") else null
+    } catch (_: Exception) {
+        null
+    }
+
     /** A running game keeps writing its status; an old one is from a game that is gone. */
     fun isGameRunning(): Boolean = readGameStatus()?.let { it.ageMs <= STATUS_FRESH_MS } ?: false
 
