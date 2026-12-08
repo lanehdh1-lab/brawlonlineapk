@@ -73,14 +73,14 @@ jobs:
       - uses: actions/upload-artifact@v5
         with:
           name: brawlonline-android-debug
-          path: dolphin/**/outputs/apk/**/*.apk
+          path: dolphin/Source/Android/app/build/intermediates/apk/debug/*.apk
           retention-days: 14
       - name: Publish release (manual runs)
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          apk=$(find dolphin -path '*outputs/apk*' -name '*.apk' | head -1)
+          apk=$(ls dolphin/Source/Android/app/build/intermediates/apk/debug/*.apk | head -1)
           cp "$apk" brawlonline-android.apk
           gh release delete android-latest --yes --cleanup-tag || true
           gh release create android-latest brawlonline-android.apk --prerelease \
