@@ -174,8 +174,8 @@ enum class IntSetting(
     NETPLAY_BUFFER_SIZE(
         Settings.FILE_DOLPHIN,
         Settings.SECTION_INI_NETPLAY,
-        "BufferSize",
-        5
+        "PlayerBufferSize",
+        3
     );
 
     override val isOverridden: Boolean
