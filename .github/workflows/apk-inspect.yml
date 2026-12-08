@@ -1,0 +1,21 @@
+# Prints the manifest details and signature of the published android-latest APK.
+name: apk-inspect
+on: workflow_dispatch
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Inspect release APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download android-latest --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --dir .
+          sdkm=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          yes | "$sdkm" --licenses >/dev/null || true
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1); echo "build-tools: $BT"
+          f=brawlonline-android.apk
+          ls -l $f
+          "$BT/aapt2" dump badging $f | grep -v -E "^(application-label|densities|supports-)" | head -60
+          "$BT/apksigner" verify --verbose --print-certs $f || true
+          "$BT/zipalign" -c -P 16 4 $f && echo "16KB aligned" || echo "NOT 16KB aligned"
+          unzip -lv $f | grep -E "lib/.*\.so" | awk '{print $2, $3, $8}'
