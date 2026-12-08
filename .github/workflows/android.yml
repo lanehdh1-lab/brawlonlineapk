@@ -59,7 +59,7 @@ jobs:
           CCACHE_MAXSIZE: 3G
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
-        run: ./gradlew --no-daemon assembleDebug -Pandroid.injected.build.abi=arm64-v8a 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+        run: ./gradlew --no-daemon assembleDebug -Pandroid.injected.build.abi=arm64-v8a -Pandroid.injected.testOnly=false 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
       - name: Locate APK
         if: always()
         run: find "$GITHUB_WORKSPACE" -name '*.apk' -not -path '*/node_modules/*' 2>/dev/null | head -20
@@ -91,7 +91,11 @@ jobs:
           "$BT/apksigner" sign --ks ~/ci-debug.keystore --ks-pass pass:android --key-pass pass:android \
             --ks-key-alias brawlonline --out signed/brawlonline-android.apk signed/aligned.apk
           "$BT/apksigner" verify --verbose signed/brawlonline-android.apk
-          "$BT/aapt2" dump badging signed/brawlonline-android.apk | grep -E "^package:|native-code|sdkVersion" || true
+          "$BT/aapt2" dump badging signed/brawlonline-android.apk | grep -E "^package:|native-code|sdkVersion|testOnly" || true
+          # A testOnly APK cannot be installed from the phone's installer.
+          if "$BT/aapt2" dump badging signed/brawlonline-android.apk | grep -q "^testOnly"; then
+            echo "::error::APK is testOnly; it will not install"; exit 1
+          fi
       - uses: actions/upload-artifact@v5
         with:
           name: brawlonline-android-debug
