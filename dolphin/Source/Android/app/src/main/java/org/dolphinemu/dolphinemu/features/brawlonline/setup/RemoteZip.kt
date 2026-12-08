@@ -104,6 +104,12 @@ class RemoteZip(private val url: String) {
             throw IOException("${entry.name} uses a zip method this app cannot read (${entry.method}).")
         target.parentFile?.mkdirs()
         val part = File(target.parentFile, target.name + ".part")
+        // A finished download whose last step (the rename) failed last time: check it and reuse it.
+        if (part.isFile && part.length() == entry.size && crcOf(part, cancelled) == entry.crc32) {
+            onBytes(entry.size)
+            moveInto(part, target)
+            return
+        }
         val header = readFully(entry.localHeaderOffset, 30)
         if (le32(header, 0) != 0x04034b50L)
             throw IOException("The Project+ zip's entry for ${entry.name} is damaged.")
@@ -139,9 +145,46 @@ class RemoteZip(private val url: String) {
             part.delete()
             throw IOException("${entry.name} did not download correctly (size or checksum differs). Try again.")
         }
+        moveInto(part, target)
+    }
+
+    private fun crcOf(file: File, cancelled: () -> Boolean): Long {
+        val crc = CRC32()
+        file.inputStream().use { input ->
+            val buffer = ByteArray(1024 * 1024)
+            while (true) {
+                if (cancelled())
+                    throw SetupCancelled()
+                val n = input.read(buffer)
+                if (n < 0)
+                    break
+                crc.update(buffer, 0, n)
+            }
+        }
+        return crc.value
+    }
+
+    /** Puts the finished download in place: a rename, or a copy where the storage refuses to rename. */
+    private fun moveInto(part: File, target: File) {
         target.delete()
-        if (!part.renameTo(target))
-            throw IOException("Could not write ${target.name}.")
+        if (target.exists())
+            throw IOException("Could not replace ${target.name}: the old file cannot be deleted.")
+        if (part.renameTo(target))
+            return
+        try {
+            part.inputStream().use { input ->
+                FileOutputStream(target).use { out ->
+                    input.copyTo(out, 1024 * 1024)
+                    out.fd.sync()
+                }
+            }
+            if (target.length() != part.length())
+                throw IOException("the copy is ${target.length()} bytes, expected ${part.length()}")
+        } catch (e: Exception) {
+            target.delete()
+            throw IOException("Could not write ${target.name}: ${e.message ?: e.javaClass.simpleName}")
+        }
+        part.delete()
     }
 
     /** Total size, from a one-byte range request (the server answers `Content-Range: bytes 0-0/total`). */
