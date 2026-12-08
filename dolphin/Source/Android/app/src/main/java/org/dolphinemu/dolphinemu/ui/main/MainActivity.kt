@@ -120,6 +120,8 @@ class MainActivity : AppCompatActivity(), MainView, OnRefreshListener, ThemeProv
     }
 
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        menu.findItem(R.id.menu_brawl_touch)?.isChecked =
+            org.dolphinemu.dolphinemu.features.brawlonline.BrawlOnlineStore(this).touchControls
         AfterDirectoryInitializationRunner().runWithLifecycle(this) {
             if (WiiUtils.isSystemMenuInstalled()) {
                 val resId =
