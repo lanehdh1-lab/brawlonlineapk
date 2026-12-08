@@ -1,6 +1,9 @@
 # Prints the manifest details and signature of the published android-latest APK.
 name: apk-inspect
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    branches: [chore/apk-inspect]
 jobs:
   inspect:
     runs-on: ubuntu-24.04
