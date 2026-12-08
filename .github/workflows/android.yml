@@ -70,18 +70,39 @@ jobs:
           name: android-build-log
           path: build.log
           retention-days: 7
+      # Gradle leaves the APK unsigned here, and Android refuses to install an unsigned APK
+      # ("App not installed as package appears to be invalid"), so align and sign it.
+      - name: Restore debug keystore
+        uses: actions/cache@v5
+        with:
+          path: ~/ci-debug.keystore
+          key: android-debug-keystore-v1
+      - name: Sign APK
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          if [ ! -f ~/ci-debug.keystore ]; then
+            keytool -genkeypair -keystore ~/ci-debug.keystore -storepass android -keypass android \
+              -alias brawlonline -keyalg RSA -keysize 2048 -validity 36500 \
+              -dname "CN=Brawl Online Debug,O=Brawl Online,C=US"
+          fi
+          in=$(ls dolphin/Source/Android/app/build/intermediates/apk/debug/*.apk | head -1)
+          mkdir -p signed
+          "$BT/zipalign" -f -p 4 "$in" signed/aligned.apk
+          "$BT/apksigner" sign --ks ~/ci-debug.keystore --ks-pass pass:android --key-pass pass:android \
+            --ks-key-alias brawlonline --out signed/brawlonline-android.apk signed/aligned.apk
+          "$BT/apksigner" verify --verbose signed/brawlonline-android.apk
+          "$BT/aapt2" dump badging signed/brawlonline-android.apk | grep -E "^package:|native-code|sdkVersion" || true
       - uses: actions/upload-artifact@v5
         with:
           name: brawlonline-android-debug
-          path: dolphin/Source/Android/app/build/intermediates/apk/debug/*.apk
+          path: signed/brawlonline-android.apk
           retention-days: 14
       - name: Publish release (manual runs)
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          apk=$(ls dolphin/Source/Android/app/build/intermediates/apk/debug/*.apk | head -1)
-          cp "$apk" brawlonline-android.apk
+          cp signed/brawlonline-android.apk brawlonline-android.apk
           gh release delete android-latest --yes --cleanup-tag || true
           gh release create android-latest brawlonline-android.apk --prerelease \
             --title "Brawl Online Android (debug build)" --notes "Install on your phone: download brawlonline-android.apk."
