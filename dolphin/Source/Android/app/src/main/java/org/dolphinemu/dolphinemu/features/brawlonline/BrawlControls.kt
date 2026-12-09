@@ -44,8 +44,40 @@ object BrawlControls {
         park(java.io.File(wii, "ticket/00000001"), "ticket/00000001")
     }
 
+    /**
+     * Once, when the Wii has been through a system update or its first-time setup: everything of
+     * the Wii's system side moves to `Wii/system-update-parked` (nothing is deleted) and Dolphin
+     * makes it new at the next start: the System Menu's settings file (`setting.txt`), SYSCONF (what
+     * the first-time setup writes: language, country...), the shared content and the system tickets.
+     * Kept: the SD card, the Brawl save, `sys` (the title UIDs).
+     */
+    fun resetWiiSystemOnce(userDir: java.io.File) {
+        val wii = java.io.File(userDir, "Wii")
+        val marker = java.io.File(wii, ".system-reset-1")
+        if (marker.exists())
+            return
+        val parked = java.io.File(wii, "system-update-parked")
+        val touched = parked.exists()
+        if (touched) {
+            val stash = java.io.File(parked, "reset-" + System.currentTimeMillis())
+            for (rel in listOf(
+                "title/00000001", "ticket/00000001", "shared1", "shared2", "import", "tmp",
+            )) {
+                val from = java.io.File(wii, rel)
+                if (!from.exists())
+                    continue
+                val to = java.io.File(stash, rel)
+                to.parentFile?.mkdirs()
+                from.renameTo(to)
+            }
+        }
+        wii.mkdirs()
+        runCatching { marker.writeText("1") }
+    }
+
     fun apply() {
         parkSystemUpdate(java.io.File(DirectoryInitialization.getUserDirectory()))
+        resetWiiSystemOnce(java.io.File(DirectoryInitialization.getUserDirectory()))
         val layer = NativeConfig.LAYER_BASE
         // GameCube port 1 is a standard controller...
         NativeConfig.setInt(layer, Settings.FILE_DOLPHIN, Settings.SECTION_INI_CORE, "SIDevice0", STANDARD_CONTROLLER)

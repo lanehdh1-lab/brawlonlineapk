@@ -2,6 +2,7 @@
 
 package org.dolphinemu.dolphinemu.features.brawlonline.setup
 
+import org.dolphinemu.dolphinemu.utils.FileBrowserHelper
 import android.content.Context
 import android.os.Build
 import android.os.StatFs
@@ -89,6 +90,12 @@ object BrawlDiagnostics {
             line("SD folder sync: ${BooleanSetting.MAIN_WII_SD_CARD_ENABLE_FOLDER_SYNC.boolean}")
             line("Wii Remote 1 source: ${IntSetting.WIIMOTE_1_SOURCE.int}, GC port 1 device: ${IntSetting.MAIN_SI_DEVICE_0.int}")
             line("Touch overlay: ${BooleanSetting.MAIN_SHOW_INPUT_OVERLAY.boolean}, cheats: ${BooleanSetting.MAIN_ENABLE_CHEATS.boolean}")
+            line("Path checks (Dolphin's launch warning): default ISO " +
+                "${FileBrowserHelper.isPathEmptyOrValid(StringSetting.MAIN_DEFAULT_ISO)}, " +
+                "FS ${FileBrowserHelper.isPathEmptyOrValid(StringSetting.MAIN_FS_PATH)}, " +
+                "dump ${FileBrowserHelper.isPathEmptyOrValid(StringSetting.MAIN_DUMP_PATH)}, " +
+                "load ${FileBrowserHelper.isPathEmptyOrValid(StringSetting.MAIN_LOAD_PATH)}, " +
+                "resource pack ${FileBrowserHelper.isPathEmptyOrValid(StringSetting.MAIN_RESOURCEPACK_PATH)}")
         }.onFailure { line("settings failed: $it") }
         line("")
 
@@ -109,6 +116,18 @@ object BrawlDiagnostics {
                 }
             }.onFailure { line("could not read the log: $it") }
         }
+        line("")
+        line("== Android log of this app (warnings and errors, Dolphin and Brawl Online lines) ==")
+        runCatching {
+            // An app may read its own log: Dolphin's native messages, crashes and graphics errors land here.
+            val proc = ProcessBuilder("logcat", "-d", "-v", "time", "-t", "4000").redirectErrorStream(true).start()
+            val lines = proc.inputStream.bufferedReader().readLines()
+            val keep = lines.filter {
+                it.contains(" W/") || it.contains(" E/") || it.contains(" F/") ||
+                    it.contains("olphin") || it.contains("rawl") || it.contains("Emulation")
+            }.takeLast(250)
+            if (keep.isEmpty()) line("(nothing)") else keep.forEach { line(it.take(300)) }
+        }.onFailure { line("could not read the Android log: $it") }
         return out.toString()
     }
 }
