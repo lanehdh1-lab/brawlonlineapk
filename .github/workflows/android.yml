@@ -148,7 +148,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp signed/brawlonline-android.apk brawlonline-android.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          apk=signed/brawlonline-android.apk
+          # Checked before it replaces the release, so a phone never gets an APK it refuses:
+          # 1. signed with the repo's key (a different key: "conflicts with an existing package");
+          want=$(keytool -list -v -keystore .github/signing/debug.keystore -storepass android | sed -n 's/.*SHA256: //p' | tr -d ':' | tr 'A-F' 'a-f')
+          got=$("$BT/apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
+          [ -n "$want" ] && [ "$want" = "$got" ] || { echo "::error::APK signer $got is not the repo key $want"; exit 1; }
+          # 2. a newer versionCode than the release it replaces (lower: "appears to be invalid").
+          new=$("$BT/aapt2" dump badging "$apk" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -1)
+          old=0
+          if gh release download android-latest -p brawlonline-android.apk -O previous.apk 2>/dev/null; then
+            old=$("$BT/aapt2" dump badging previous.apk | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -1)
+          fi
+          echo "versionCode $old -> $new, signer $got"
+          [ "${new:-0}" -gt "${old:-0}" ] || { echo "::error::versionCode $new is not above the released $old"; exit 1; }
+          cp "$apk" brawlonline-android.apk
+          # 3. after the upload, the release's file is byte for byte this one.
+          sum=$(sha256sum brawlonline-android.apk | cut -d' ' -f1)
           gh release delete android-latest --yes --cleanup-tag || true
           gh release create android-latest brawlonline-android.apk --prerelease \
             --title "Brawl Online Android (debug build)" --notes "Install on your phone: download brawlonline-android.apk."
+          gh release download android-latest -p brawlonline-android.apk -O uploaded.apk --clobber
+          [ "$(sha256sum uploaded.apk | cut -d' ' -f1)" = "$sum" ] || { echo "::error::The uploaded APK differs from the built one"; exit 1; }
+          echo "Release verified: sha256 $sum"
