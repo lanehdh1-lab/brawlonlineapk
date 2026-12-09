@@ -201,7 +201,10 @@ fun getBuildVersionCode(): Int {
             .start()
             .waitFor() == 0
 
-        return commitCount * 2 + (if (isRelease) 0 else 1)
+        // Brawl Online: builds from different branches carry different commit counts, and Android refuses
+        // to install an APK whose versionCode is lower than the installed one ("App not installed").
+        // The offset keeps every build above the earlier ones already on phones.
+        return 100 + commitCount * 2 + (if (isRelease) 0 else 1)
     } catch (e: Exception) {
         logger.error("Cannot find git, defaulting to dummy version code")
     }
