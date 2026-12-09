@@ -68,6 +68,10 @@ object BrawlDiagnostics {
         }
         File(user, "Wii/title/00010000/52534245/data").listFiles()?.sorted()
             ?.forEach { line("  NAND save ${it.name}: ${it.length()} bytes") }
+        File(user, "Wii/title/00000001").listFiles()?.sorted()?.forEach { title ->
+            val content = File(title, "content").listFiles()?.map { it.name }?.sorted().orEmpty()
+            line("  Wii system title ${title.name}: content ${content.size} files ${content.take(6)}")
+        }
         File(user, "SaveBackups/RSBE").listFiles()?.sorted()?.forEach { line("  save backup: ${it.name}") }
         runCatching { line("setup.json: " + File(user, "Online/setup.json").readText().replace("\n", " ")) }
         runCatching {

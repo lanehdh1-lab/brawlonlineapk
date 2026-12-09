@@ -120,6 +120,8 @@ class MainActivity : AppCompatActivity(), MainView, OnRefreshListener, ThemeProv
     }
 
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        // Installs a Wii System Menu, which then starts instead of the game (BrawlControls.parkSystemMenu).
+        menu.findItem(R.id.menu_online_system_update)?.isVisible = false
         AfterDirectoryInitializationRunner().runWithLifecycle(this) {
             if (WiiUtils.isSystemMenuInstalled()) {
                 val resId =

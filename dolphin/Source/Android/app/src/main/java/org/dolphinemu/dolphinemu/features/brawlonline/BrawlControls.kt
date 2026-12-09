@@ -15,7 +15,22 @@ import org.dolphinemu.dolphinemu.utils.DirectoryInitialization
 object BrawlControls {
     private const val STANDARD_CONTROLLER = 6
 
+    private val SYSTEM_MENU_TMD = listOf("Wii", "title", "00000001", "00000002", "content", "title.tmd")
+
+    /**
+     * Brawl Online never installs the Wii's System Menu, and Project+'s launcher needs none. Dolphin's
+     * "Perform online system update" installs one: from then on the emulated Wii starts it (its
+     * first-time setup: "Press A to continue", Language...) in place of the game. Setting its
+     * title.tmd aside makes the Wii as it was before; the file is only renamed.
+     */
+    fun parkSystemMenu(userDir: java.io.File) {
+        val tmd = SYSTEM_MENU_TMD.fold(userDir) { dir, part -> java.io.File(dir, part) }
+        if (tmd.isFile)
+            tmd.renameTo(java.io.File(tmd.parentFile, "title.tmd.parked"))
+    }
+
     fun apply() {
+        parkSystemMenu(java.io.File(DirectoryInitialization.getUserDirectory()))
         val layer = NativeConfig.LAYER_BASE
         // GameCube port 1 is a standard controller...
         NativeConfig.setInt(layer, Settings.FILE_DOLPHIN, Settings.SECTION_INI_CORE, "SIDevice0", STANDARD_CONTROLLER)
