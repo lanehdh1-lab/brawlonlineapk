@@ -108,23 +108,17 @@ jobs:
           retention-days: 7
       # Gradle leaves the APK unsigned here, and Android refuses to install an unsigned APK
       # ("App not installed as package appears to be invalid"), so align and sign it.
-      - name: Restore debug keystore
-        uses: actions/cache@v5
-        with:
-          path: ~/ci-debug.keystore
-          key: android-debug-keystore-v1
       - name: Sign APK
         run: |
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          if [ ! -f ~/ci-debug.keystore ]; then
-            keytool -genkeypair -keystore ~/ci-debug.keystore -storepass android -keypass android \
-              -alias brawlonline -keyalg RSA -keysize 2048 -validity 36500 \
-              -dname "CN=Brawl Online Debug,O=Brawl Online,C=US"
-          fi
+          # One debug key, kept in the repo, signs every build on every branch. Android only lets an
+          # update install over an app signed with the same key ("package conflicts with an existing
+          # package"), and a per-branch cached key changed with each new branch.
+          KS=.github/signing/debug.keystore
           in=$(ls dolphin/Source/Android/app/build/intermediates/apk/debug/*.apk | head -1)
           mkdir -p signed
           "$BT/zipalign" -f -p 4 "$in" signed/aligned.apk
-          "$BT/apksigner" sign --ks ~/ci-debug.keystore --ks-pass pass:android --key-pass pass:android \
+          "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
             --ks-key-alias brawlonline --out signed/brawlonline-android.apk signed/aligned.apk
           "$BT/apksigner" verify --verbose signed/brawlonline-android.apk
           "$BT/aapt2" dump badging signed/brawlonline-android.apk | grep -E "^package:|native-code|sdkVersion|testOnly" || true
