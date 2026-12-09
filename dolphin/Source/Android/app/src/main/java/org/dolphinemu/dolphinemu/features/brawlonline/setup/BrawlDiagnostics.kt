@@ -51,6 +51,20 @@ object BrawlDiagnostics {
         f.writeText("${Instant.now()} boot=$bootFile disc=$disc")
     }
 
+    private fun exitFile() = File(File(DirectoryInitialization.getUserDirectory(), "Online"), "last-exit-cpu.txt")
+
+    /** Where the game's CPU was when the player left the game (a frozen game: the loop it is in). */
+    fun noteExit() {
+        runCatching {
+            val snap = BrawlSetupNative.cpuSnapshot()
+            if (snap.isEmpty()) return
+            val f = exitFile()
+            f.parentFile?.mkdirs()
+            val status = runCatching { File(f.parentFile, "game-status.json").readText() }.getOrDefault("")
+            f.writeText("${Instant.now()}\n$snap" + (if (status.isNotEmpty()) "game-status.json: $status\n" else ""))
+        }
+    }
+
     private fun logFile() = File(File(DirectoryInitialization.getUserDirectory(), "Logs"), "dolphin.log")
 
     /** The report: the device, the setup on disk, and the end of the emulator's log. */
@@ -83,6 +97,8 @@ object BrawlDiagnostics {
             line("  Wii system title ${title.name}: content ${content.size} files ${content.take(6)}")
         }
         File(user, "SaveBackups/RSBE").listFiles()?.sorted()?.forEach { line("  save backup: ${it.name}") }
+        line("Last exit from a game (where its CPU was):")
+        runCatching { exitFile().readLines().forEach { line("  $it") } }.onFailure { line("  none recorded") }
         runCatching { line("Last launch: " + lastLaunchFile().readText()) }
             .onFailure { line("Last launch: none from the Brawl Online screen") }
         runCatching {

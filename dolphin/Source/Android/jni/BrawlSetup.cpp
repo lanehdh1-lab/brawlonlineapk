@@ -17,8 +17,18 @@
 #include <ff.h>
 #include <diskio.h>
 
+#include <fmt/format.h>
+
 #include "Common/FatFsUtil.h"
 #include "Common/ScopeGuard.h"
+#include "Common/StringUtil.h"
+#include "Core/Core.h"
+#include "Core/Debugger/Debugger_SymbolMap.h"
+#include "Core/PowerPC/MMU.h"
+#include "Core/PowerPC/PowerPC.h"
+#include "Core/System.h"
+
+#include "BrawlOnline/Online/GameAlive.h"
 
 namespace
 {
@@ -244,5 +254,66 @@ JNIEXPORT jint JNICALL Java_org_dolphinemu_dolphinemu_features_brawlonline_setup
     return CANNOT_OPEN_IMAGE;
   Common::ScopeGuard close_image{[&] { fclose(image); }};
   return CheckProjectPlus(image);
+}
+
+/**
+ * Where the game's CPU is: PC, LR, the PowerPC call stack (return addresses from the stack's back
+ * chain) and the scene, read with the CPU held. For the diagnostic report, taken when the player
+ * leaves a game (a frozen game shows the loop it is stuck in). Empty when no game runs.
+ */
+JNIEXPORT jstring JNICALL Java_org_dolphinemu_dolphinemu_features_brawlonline_setup_BrawlSetupNative_cpuSnapshot(
+    JNIEnv* env, jclass)
+{
+  Core::System& system = Core::System::GetInstance();
+  if (!Core::IsRunning(system))
+    return ToJString(env, "");
+  std::string out;
+  {
+    Core::CPUThreadGuard guard(system);
+    const PowerPC::PowerPCState& ppc = system.GetPPCState();
+    out += fmt::format("PC {:08x} LR {:08x} r1 {:08x} r3 {:08x} r4 {:08x} r31 {:08x}\n", ppc.pc,
+                       LR(ppc), ppc.gpr[1], ppc.gpr[3], ppc.gpr[4], ppc.gpr[31]);
+    std::vector<Dolphin_Debugger::CallstackEntry> stack;
+    if (Dolphin_Debugger::GetCallstack(guard, stack))
+    {
+      for (size_t i = 0; i < stack.size() && i < 24; i++)
+        out += fmt::format("  {:08x} {}\n", stack[i].vAddress, StripWhitespace(stack[i].Name));
+    }
+    else
+    {
+      out += "  (no call stack)\n";
+    }
+    // gfSceneManager (0x805A0060): +0x10 the sequence; its first word is its name (boot_menu.cpp).
+    auto readName = [&](u32 ptr) -> std::string {
+      if (!PowerPC::MMU::HostIsRAMAddress(guard, ptr))
+        return "";
+      const u32 name = PowerPC::MMU::HostRead<u32>(guard, ptr);
+      if (!PowerPC::MMU::HostIsRAMAddress(guard, name))
+        return "";
+      std::string str;
+      for (u32 i = 0; i < 40; i++)
+      {
+        const u8 c = PowerPC::MMU::HostRead<u8>(guard, name + i);
+        if (c == 0 || c < 0x20 || c > 0x7e)
+          break;
+        str.push_back(static_cast<char>(c));
+      }
+      return str;
+    };
+    const u32 mgr = PowerPC::MMU::HostRead<u32>(guard, 0x805A0060);
+    if (PowerPC::MMU::HostIsRAMAddress(guard, mgr))
+    {
+      out += "Sequence: " + readName(PowerPC::MMU::HostRead<u32>(guard, mgr + 0x10)) + "\n";
+    }
+  }
+  return ToJString(env, out);
+}
+
+/** The game counts as running for the server (Online/GameAlive.h) while the player is on the
+ * Brawl Online screen with the game paused behind it. */
+JNIEXPORT void JNICALL Java_org_dolphinemu_dolphinemu_features_brawlonline_setup_BrawlSetupNative_keepAlive(
+    JNIEnv*, jclass)
+{
+  Online::GameAlive::Beat();
 }
 }

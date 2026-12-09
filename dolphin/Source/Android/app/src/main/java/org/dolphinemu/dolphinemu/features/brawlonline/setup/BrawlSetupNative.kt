@@ -19,6 +19,14 @@ object BrawlSetupNative {
     @JvmStatic
     external fun checkProjectPlusCard(imagePath: String): Int
 
+    /** Where the game's CPU is (PC, LR, call stack, scene); "" when no game runs. */
+    @JvmStatic
+    external fun cpuSnapshot(): String
+
+    /** Counts the paused game as running for the server (one beat). */
+    @JvmStatic
+    external fun keepAlive()
+
     fun describe(code: Int): String = when {
         code == OK -> "ok"
         code == CANNOT_OPEN_IMAGE -> "the SD card image could not be opened"
