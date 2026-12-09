@@ -18,6 +18,7 @@
 #include <diskio.h>
 
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 
 #include "Common/FatFsUtil.h"
 #include "Common/ScopeGuard.h"
@@ -29,6 +30,12 @@
 #include "Core/System.h"
 
 #include "BrawlOnline/Online/GameAlive.h"
+#include "Common/Crypto/SHA1.h"
+#include "Common/Swap.h"
+#include "Core/IOS/ES/Formats.h"
+#include "DiscIO/Enums.h"
+#include "DiscIO/Filesystem.h"
+#include "DiscIO/Volume.h"
 
 namespace
 {
@@ -315,5 +322,54 @@ JNIEXPORT void JNICALL Java_org_dolphinemu_dolphinemu_features_brawlonline_setup
     JNIEnv*, jclass)
 {
   Online::GameAlive::Beat();
+}
+
+/**
+ * Whether a disc image is an unmodified NTSC-U Brawl, as the desktop launcher decides it
+ * (DolphinTool gamedata, launcher/src/dolphin/brawl_disc.ts), quickly: the game data from the game
+ * partition's place and its TMD, and whether the TMD's H3 table matches (no full block check).
+ * A changed disc has another TMD. Also the sizes of the costume files P+ reads from the disc
+ * (P+'s card does not have them), which a modded image changes. One "key: value" per line.
+ */
+JNIEXPORT jstring JNICALL Java_org_dolphinemu_dolphinemu_features_brawlonline_setup_BrawlSetupNative_discCheck(
+    JNIEnv* env, jclass, jstring j_path)
+{
+  std::string out;
+  const std::unique_ptr<DiscIO::Volume> volume = DiscIO::CreateVolume(GetJString(env, j_path));
+  if (!volume || !DiscIO::IsDisc(volume->GetVolumeType()))
+    return ToJString(env, "error: not a disc image Dolphin can read\n");
+  const std::string game_id = volume->GetGameID();
+  out += "game_id: " + game_id + "\n";
+  if (const std::optional<u16> revision = volume->GetRevision())
+    out += fmt::format("revision: {}\n", *revision);
+  if (volume->GetVolumeType() != DiscIO::Platform::WiiDisc)
+    return ToJString(env, out + "error: not a Wii disc\n");
+  const DiscIO::Partition partition = volume->GetGamePartition();
+  const std::vector<u8>& tmd = volume->GetTMD(partition).GetBytes();
+  const bool h3_ok = volume->HasWiiHashes() && volume->CheckH3TableIntegrity(partition);
+  out += fmt::format("data_offset: {:#x}\nh3_ok: {}\n", partition.offset, h3_ok);
+  if (!tmd.empty())
+  {
+    const auto context = Common::SHA1::CreateContext();
+    const std::string_view tag = "game-data-v1\n";
+    context->Update(reinterpret_cast<const u8*>(tag.data()), tag.size());
+    context->Update(reinterpret_cast<const u8*>(game_id.data()), game_id.size());
+    const u64 offset_be = Common::swap64(partition.offset);
+    context->Update(reinterpret_cast<const u8*>(&offset_be), sizeof(offset_be));
+    context->Update(tmd.data(), tmd.size());
+    const Common::SHA1::Digest digest = context->Finish();
+    out += fmt::format("game_data: {:02x}\n", fmt::join(digest, ""));
+  }
+  if (const DiscIO::FileSystem* fs = volume->GetFileSystem(partition))
+  {
+    for (const char* f : {"fighter/fox/FitFox04.pac", "fighter/fox/FitFox00.pac",
+                          "fighter/koopa/FitKoopa00.pac", "fighter/koopa/FitKoopa00.pcs",
+                          "fighter/mario/FitMario00.pac"})
+    {
+      const std::unique_ptr<DiscIO::FileInfo> info = fs->FindFileInfo(f);
+      out += fmt::format("file {}: {}\n", f, info ? std::to_string(info->GetSize()) : "missing");
+    }
+  }
+  return ToJString(env, out);
 }
 }

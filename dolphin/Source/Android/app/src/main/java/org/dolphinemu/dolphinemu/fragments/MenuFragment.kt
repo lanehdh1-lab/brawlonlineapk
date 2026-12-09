@@ -140,6 +140,11 @@ class MenuFragment : Fragment(), View.OnClickListener {
     }
 
     override fun onClick(button: View) {
+        if (button.id == R.id.menu_brawl_online) {
+            // The desktop launcher's Play buttons, without leaving the running game.
+            org.dolphinemu.dolphinemu.features.brawlonline.BrawlInGameMenu.show(requireActivity())
+            return
+        }
         val action = buttonsActionsMap[button.id]
         val activity = requireActivity() as EmulationActivity
 

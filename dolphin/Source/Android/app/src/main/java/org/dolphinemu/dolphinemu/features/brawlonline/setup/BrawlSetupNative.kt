@@ -23,6 +23,10 @@ object BrawlSetupNative {
     @JvmStatic
     external fun cpuSnapshot(): String
 
+    /** Whether a disc image is unmodified Brawl: "key: value" lines (game_data, h3_ok, file sizes). */
+    @JvmStatic
+    external fun discCheck(path: String): String
+
     /** Counts the paused game as running for the server (one beat). */
     @JvmStatic
     external fun keepAlive()

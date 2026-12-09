@@ -97,6 +97,21 @@ object BrawlDiagnostics {
             line("  Wii system title ${title.name}: content ${content.size} files ${content.take(6)}")
         }
         File(user, "SaveBackups/RSBE").listFiles()?.sorted()?.forEach { line("  save backup: ${it.name}") }
+        line("Brawl disc check (unmodified NTSC-U Brawl, as the desktop launcher requires):")
+        runCatching {
+            val disc = StringSetting.MAIN_DEFAULT_ISO.string
+            if (disc.isEmpty()) line("  no disc chosen")
+            else {
+                val check = BrawlSetupNative.discCheck(disc)
+                check.lines().filter { it.isNotBlank() }.forEach { line("  $it") }
+                val gd = Regex("(?m)^game_data: ([0-9a-f]{40})$").find(check)?.groupValues?.get(1)
+                line("  verdict: " + when {
+                    gd == null -> "could not tell"
+                    gd in BrawlSetupInstaller.RETAIL_GAME_DATA -> "unmodified Brawl"
+                    else -> "MODIFIED image (not Rev 1 or Rev 2 retail)"
+                })
+            }
+        }.onFailure { line("  could not check: $it") }
         line("Last exit from a game (where its CPU was):")
         runCatching { exitFile().readLines().forEach { line("  $it") } }.onFailure { line("  none recorded") }
         runCatching { line("Last launch: " + lastLaunchFile().readText()) }

@@ -210,13 +210,39 @@ class BrawlSetupInstaller(context: Context) {
             ?: return DiscCheck(false, "Dolphin cannot read this file as a GameCube or Wii disc image.")
         val id = file.getGameId()
         return when {
-            id == BRAWL_NTSC_U -> DiscCheck(true, "NTSC-U Brawl (${file.getTitle()}).", path)
+            id == BRAWL_NTSC_U -> {
+                // Unmodified, as the desktop launcher requires (brawl_disc.ts): P+ reads the
+                // costumes its card does not have from the disc, and a modded image's bigger ones
+                // freeze the game where it loads the fighters (2026-12-09 reports).
+                val retail = retailBrawl(path)
+                // Warned, not refused, until the check is confirmed on phones (a false "modified"
+                // would lock a player out); the diagnostic report shows the details.
+                if (retail == false)
+                    DiscCheck(
+                        true,
+                        "Warning: this Brawl image looks modified. Project+ online needs an unmodified " +
+                            "NTSC-U Brawl (Rev 1 or Rev 2), as the desktop launcher does; a modified one can " +
+                            "freeze the game when it loads fighters.",
+                        path,
+                    )
+                else DiscCheck(true, "NTSC-U Brawl (${file.getTitle()}).", path)
+            }
             id.startsWith("RSB") -> DiscCheck(
                 false,
                 "This is Brawl ($id), but Project+ needs the NTSC-U version ($BRAWL_NTSC_U).",
             )
             else -> DiscCheck(false, "This is not Super Smash Bros. Brawl (it is ${file.getTitle()}, $id).")
         }
+    }
+
+    /**
+     * True for an unmodified NTSC-U Brawl (Rev 1 or 2), false for a changed one, null when it
+     * cannot tell (the check failed to read the image).
+     */
+    fun retailBrawl(path: String): Boolean? {
+        val text = runCatching { BrawlSetupNative.discCheck(path) }.getOrNull() ?: return null
+        val gameData = Regex("(?m)^game_data: ([0-9a-f]{40})$").find(text)?.groupValues?.get(1) ?: return null
+        return gameData in RETAIL_GAME_DATA
     }
 
     /** Makes [path] the disc Project+'s launcher boots (Dolphin's Default ISO). */
@@ -228,6 +254,11 @@ class BrawlSetupInstaller(context: Context) {
 
     companion object {
         const val BRAWL_NTSC_U = "RSBE01"
+        /** launcher/src/dolphin/brawl_disc.ts BRAWL_NTSC_U_GAME_DATA: Rev 1, Rev 2. */
+        val RETAIL_GAME_DATA = setOf(
+            "0d79fc54ef81e223b65eb8d4b1854643fc677554",
+            "e6ae2404f96cff10be1c4dda8559001c3a7dfd34",
+        )
         const val ASSET_PLUGIN = "brawlonline/PPOnline.rel"
         const val ASSET_MANIFEST = "brawlonline/PPOnline.json"
         const val PLUGIN_SD_PATH = "/Project+/pf/plugins/PPOnline.rel"
