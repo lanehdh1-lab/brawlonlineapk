@@ -184,32 +184,13 @@ fun getGitVersion(): String {
 }
 
 fun getBuildVersionCode(): Int {
-    try {
-        val commitCount = Integer.valueOf(
-            ProcessBuilder("git", "rev-list", "--first-parent", "--count", "HEAD")
-                .directory(project.rootDir)
-                .redirectOutput(ProcessBuilder.Redirect.PIPE)
-                .redirectError(ProcessBuilder.Redirect.PIPE)
-                .start().inputStream.bufferedReader().use { it.readText() }
-                .trim()
-        )
-
-        val isRelease = ProcessBuilder("git", "describe", "--exact-match", "HEAD")
-            .directory(project.rootDir)
-            .redirectOutput(ProcessBuilder.Redirect.PIPE)
-            .redirectError(ProcessBuilder.Redirect.PIPE)
-            .start()
-            .waitFor() == 0
-
-        // Brawl Online: builds from different branches carry different commit counts, and Android refuses
-        // to install an APK whose versionCode is lower than the installed one ("App not installed").
-        // The offset keeps every build above the earlier ones already on phones.
-        return 300 + commitCount * 2 + (if (isRelease) 0 else 1)
-    } catch (e: Exception) {
-        logger.error("Cannot find git, defaulting to dummy version code")
-    }
-
-    return 1
+    // Brawl Online: the minutes since 2026-01-01 at build time. Android refuses an APK whose
+    // versionCode is lower than the installed one ("App not installed", "appears to be invalid"),
+    // and builds come from different branches, so a commit count went down from one build to the
+    // next (2026-12-09: 333 installed, 327 refused). Time only goes up: every build installs over
+    // every earlier one (those were 300-399, all below this).
+    val epoch2026 = 1767225600000L
+    return ((System.currentTimeMillis() - epoch2026) / 60000L).toInt() + 1000
 }
 
 fun getGitHash(): String {
