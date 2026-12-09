@@ -12,6 +12,7 @@
 import type { NameBadge } from "@common/badges";
 import type { ServiceUrls } from "@common/product";
 import type { MatchRules, Ruleset, StageChoice, StageLists } from "@common/rulesets";
+import type { LauncherSearchStatus } from "@social/types";
 
 export type { Ruleset } from "@common/rulesets";
 
@@ -322,6 +323,9 @@ export type MatchHistoryItem = {
   /** The set's winner (ranked only). */
   winner: string | null;
   /** For example `abandoned by <uid>`, or why a set was void. */
+  /** The build of the game it was played on when that is a mod of P+, mm's id (`cobalt-1.34`); absent for P+
+   * (docs/design/pplus-mods.md). */
+  game?: string;
   endReason: string | null;
   /** A room's game: the room's code and how it played; null for the other modes. */
   room?: {
@@ -391,6 +395,15 @@ export type PublicRoom = {
   mainIconLabels?: (string | null)[];
   /** Every player's badges for the room list, by slot (as `names`); absent when nobody in the room has one. */
   badges?: NameBadge[][];
+  /** The build of the game it plays, mm's id (`cobalt-1.34`); absent or empty: Project+ (docs/design/pplus-mods.md). */
+  game?: string | null;
+  /** That build's name ("Cobalt 1.34"). */
+  gameName?: string | null;
+  /**
+   * The launcher's own: a lobby of a machine game shown in Home's list (docs/design/every-game.md §1), not one of
+   * mm's rooms: no mode or ruleset of P+'s; a click joins it as the Games page does.
+   */
+  lobby?: boolean;
 };
 
 /** P+ rooms or Other Games (Brawl Mods) rooms: each has its own room name. */
@@ -431,6 +444,9 @@ export type RoomRuleset = {
  * `GET /v1/rooms`: players online (games running and logged in), the public rooms, the queues and
  * the players in their matches.
  */
+/** Searches or players in matches per queue (`GET /v1/rooms`). */
+export type QueueCounts = { unranked: number; ranked: number; twos?: number };
+
 export type RoomList = {
   online: number;
   /** Joinable first, then waiting before in game, then fuller first. */
@@ -446,6 +462,12 @@ export type RoomList = {
    * older server.
    */
   queueEta?: { unranked: number | null; ranked: number | null };
+  /** Each game's searches and players in matches, by mm's id (`pplus` for Project+; docs/design/every-game.md).
+   * Absent from an older server. */
+  byGame?: Record<string, { queues: QueueCounts; playing: QueueCounts }>;
+  /** The modes each game of mm's games table plays now, by its id (`pplus` for Project+): the table's `modes` are
+   * each game's switch (docs/design/every-game.md). Absent from an older server. */
+  gameModes?: Record<string, string[]>;
   updatedAt: string;
   /** Public Brawl Mods rooms (docs/design/brawl-mods.md §5), fuller first. Absent from an older server. */
   modRooms?: PublicModRoom[];
@@ -605,9 +627,10 @@ export interface AccountsApi {
   requestPasswordReset(email: string): Promise<void>;
   initNetplay(uid: string, codeStart: string): Promise<AccountsMe>;
   rename(uid: string, displayName: string): Promise<AccountsMe>;
-  publicUser(uid: string): Promise<AccountsPublicUser>;
+  /** `game`: a mod's Ranked (mm's id), P+'s without it; also on profile and the leaderboards. */
+  publicUser(uid: string, game?: string): Promise<AccountsPublicUser>;
   /** A player's public profile by uid or connect code. */
-  profile(id: string): Promise<PlayerProfile>;
+  profile(id: string, game?: string): Promise<PlayerProfile>;
   /** Changes this account's mains, country and social media accounts; resolves to the new profile. */
   updateProfile(uid: string, update: ProfileUpdate): Promise<PlayerProfile>;
   /** Settings from the server (public): whether the header shows the tournaments trophy. */
@@ -625,11 +648,11 @@ export interface AccountsApi {
   /** The live streams of players playing Brawl Online, most viewers first. */
   twitchStreams(uid: string): Promise<TwitchStream[]>;
   /** One leaderboard page (public); `q` searches names and connect codes. */
-  leaderboard(query: { limit?: number; after?: string; q?: string }): Promise<LeaderboardPage>;
+  leaderboard(query: { limit?: number; after?: string; q?: string; game?: string }): Promise<LeaderboardPage>;
   /** Players this account has played with whose name or code contains `q` (Match history's player filter). */
   opponents(uid: string, q: string): Promise<MatchOpponent[]>;
   /** The leaderboard rows of this account and its friends (positions on the whole leaderboard), best first. */
-  friendsLeaderboard(uid: string): Promise<LeaderboardPage>;
+  friendsLeaderboard(uid: string, game?: string): Promise<LeaderboardPage>;
   /** One page of this account's match history; `opponent` (comma-separated uids): only the matches all of them played
    * in. */
   matchHistory(
@@ -641,6 +664,11 @@ export interface AccountsApi {
   /** Names the rooms of this kind the player hosts (null: no name); what was stored comes back
    * (a slur is replaced by a kind name). */
   setRoomName(uid: string, kind: RoomKind, name: string | null): Promise<string | null>;
+  /** A search of several games from the launcher (docs/design/every-game.md): `games` are mm's ids. */
+  startSearch(uid: string, mode: "unranked" | "ranked", games: string[]): Promise<void>;
+  /** Ends the search, and its pair if that still holds on mm (a cancel, or a hand-off that failed). */
+  cancelSearch(uid: string): Promise<void>;
+  searchStatus(uid: string): Promise<LauncherSearchStatus>;
   /** Admin accounts only (`/v1/admin/...`; anyone else gets 403 `not_admin`). Accounts with a code: the
    * most recently seen, or those whose name or code contains `q`. */
   adminPlayers(uid: string, q?: string): Promise<AdminPlayer[]>;
@@ -659,7 +687,7 @@ export interface AccountsApi {
   /** A page of every published changelog, newest first (public); staging's every-start one leads the first. */
   changelogs(query: ChangelogPageQuery): Promise<ChangelogPage>;
   /** A page of the public list (`q` searches the name, publisher and code). */
-  browseRulesets(query: { q?: string; limit?: number; after?: string }): Promise<RulesetPage>;
+  browseRulesets(query: { q?: string; game?: string; limit?: number; after?: string }): Promise<RulesetPage>;
   myRulesets(uid: string): Promise<MyRulesets>;
   recentRulesets(uid: string): Promise<RecentRuleset[]>;
   publishRuleset(uid: string, req: PublishRulesetRequest): Promise<RulesetView>;

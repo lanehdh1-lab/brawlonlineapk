@@ -1,0 +1,47 @@
+#pragma once
+#include <types.h>
+
+// Where the plugin's own things go on a build's screens: the places that depend on the build's
+// menu art, which nothing in the game says. The plugin has P+'s; a build whose art differs has
+// its own in its entry of mm's games table (`layout`, docs/design/pplus-mods.md section 3), as
+// numbers, and Dolphin writes them into PPOM's LAYOUT (ppom.h). So a build with other art needs
+// no change here: its places are data of its entry.
+//
+// The six groups, each P+'s unless the build's entry has it (in the units each is used in). They
+// are PPOM's LAYOUT itself (ppom.h Layout: no second copy; the plugin's memory is the Network
+// heap's, which the biggest costumes need too): layout.cpp puts P+'s there when the plugin is
+// loaded, and Dolphin writes the build's own over the groups its entry has:
+//   g_sssLine         the stage select's turn line: its window's x1 y1 x2 y2 and its scale
+//                     (stage_legal.cpp showTurn)
+//   g_cardPlates      a room's cards' name plates: P1's plate's middle, the step to the next
+//                     card's, half its width (room_css.cpp plateUnderHand)
+//   g_cssPlaces       the character select's bar: the status line, the own code, the room's
+//                     lines and their text size (online_menu.cpp, where each number is said)
+//   g_cssTextButtons  the room's buttons as words, on a character select without Brawl's online
+//                     art: per button (RULES, PUBLIC, SIT OUT, FFA) the window's x1 x2 y and the
+//                     hand's rect (rules_button.cpp)
+//   g_sssCards        Ranked's stage select cards: where this player's (left) and the other's
+//                     (right) stand, x y each, and their scale, in the stage select's units
+//                     (sss_portraits.cpp). P+'s are beside its stage preview; a build whose
+//                     stage icons are there has its own
+//   g_cssText         the room's own lines on the character select (the host's / "Hold A: kick",
+//                     the ruleset and the set): their colour (r g b, 0..255; P+'s white), whether
+//                     the ruleset line is a column of short lines (1: the ruleset's name and the
+//                     set each on lines of their own, left-aligned in g_cssPlaces [10] .. [11] from
+//                     [12]; 0: P+'s one line across, two when long) and that column's text size (0:
+//                     the line's own). A build whose grid covers the line or whose art is light
+//                     has its own (online_menu.cpp roomButtons). The colour, where not white, is
+//                     the stage select's turn line's too (stage_legal.cpp showTurn)
+#include "ppom.h"
+#define g_sssLine (PPOM::g_block.layout.sssLine)
+#define g_cardPlates (PPOM::g_block.layout.cardPlates)
+#define g_cssPlaces (PPOM::g_block.layout.cssBar)
+#define g_cssTextButtons (PPOM::g_block.layout.cssButtons)
+#define g_sssCards (PPOM::g_block.layout.sssCards)
+#define g_cssText (PPOM::g_block.layout.cssText)
+// What the build's stages do with hazards: 0 P+'s, per stage (the STAGE SWITCH's Z on a stage and on
+// its top row), 1 none (REX, Raturdays, vBrawl: every stage plays its hazards whatever the hazard
+// bit says, so the STAGE SWITCH has no hazards). mm holds the rules played to it
+// (common::rooms::hazards_for).
+#define g_hazardKind ((int)PPOM::g_block.layout.hazards[0])
+enum { HAZARDS_PER_STAGE = 0, HAZARDS_NONE = 1 };

@@ -5,7 +5,15 @@ import { GameRepository } from "@database/repositories/game_repository";
 import { PlayerRepository } from "@database/repositories/player_repository";
 import type { Database, FileRecord, GameRecord, NewFile, NewGame, NewPlayer, PlayerRecord } from "@database/schema";
 import { boolToInt, boolToIntOrNull } from "@database/utils";
-import type { FileResult, GameEnding, MatchReplay, Progress, ReplayPlayer, ReplayProvider } from "@replays/types";
+import type {
+  FileResult,
+  GameEnding,
+  MatchReplay,
+  Progress,
+  ReplayPlayer,
+  ReplayProvider,
+  ReplayVersionCount,
+} from "@replays/types";
 import { STATS_NOT_AVAILABLE } from "@replays/types";
 import type { StadiumStatsType, StatsType } from "@slippi/slippi-js/node";
 import { shell } from "electron";
@@ -71,6 +79,7 @@ export class DatabaseReplayProvider implements ReplayProvider {
     files: FileResult[];
     continuation: string | undefined;
     totalCount?: number;
+    gameBuilds?: (string | null)[];
   }> {
     // Increment request ID for this search
     const requestId = ++this.currentSearchRequestId;
@@ -103,9 +112,11 @@ export class DatabaseReplayProvider implements ReplayProvider {
 
     // Get total count on first page load (when there's no continuation)
     let totalCount: number | undefined;
+    let gameBuilds: (string | null)[] | undefined;
     if (continuationValue === null && nextIdInclusive === null) {
       const countStartTime = Date.now();
       totalCount = await GameRepository.countGames(this.db, folder ?? null, filters);
+      gameBuilds = await GameRepository.gameBuilds(this.db, folder ?? null);
       const countDuration = Date.now() - countStartTime;
       log.info(`[Request ${requestId}] Count query completed in ${countDuration}ms (found ${totalCount} games)`);
 
@@ -171,6 +182,7 @@ export class DatabaseReplayProvider implements ReplayProvider {
       files,
       continuation: newContinuation,
       totalCount,
+      ...(gameBuilds ? { gameBuilds } : {}),
     };
   }
 
@@ -304,6 +316,10 @@ export class DatabaseReplayProvider implements ReplayProvider {
 
   async calculateStadiumStats(_fullPath: string): Promise<StadiumStatsType | undefined> {
     return undefined;
+  }
+
+  async versionCounts(): Promise<ReplayVersionCount[]> {
+    return GameRepository.versionCounts(this.db);
   }
 
   async deleteReplays(fileIds: string[]): Promise<void> {
@@ -759,6 +775,7 @@ function generateNewGame(file: FileRecord, parsedInfo: ParsedFileInfo): NewGame 
     game_number: settings.matchInfo?.gameNumber ?? undefined,
     tiebreak_number: settings.matchInfo?.tiebreakerNumber ?? undefined,
     pplus_release: parsedInfo.pplusRelease ?? null,
+    game_build: parsedInfo.gameBuild ?? null,
   };
 
   return newGame;

@@ -7,7 +7,9 @@
  * seek bar clips, manual_clips.ts), or Favorites (the starred ones, favorites.ts), the same list of
  * fewer rows. The player search above the list (Match history's, player_search.tsx) keeps the rows of every player
  * tagged, and of a player whose name or code has what is typed.
- * Newest first unless Best first is picked.
+ * Newest first unless Best first is picked: newest first is every row by its game's date, clips with
+ * their game's highlights (a clip row marked with its kind's icon); best first is the highlights by
+ * score, then the hotkey clips, then the manual clips, each kind under its heading.
  */
 import { currentClipButtons, hotkeyLabel } from "@common/clip_hotkey";
 import ContentCutIcon from "@mui/icons-material/ContentCut";
@@ -25,11 +27,13 @@ import type { ReplayPlayer } from "@replays/types";
 import React, { useEffect, useMemo, useState } from "react";
 
 import { ReplayPlayerSearch } from "@/components/player_search/replay_player_search";
+import { useReplayFilter } from "@/lib/hooks/use_replay_filter";
 import { useSetting } from "@/lib/hooks/use_settings";
 import { favoriteKey, useFavoriteHighlights } from "@/pages/replays/replay_file_stats/highlights/favorites";
 import type { HighlightEntry } from "@/pages/replays/replay_file_stats/highlights/highlight_list";
 import { comboOfManyName, HighlightRows } from "@/pages/replays/replay_file_stats/highlights/highlight_list";
 import { manualClipEntry, useManualClips } from "@/pages/replays/replay_file_stats/highlights/manual_clips";
+import { ReplayGameChips, replayGamesOf, replayShown } from "@/pages/replays/replay_game_chips";
 import { useServices } from "@/services";
 
 import { AllHighlightsMessages as Messages } from "./all_highlights_page.messages";
@@ -96,6 +100,8 @@ export const AllHighlightsPage = React.memo(() => {
   const [search, setSearch] = useState("");
   const [tagged, setTagged] = useState<ReplayPlayer[]>([]);
   const { favorites } = useFavoriteHighlights();
+  // The game chips (shared with the Replays tab): the games the highlights' replays were played on.
+  const hiddenGames = useReplayFilter((s) => s.hiddenGames);
   const { clips: manualClips } = useManualClips();
   // Favorites keeps the rows unstarred while it is open (starred again in a click), not moving the others up.
   const [shown, setShown] = useState<ReadonlySet<string>>(new Set());
@@ -169,6 +175,13 @@ export const AllHighlightsPage = React.memo(() => {
       .sort((a, b) => b.savedAt.localeCompare(a.savedAt))
       .map((c) => manualClipEntry(c, games.get(c.path)?.highlights))
       .filter((e) => whos.every((who) => hasPlayer(e.game, who)));
+    // The games the chips leave out.
+    if (hiddenGames.length > 0) {
+      const kept = (e: HighlightEntry) => replayShown(e.game.gameBuild, hiddenGames);
+      highlights = highlights.filter(kept);
+      clips = clips.filter(kept);
+      manual = manual.filter(kept);
+    }
     // (A replay that doesn't say which player recorded it is in neither mine nor my opponents'.)
     const attacker = (e: HighlightEntry) => (e.row.kind === "highlight" ? e.row.attackerPort : 0);
     if (view === "mine") {
@@ -194,17 +207,31 @@ export const AllHighlightsPage = React.memo(() => {
       clips = clips.filter(listed);
       manual = manual.filter(listed);
     }
+    // (A game's rows together, in the order they play: two games of the same minute don't mix.)
     const newest = (a: HighlightEntry, b: HighlightEntry) =>
-      (b.date ?? "").localeCompare(a.date ?? "") || a.row.startFrame - b.row.startFrame;
+      (b.date ?? "").localeCompare(a.date ?? "") || a.path.localeCompare(b.path) || a.row.startFrame - b.row.startFrame;
     const score = (e: HighlightEntry) => (e.row.kind === "highlight" ? e.row.score : 0);
     if (searching) {
       highlights = highlights.filter((e) => whos.every((who) => rowHasPlayer(e, who)));
       clips = clips.filter((e) => whos.every((who) => rowHasPlayer(e, who)));
     }
-    highlights.sort(sort === "best" ? (a, b) => score(b) - score(a) || newest(a, b) : newest);
+    if (sort === "newest" && view !== "manual") {
+      // Every kind by its game's date (bug reports #501, #516): clips after all the highlights were
+      // below every game's highlights, so a clip just made was at the very bottom and looked unsaved.
+      return [...highlights, ...clips, ...manual].sort(newest);
+    }
+    highlights.sort((a, b) => score(b) - score(a) || newest(a, b));
     clips.sort(newest);
     return [...highlights, ...clips, ...manual];
-  }, [games, sort, view, favorites, shown, whos, searching, manualClips]);
+  }, [games, sort, view, favorites, shown, whos, searching, manualClips, hiddenGames]);
+  const highlightGames = useMemo(
+    () =>
+      replayGamesOf([
+        ...[...games.values()].map((g) => g.highlights.gameBuild),
+        ...manualClips.map((c) => c.gameBuild ?? games.get(c.path)?.highlights.gameBuild),
+      ]),
+    [games, manualClips],
+  );
 
   const finding = progress != null && progress.done < progress.total;
   const searchWords = [...tagged.map((p) => p.connectCode), search.trim()].filter(Boolean).join(", ");
@@ -303,12 +330,18 @@ export const AllHighlightsPage = React.memo(() => {
               />
             </div>
           )}
+          {highlightGames.length > 1 && (
+            <div className={styles.chips}>
+              <ReplayGameChips games={highlightGames} />
+            </div>
+          )}
           <HighlightRows
             sourceId="highlights"
             entries={entries}
             resetKey={view}
             emptyNote={emptyNote}
             showDates={true}
+            byDate={sort === "newest" && view !== "manual"}
             comboName={comboOfManyName}
             headerExtra={
               <>

@@ -110,6 +110,15 @@ pub struct CreateTicket {
     /// the field ([`crate::client_engine::NETCODE_BEFORE_FIELD`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub netcode: Option<u32>,
+    /// The build of the game the ticket's game runs (`<folder>:<hash>`, the core's
+    /// `Online/GameBuild.h`; `docs/design/pplus-mods.md` §2): mm pairs only tickets of one build.
+    /// Empty from builds older than the field: P+.
+    #[serde(
+        default,
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "crate::rooms::string_or_empty"
+    )]
+    pub game: String,
     #[serde(default)]
     pub ip_address_lan: String,
     /// The token of the game's IPv6 probes (`common::probe6`): mm tells the match's players the
@@ -154,6 +163,12 @@ pub struct Search {
     /// 2v2, with `avoid`: the match whose connect failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
+    /// Unranked and Ranked (ours, `docs/design/game-switch.md` §4.2): the other builds of the game
+    /// this search plays too, by their keys (as [`CreateTicket::game`]); the ticket's own `game` is
+    /// the one it runs, its training game. A pair found in another of them ends the ticket with
+    /// [`GetTicketResp::play_in`]. Empty: that game alone (every client before the field).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub games: Vec<String>,
 }
 
 /// `create-ticket-resp`, server → client. An `error` is shown in-game.
@@ -214,9 +229,8 @@ pub struct GetTicketResp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alternate_stages: Option<bool>,
     /// Every player picks the stage of every game, game 1 too, all on the stage select at once,
-    /// and the first pick the session's host sees is played (Direct, Sarah's board, 2026-10-29:
-    /// "could we make this the default for DIRECT only?"; rooms do it with their ruleset's
-    /// `anyone-picks` and the pickers instead). Absent: Slippi's (Direct: game 1 random, then
+    /// and the first pick the session's host sees is played (Direct's default since
+    /// 2026-10-29; rooms do it with their ruleset's `anyone-picks` and the pickers instead). Absent: Slippi's (Direct: game 1 random, then
     /// the loser picks).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anyone_picks: Option<bool>,
@@ -226,6 +240,24 @@ pub struct GetTicketResp {
     /// teams shuffle). A pair that queued together is on one team in every split.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub splits: Option<Vec<Vec<u8>>>,
+    /// A search of several games (`Search::games`) found its opponent in another game than the
+    /// one it runs (ours, `docs/design/game-switch.md` §4.2): the ticket ends, and the two are held
+    /// for each other in that game for a while; the game switches to it and searches there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_in: Option<PlayIn>,
+}
+
+/// [`GetTicketResp::play_in`]: where the found pair plays.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayIn {
+    /// The game's key, as the ticket named it in `search.games`.
+    pub game: String,
+    /// What players read ("Cobalt X 1.34").
+    pub name: String,
+    /// The opponent, for the character select's line.
+    pub opponent_name: String,
+    pub opponent_code: String,
 }
 
 /// A room's set as its session starts it (ours; Dolphin's `Online/SetFormat.h` `Format` and

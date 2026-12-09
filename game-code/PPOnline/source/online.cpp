@@ -17,14 +17,17 @@
 #include <mu/mu_msg.h>
 #include <string.h>
 
+#include "build.h"
 #include "potato.h"
 #include "local_aspect.h"
 #include "screen_shake.h"
+#include "sound_groups.h"
 #include "online.h"
 #include "online_menu.h"
 #include "netmenu.h"
 #include "ppom.h"
 #include "sss_cursors.h"
+#include "sss_strike_hint.h"
 #include "sss_portraits.h"
 #include "stage_legal.h"
 
@@ -144,10 +147,12 @@ namespace Online {
         s_origPadUpdate(padSystem);
         PPOM::g_block.debug.frames++;
         useOwnTracklists();
+        Build::publish();
         OnlineMenu::tick();
         StageLegal::tick();
         SssPortraits::tick();
         SssCursors::tick();
+        SssStrikeHint::tick();
         Rpc::tick();
         Potato::tick();
     }
@@ -281,6 +286,7 @@ namespace Online {
         BootMenu::install(api);
         LocalAspect::install(api);
         ScreenShake::install(api);
+        SoundGroups::install(api);
         Text::installFontFallback(api);
     }
 }
@@ -356,7 +362,7 @@ namespace Text {
 
     // A character a font has no glyph for came out as the font's "unknown" glyph: in font_hira,
     // the heavy face of the character select's name plates and of most menus, a solid white cell
-    // (Sarah's board: "underscores in usernames show up in-game as big white rectangles"). An
+    // (underscores in names showed in the game as big white rectangles). An
     // account name may have any ASCII but \ and ` (server/crates/common codes.rs is_name_char),
     // and font_hira has no # $ ( ) * < > [ ] ^ _ { | }. It has the fullwidth forms of
     // # $ ( ) ^ _ (＿ is a full-cell underscore), so those are drawn instead; the rest get a

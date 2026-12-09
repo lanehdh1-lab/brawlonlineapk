@@ -42,7 +42,8 @@ export type SpectateClientDeps = {
   /** `<playback User folder>/Spectate`. */
   spectateDir: () => string;
   /** Plays (or updates, under the same commandId) a request in the playback Dolphin. */
-  play: (comm: ReplayCommunication) => Promise<void>;
+  /** `build`: the watched game's build (a mod's, mm's id), played on its card; absent: Project+. */
+  play: (comm: ReplayCommunication, build?: string) => Promise<void>;
   playbackStatus: () => Promise<ReplayPlaybackStatus | null>;
   isPlaybackOpen: () => boolean;
   closePlayback: () => Promise<void>;
@@ -172,7 +173,8 @@ export class SpectateClient {
   }
 
   async list(uid: string): Promise<LiveList> {
-    return await this.get<LiveList>(uid, "/v1/live");
+    // builds=1: this launcher plays a mod's stream on that build's card, so the server lists mods' games too.
+    return await this.get<LiveList>(uid, "/v1/live?builds=1");
   }
 
   private async get<T>(uid: string, p: string): Promise<T> {
@@ -298,7 +300,7 @@ export class SpectateClient {
       // Auto play overrides "Close Dolphin after a spectated game ends" (the user, 2026-10-13).
       closeOnEnd: this.deps.closeOnEnd() && !autoPlay,
       // At the stream's end Dolphin counts down "Next game in N s." (its X stays, clip mode holds it), then says
-      // `next` (Sarah's board, 2026-11-20: "we wouldn't want the user to be dragged away while they're clipping").
+      // `next` (2026-11-20: a player who is clipping is not dragged away).
       autoPlay: autoPlay || undefined,
       banner: this.state.waitingForGame ? "Waiting for the next live game..." : undefined,
     };
@@ -312,7 +314,7 @@ export class SpectateClient {
       return; // closed: a comm write would open it again
     }
     try {
-      await this.deps.play(this.comm(w));
+      await this.deps.play(this.comm(w), this.state.entry?.build);
       // (The first play opens the playback Dolphin: the chat waited for it.)
       await this.deps.chat?.flush();
     } catch (err) {
@@ -377,7 +379,7 @@ export class SpectateClient {
     if (!token) {
       throw new StreamEnd(true, "Log in to watch live games.");
     }
-    const query = w.game === null ? "" : `?game=${w.game}&chunk=${w.chunk + 1}`;
+    const query = w.game === null ? "?builds=1" : `?game=${w.game}&chunk=${w.chunk + 1}&builds=1`;
     const ctl = new AbortController();
     const abort = () => ctl.abort();
     w.run.signal.addEventListener("abort", abort, { once: true });

@@ -22,8 +22,43 @@ from pathlib import Path
 
 from . import _platform
 
-OFFLINE_LAUNCHER = Path("Launcher") / "Project+ Offline Launcher.dol"
-NETPLAY_LAUNCHER = Path("Launcher") / "Project+ Netplay Launcher.dol"
+BUILD_DESCRIPTOR = "build.json"
+
+
+def _build_descriptor() -> dict:
+    """The build a template user folder is of, as harness/tools/mod_template.py wrote it beside
+    the folder's files: `<template>/build.json` {"folder": the build's folder on its SD card,
+    "offlineLauncher" / "netplayLauncher": its own launcher files when it has them}. {} for P+'s
+    own template (none) and for a template made before 2026-11-16."""
+    import json
+    template = os.environ.get("PPHARNESS_TEMPLATE")
+    if not template:
+        return {}
+    try:
+        d = json.loads((Path(template).expanduser() / BUILD_DESCRIPTOR).read_text())
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _apply_build_descriptor() -> None:
+    """The template names its build (above), so PPHARNESS_TEMPLATE alone says which build the
+    harness runs: what the tools and tests read of a build (its folder, its launchers) is set
+    from the template's descriptor here, once, when the harness is imported. A variable set by
+    hand still wins (a template without a descriptor needs them)."""
+    d = _build_descriptor()
+    for key, name in (("folder", "PPHARNESS_MOD_FOLDER"), ("offlineLauncher", "PPHARNESS_OFFLINE_LAUNCHER"),
+                      ("netplayLauncher", "PPHARNESS_NETPLAY_LAUNCHER")):
+        if isinstance(d.get(key), str) and d[key] and not os.environ.get(name):
+            os.environ[name] = d[key]
+
+
+_apply_build_descriptor()
+
+# A build with launchers of its own (REX: "REX Offline Launcher.elf") names them, as files of the
+# template's Launcher folder (its descriptor's, or PPHARNESS_OFFLINE_LAUNCHER / _NETPLAY_LAUNCHER).
+OFFLINE_LAUNCHER = Path("Launcher") / os.environ.get("PPHARNESS_OFFLINE_LAUNCHER", "Project+ Offline Launcher.dol")
+NETPLAY_LAUNCHER = Path("Launcher") / os.environ.get("PPHARNESS_NETPLAY_LAUNCHER", "Project+ Netplay Launcher.dol")
 
 
 def _env_path(name: str) -> Path | None:
@@ -33,6 +68,32 @@ def _env_path(name: str) -> Path | None:
 
 def workspace_root() -> Path:
     return _env_path("PPHARNESS_ROOT") or Path(__file__).resolve().parents[2]
+
+
+# One game plugin for every build of the game (game-code/build.sh, the plugin's variant.h; until
+# 2026-12-06 one per kind of build): PPOnline.rel.
+PLUGIN_VARIANTS = ("pplus",)
+
+
+def plugin_variant() -> str:
+    """The plugin's variant: there is one, "pplus" (the build profile's plugin bits, 0)."""
+    return "pplus"
+
+
+def plugin_path(variant: str | None = None) -> Path:
+    """The packed plugin put on an instance's SD card: PPHARNESS_PLUGIN (a frozen copy, e.g. the
+    one before a change) or game-code's build."""
+    frozen = _env_path("PPHARNESS_PLUGIN")
+    if frozen:
+        return frozen
+    return workspace_root() / "game-code" / "PPOnline" / "PPOnline.rel"
+
+
+def plugin_map(plugin: Path | None = None) -> Path:
+    """The link map beside a plugin (its statics' addresses, which differ between the variants):
+    PPOnlineMain.map beside PPOnline.rel, PPOnlineMain-pex.map beside PPOnline-pex.rel."""
+    p = plugin or plugin_path()
+    return p.with_name(p.stem.replace("PPOnline", "PPOnlineMain", 1) + ".map")
 
 
 def binaries_dir() -> Path:

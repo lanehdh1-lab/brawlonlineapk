@@ -115,10 +115,8 @@ export type ModsViewProps = {
   games?: GamesState | null;
   /** The game Home's tile picked (a GameItem key), until the player picks another. */
   initialGame?: string | null;
-  /** The game whose Play or Create room is starting. */
-  starting?: { key: string; action: "play" | "create" | "offline" | "download" } | null;
-  /** Play on the picked game: its search, after its download if it needs one. */
-  onPlay?: (item: GameItem) => void;
+  /** The game whose Create room, Play offline or download is starting. */
+  starting?: { key: string; action: "create" | "offline" | "download" } | null;
   /** "Play offline" (the games sidebar's right click): the game alone, no room, after its download if it needs one. */
   onPlayOffline?: (item: GameItem) => void;
   /** Download: a catalog game's download alone (the panel's button for a game not on this computer). */
@@ -144,10 +142,9 @@ const PICKED_KEY = "OTHER_GAMES_PICKED";
 const RAIL_KEY = "OTHER_GAMES_RAIL";
 /**
  * The open sidebar stands beside the rooms while the picked game's panel still has Play on its name's line with it
- * there; on a narrower page it lies over them (Sarah's board, 2026-12-02: "it should float at smaller widths and
- * be fixed at bigger widths", then "the sidebar should float before the width forces play onto the next line",
- * then, of a rule that closed it in the window's usual size, "it's weird how it's collapsed / floating by default
- * at regular size": the panel is Play alone since, so the usual window has room for both). The panel's line
+ * there; on a narrower page it lies over them (floating at smaller widths, fixed at bigger ones, and floating before
+ * the width forces Play onto the next line; a rule that closed it at the window's usual size went: the panel is Play
+ * alone since, so the usual window has room for both). The panel's line
  * without Play: its edges, its picture, the gaps and the least its name takes (games.module.css .panel,
  * .panelMain), and the rooms column's scrollbar.
  */
@@ -372,12 +369,6 @@ export const ModsView = (props: ModsViewProps) => {
                 : null
             }
             disabled={busy || (job !== null && !pickedJob)}
-            onPlay={() => {
-              if (picked) {
-                played(picked);
-                props.onPlay?.(picked);
-              }
-            }}
             onDownload={() => picked && props.onDownload?.(picked)}
             onCancelDownload={() => props.onCancelDownload?.()}
             onStar={() => picked && toggleStar(picked)}
@@ -468,8 +459,7 @@ export const ModsView = (props: ModsViewProps) => {
               )
             }
           />
-          {/* Brawlback's rooms under ours, and only for a player who connected Brawlback (Sarah's board, 2026-12-02:
-              "below all the brawlonline rooms, and you can scroll to them, and only when you're integrated"). */}
+          {/* Brawlback's rooms under ours (scrolled to), and only for a player who connected Brawlback. */}
           {props.brawlback && brawlbackConnected(props.brawlback.state) && <BrawlbackRoomsView {...props.brawlback} />}
         </div>
         {/* A closed sidebar's place is kept while the open one lies over the rooms. */}
@@ -1238,6 +1228,8 @@ export const RoomPanel = ({
       Messages.rate(sync.rate ?? 0),
       Messages.duration(sync.eta_s),
     );
+  } else if (sync?.step === "writing") {
+    syncLine = Messages.sdSyncWriting(sync.total ? Math.floor(((sync.done ?? 0) * 100) / sync.total) : 0);
   }
   let title: ReactNode = Messages.yourRoom();
   if (room) {
@@ -1255,7 +1247,7 @@ export const RoomPanel = ({
   } else if (status?.kind === "join") {
     title = Messages.joiningRoom();
   } else if (!status) {
-    title = Messages.opening();
+    title = Messages.openingRoom();
   }
   return (
     <section className={styles.roomPanel} data-testid="mods-room-panel">
@@ -1315,7 +1307,9 @@ export const RoomPanel = ({
             <LinearProgress
               variant="determinate"
               value={
-                sync?.step === "downloading" ? ((sync.done ?? 0) * 100) / (sync.total || 1) : (sync?.checked ?? 0) * 100
+                sync?.step === "downloading" || sync?.step === "writing"
+                  ? ((sync.done ?? 0) * 100) / (sync.total || 1)
+                  : (sync?.checked ?? 0) * 100
               }
             />
             <span>{syncLine}</span>

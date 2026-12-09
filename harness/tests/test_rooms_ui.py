@@ -25,13 +25,15 @@ sys.path.insert(0, str(ROOT / "tools" / "sdcard"))
 
 import drive  # noqa: E402
 import ppboot  # noqa: E402
+from ppharness import paths as ppharness_paths
 import ppom  # noqa: E402
 import roomsim  # noqa: E402
+from ppharness import brawl as B  # noqa: E402
 from ppharness.client import HarnessClient, PadInput  # noqa: E402
 
 pytestmark = [pytest.mark.dolphin, pytest.mark.gpu]
 
-PLUGIN = Path(os.environ.get("PPHARNESS_PLUGIN") or ROOT / "game-code" / "PPOnline" / "PPOnline.rel")
+PLUGIN = ppharness_paths.plugin_path()
 ART = ROOT / "run" / "artifacts" / "game-code" / "rooms" / "ui"
 
 # Brawl's CSS hand (muSelCharHand, the local area's +0x1A8): +0x90 x, +0x94 y, in the CSS's own
@@ -116,10 +118,11 @@ class Game:
         return self.u32(self.u32(self.area(i) + 0x41C) + 8)
 
     def banner_shown(self) -> bool:
-        """Brawl's READY TO FIGHT banner (muSelCharTask+0x3C4, MenSelchrReady) is visible: its
-        ScnMdlSimple's +0xCC flags have 0x60 set while nwSMSetVisibility hides it."""
+        """Brawl's READY TO FIGHT banner (MenSelchrReady, P+'s muSelCharTask+0x3C4: B.css_model)
+        is visible: its ScnMdlSimple's +0xCC flags have 0x60 set while nwSMSetVisibility hides it."""
         task = self.u32(self.u32(self.u32(0x805A0060) + 4) + 0x400)
-        return not self.u32(self.u32(self.u32(task + 0x3C4) + 0xC) + 0xCC) & 0x60
+        obj = B.css_model(self.c.read_mem, task, "MenSelchrReady_TopN")
+        return not self.u32(self.u32(obj + 0xC) + 0xCC) & 0x60
 
     def panel_offset(self, i: int) -> float:
         """Area i's panel model (+0xB0) offset, MuObject +0x3C."""
@@ -138,8 +141,11 @@ class Game:
                 v = max(45, min(127, int(abs(d) * 15)))
                 return 128 + (v if d > 0 else -v)
             sx, sy = axis(dx), axis(dy)
-            self.c.pad_script(0, [PadInput(main=(sx, sy), hold=3), PadInput(hold=2)])
-            self.sim.service(5)
+            # (close to it one frame of stick at a time: three overshoot a small `tol`, and the
+            # hand then goes back and forth around the target)
+            near = max(abs(dx), abs(dy)) < 1.5
+            self.c.pad_script(0, [PadInput(main=(sx, sy), hold=1 if near else 3), PadInput(hold=2)])
+            self.sim.service(3 if near else 5)
         raise AssertionError(f"hand did not reach {(x, y)}: {self.hand()}")
 
 
@@ -217,7 +223,7 @@ def test_room_ui_with_a_scripted_dolphin(game: Game) -> None:
     # The FFA button (the bar's STAGE button; A on it, as R): Teams on (three players: a team battle);
     # the panels in team colours. A room starts as FFA.
     assert not sim.room.teams
-    g.hand_to(*MODE_BUTTON, tol=0.5)
+    g.hand_to(*header_button(g, "mode"), tol=0.5)
     g.tap("A")
     g.wait(40)
     assert sim.room.teams
@@ -262,7 +268,7 @@ def test_room_ui_with_a_scripted_dolphin(game: Game) -> None:
     g.wait(20)
     assert ppom.read_local(c, sim.b)["lock"]["ready"] == 0
     # The PUBLIC button (the bar's ITEM button; A on it, as L): private.
-    g.hand_to(*PUBLIC_BUTTON, tol=0.5)
+    g.hand_to(*header_button(g, "public"), tol=0.5)
     g.tap("A")
     g.wait(30)
     assert not sim.room.public
@@ -370,9 +376,29 @@ def menu_open(g: Game) -> bool:
     return g.u32(css_task(g) + TASK_RULES_OPEN) != 0
 
 
-def create_room(g: Game) -> None:
+LAYOUT_ONE, LAYOUT_TWO, LAYOUT_ONE_SMALL = 1, 2, 3   # online_menu.cpp LAYOUT_*
+
+
+def room_status_layout(g: Game) -> tuple[int, int, bool]:
+    """The room's status line as laid out (DEBUG scratch[14]) and the layout the build's bar gives
+    a text of its width without a break (online_menu.cpp layoutStatus): one line up to the room's
+    fit (LAYOUT's cssBar[3]: P+'s 378 font units, REX's two rows of word buttons leave 620), one
+    smaller line up to the fit at WRAP_SCALE, else two; and whether the bar is P+'s (no build's own
+    cssBar in LAYOUT)."""
+    v = g.scratch(14)
+    layout = ppom.read_layout(g.c, g.sim.b)
+    width, fit = v & 0xFFFFFF, layout["cssBar"][3]
+    want = LAYOUT_ONE if width <= fit else LAYOUT_ONE_SMALL if width * 0.7 <= fit else LAYOUT_TWO
+    return v >> 24, want, "cssBar" not in layout["set"]
+
+
+def create_room(g: Game, layout: dict | None = None) -> None:
+    """Create Room from the main menu. `layout`: groups of a build's LAYOUT (games.json `layout`)
+    over the build's own, written before the character select is made, as Dolphin writes them."""
     g.steps("until muMenuMain 3000", "wait 60")
     g.sim = sim = roomsim.RoomSim(g.c)
+    if layout:
+        sim.layout = {**sim.layout, **layout}
     g.wait(60)
     g.tap("A")
     g.wait(60)
@@ -381,6 +407,35 @@ def create_room(g: Game) -> None:
     g.tap("A")
     sim.service(400, until=lambda: g.scene() == "scSelctCharacter" and sim.room is not None)
     g.wait(60)
+    wait_button_art(g)
+
+
+BUTTON_ART_KEPT, BUTTON_ART_NONE = 2, 3   # button_art.cpp g_buttonArt.state
+
+
+def button_art(g: Game) -> tuple[int, int, int, int] | None:
+    """g_buttonArt (button_art.cpp): its state, the CSS task its ITEM / STAGE are on and the two
+    models (0 until placed); None in a plugin without it."""
+    try:
+        a = ppom_sym(g, "g_buttonArt")
+    except KeyError:
+        return None
+    state = g.u32(a)
+    task, item, stage = struct.unpack(">3I", g.c.read_mem(a + 0x2C, 12))
+    return state, task, item, stage
+
+
+def wait_button_art(g: Game, frames: int = 300) -> None:
+    """On a CSS without Brawl's online art (REX) the room's buttons come from the disc, the first
+    time about 70 frames after the CSS is up: until they are placed (or cannot be had). Nothing to
+    wait for elsewhere (the state stays 0)."""
+    def settled() -> bool:
+        art = button_art(g)
+        if art is None or art[0] in (0, BUTTON_ART_NONE):
+            return True
+        return art[0] == BUTTON_ART_KEPT and art[1] == css_task(g) and art[2] != 0 and art[3] != 0
+    g.sim.service(frames, until=settled)
+    g.wait(5)
 
 
 def friends_cursor(g: Game) -> int:
@@ -415,11 +470,29 @@ def to_join_room(g: Game, pick: tuple[float, float] = FOX) -> None:
     g.wait(20)
 
 
+def header_button(g: Game, which: str) -> tuple[float, float]:
+    """PUBLIC ("public") or FFA ("mode") where a hand finds it: the plugin's g_headerRects (ITEM's
+    and STAGE's colL / colR, or on a CSS without Brawl's online art the words in the bar,
+    rules_button.cpp); P+'s places until the plugin has them."""
+    i = 0 if which == "public" else 1
+    try:
+        r = struct.unpack(">4f", g.c.read_mem(ppom_sym(g, "g_headerRects") + 16 * i, 16))
+    except (KeyError, OSError, ValueError, TypeError):
+        r = (0.0, 0.0, 0.0, 0.0)
+    if r[1] - r[0] > 0.5 and r[2] - r[3] > 0.5:
+        return ((r[0] + r[1]) / 2, (r[2] + r[3]) / 2)
+    return PUBLIC_BUTTON if i == 0 else MODE_BUTTON
+
+
 def header_buttons_shown(g: Game) -> tuple[bool, bool]:
-    """ITEM / STAGE (PUBLIC / FFA in a room: muSelCharTask +0x420 / +0x424) visible, as
-    banner_shown reads the READY TO FIGHT banner."""
+    """ITEM / STAGE (PUBLIC / FFA in a room: MenSelchrState0005 / 0006, P+'s muSelCharTask +0x420 /
+    +0x424: B.css_model) visible, as banner_shown reads the READY TO FIGHT banner."""
     task = css_task(g)
-    return tuple(not g.u32(g.u32(g.u32(task + o) + 0xC) + 0xCC) & 0x60 for o in (0x420, 0x424))
+    objs = [B.css_model(g.c.read_mem, task, f"MenSelchrState000{n}_TopN") for n in (5, 6)]
+    art = button_art(g)
+    if art and art[1] == task and art[2] and art[3]:
+        objs = [art[2], art[3]]   # (a CSS without the art: Brawl's own from the disc, button_art.cpp)
+    return tuple(not g.u32(g.u32(o + 0xC) + 0xCC) & 0x60 for o in objs)
 
 
 @pytest.fixture
@@ -430,8 +503,8 @@ def slow_create_game(dolphin_exe):
 
 
 def test_room_buttons_after_a_slow_create(slow_create_game: Game) -> None:
-    """WITH FRIENDS > Create Room on a slow connection (a player's report, 2026-10-24: "if you
-    create a room from the ingame menu ... private and team/ffa options don't appear"): the CSS is
+    """WITH FRIENDS > Create Room on a slow connection (a player's report, 2026-10-24: after
+    Create Room in the in-game menu, the private and team/FFA options did not appear): the CSS is
     up seconds before Dolphin says the room is there. PUBLIC / FFA are hidden while there is no
     room and show once there is one (they stayed hidden: hideHeaderArt only skipped them)."""
     g = slow_create_game
@@ -465,7 +538,7 @@ def test_room_buttons_after_a_slow_create(slow_create_game: Game) -> None:
     assert header_buttons_shown(g) == (True, True), "no PUBLIC / FFA once the room is there"
     g.shot("41-slow-create-room")
     # They work: the FFA button switches Teams.
-    g.hand_to(*MODE_BUTTON, tol=0.5)
+    g.hand_to(*header_button(g, "mode"), tol=0.5)
     g.tap("A")
     g.wait(40)
     assert sim.room.teams
@@ -609,7 +682,8 @@ def test_rules_button(rules_game: Game) -> None:
     st = rb.read()
     l, r, t, b = st["rect"]
     assert st["made"] == 1, st
-    assert r < PUBLIC_BUTTON[0] - 2.0 and r - l > 3.0 and b < PUBLIC_BUTTON[1] < t, st
+    pub = header_button(g, "public")
+    assert r < pub[0] - 2.0 and r - l > 3.0 and b < pub[1] < t, (st, pub)
     g.shot("01-room-css")
 
     # The hand on it: its button in the hand (+0xAC), the highlight playing, as on PUBLIC.
@@ -653,14 +727,16 @@ def test_rules_button(rules_game: Game) -> None:
     sim.room.status = 0
     g.wait(20)
 
-    # The status line ends before it: "Waiting on: Sarah, alice" (397 font units) no longer fits
-    # there at full size and is one smaller line (DEBUG scratch[14] >> 24: online_menu.cpp
-    # LAYOUT_ONE_SMALL, since ONE_LINE_MIN; it took two lines before).
+    # The status line ends before it: on P+ "Waiting on: Sarah, alice" (397 font units) no longer
+    # fits there at full size and is one smaller line (DEBUG scratch[14] >> 24: online_menu.cpp
+    # LAYOUT_ONE_SMALL, since ONE_LINE_MIN; it took two lines before). REX's bar has room for it.
     sim.add_player(1, "alice")
     g.wait(40)
     g.hand_to(20.0, 12.0, tol=0.5)
     g.wait(10)
-    assert sim.status_line() == "Waiting on: Sarah, alice" and g.scratch(14) >> 24 == 3, hex(g.scratch(14))
+    assert sim.status_line() == "Waiting on: Sarah, alice", sim.status_line()
+    got, want, pplus = room_status_layout(g)
+    assert got == want and (not pplus or got == LAYOUT_ONE_SMALL), (hex(g.scratch(14)), want)
     g.shot("06-status-line")
 
     # Not the host: A opens the same menu (read-only, RoomRules), B closes it, nothing is sent.
@@ -1188,12 +1264,14 @@ def test_status_line_one_smaller_line_before_two(game: Game) -> None:
     sim = g.sim
     sim.add_player(1, "alice")
     g.wait(30)
-    for text, layout, shot in (("sarahkitty3 quit - Press START", 3, "20-quit-one-small-line"),
-                               ("WWWWWWWWWWWWWWW quit - Press START to play again", 2, "21-long-two-lines")):
+    # (P+'s: on a build whose bar leaves the line more room, as its fit has it)
+    for text, layout, shot in (("sarahkitty3 quit - Press START", LAYOUT_ONE_SMALL, "20-quit-one-small-line"),
+                               ("WWWWWWWWWWWWWWW quit - Press START to play again", LAYOUT_TWO, "21-long-two-lines")):
         sim.set_error(text)
         g.wait(30)
         g.shot(shot)
-        assert g.scratch(14) >> 24 == layout, (text, hex(g.scratch(14)))
+        got, want, pplus = room_status_layout(g)
+        assert got == want and (not pplus or got == layout), (text, hex(g.scratch(14)), want)
 
 
 def test_room_play_line_long_names(play_game: Game) -> None:
@@ -1204,13 +1282,48 @@ def test_room_play_line_long_names(play_game: Game) -> None:
     g.shot("20-long-ruleset-16x9")
 
 
+# P+'s bar with the room's ruleset line moved into the column left of the grid, under the host's
+# lines (games.json cssBar [10..12], as Cobalt's and vBrawl's), and LAYOUT's cssText: dark text,
+# the ruleset line as a column at text size 0.5 (vBrawl's).
+COLUMN_LAYOUT = {"cssBar": [-318, 330, 158, 378, -640, -395, 0, -905, -690, 95, -905, -720, 170, 1.0],
+                 "cssText": [0, 0, 0, 1, 0.5]}
+
+
+def test_room_play_line_as_a_column(play_game: Game) -> None:
+    """A build whose character grid covers the ruleset line (Cobalt, vBrawl; board card,
+    2026-12-08) has it as a column of short lines under the host's lines: "Ruleset:", the name,
+    "Bo3:" and the score, or the stage choice, each on a line of its own (online_menu.cpp
+    roomButtons, LAYOUT cssText [3])."""
+    g = play_game
+    g.c.game_bridge_config(enabled=False)
+    create_room(g, COLUMN_LAYOUT)
+    layout = ppom.read_layout(g.c, g.sim.b)
+    assert "cssText" in layout["set"] and layout["cssText"][3] == 1.0, layout
+    view = RoomPlayView(g)
+    g.wait(30)
+    assert view.line() == "Ruleset:\nP+ default\nLoser picks the stage", view.line()
+    sim = g.sim
+    sim.name = LONG_NAMES[0]
+    r = sim.room
+    r.members[0].name = LONG_NAMES[0]
+    sim.add_player(1, LONG_NAMES[1])
+    r.ruleset_name, r.ruleset_code, r.best_of = LONG_RULESET, "NQRBTW", 3
+    r.set_on, r.score, r.sides = True, [1, 0], [0, 1]
+    g.wait(40)
+    g.hand_to(20.0, 12.0, tol=0.5)
+    g.wait(10)
+    want = "Ruleset:\n" + LONG_RULESET + "\nBo3:\n%s 1 - 0 %s" % LONG_NAMES
+    assert view.line() == want, view.line()
+    g.shot("21-ruleset-column")
+
+
 KANA_NAMES = ("にゃwにゃ", "サクラサクラサクラサクラサクラ")
 KANA_RULESET = "ルール"   # 9 bytes as UTF-8
 
 
 def test_kana_names_on_the_plates(play_game: Game) -> None:
     """Display names and ruleset names may have Hiragana and Katakana (the server's is_name_char:
-    what the game's font draws), and the plates showed them as "?" (board card 2026-10-24: "??w??").
+    what the game's font draws), and the plates showed them as "?" (board card 2026-10-24).
     The plugin prints them as UTF-8, a 15-kana name (45 bytes) whole."""
     g = play_game
     g.c.game_bridge_config(enabled=False)
@@ -1292,7 +1405,7 @@ def ppom_sym(g: Game, name: str) -> int:
             break
         m = nxt
     cur = None
-    for line in (PLUGIN.parent / "PPOnlineMain.map").read_text().splitlines():
+    for line in ppharness_paths.plugin_map(PLUGIN).read_text().splitlines():
         parts = line.split()
         if len(parts) == 5 and parts[4].startswith("."):
             cur = parts[4]
@@ -1481,34 +1594,42 @@ def slot_lines(g: Game) -> list[int]:
 
 
 def plate_colours(g: Game, name: str) -> list[str]:
-    """Each slot's card colour on a screenshot: the name plate's left end, left of the name
-    (1/1159 of the height a unit: x 330 + 375 * slot, y 1035-1075 on a 2000x1159 shot)."""
+    """Each slot's card colour on a screenshot: the hue most of its name plate's coloured pixels
+    have (1/1159 of the height a unit: x 335-545 + 375 * slot, y 1040-1070 on a 2000x1159 shot).
+    Grey and dark pixels are not counted (the name, the controller icon a mod's card has at the
+    plate's left end), and the hue is read whatever the brightness: a mod's cards are dimmer than
+    P+'s (Cobalt's yellow plate is 115,108,68)."""
     Image = pytest.importorskip("PIL.Image")
     g.shot(name)
     im = Image.open(g.art / f"{name}.png").convert("RGB")
+    return plate_colours_of(im)
+
+
+def plate_colours_of(im: Any) -> list[str]:
+    import colorsys
     k = im.size[1] / 1159.0
     out = []
     for slot in range(4):
         x0 = 335 + 375 * slot
-        box = im.crop((int(x0 * k), int(1040 * k), int((x0 + 30) * k), int(1070 * k)))
-        px = list(box.getdata())
-        r, gr, b = (sum(p[i] for p in px) / len(px) for i in range(3))
-        if r > 1.6 * b and gr > 1.6 * b and abs(r - gr) < 0.35 * max(r, gr):
-            out.append("yellow")
-        elif r > 1.4 * gr and r > 1.4 * b:
-            out.append("red")
-        elif b > 1.3 * r and b > 1.1 * gr:
-            out.append("blue")
-        elif gr > 1.3 * r and gr > 1.3 * b:
-            out.append("green")
-        else:
-            out.append(f"? {int(r)},{int(gr)},{int(b)}")
+        box = im.crop((int(x0 * k), int(1040 * k), int((x0 + 210) * k), int(1070 * k)))
+        votes: dict[str, int] = {}
+        for r, gr, b in box.get_flattened_data() if hasattr(box, "get_flattened_data") else box.getdata():
+            h, sat, val = colorsys.rgb_to_hsv(r / 255.0, gr / 255.0, b / 255.0)
+            if sat < 0.12 or val < 0.12:
+                continue
+            deg = h * 360.0
+            hue = ("red" if deg < 20 or deg >= 340 else "yellow" if 35 <= deg < 75 else
+                   "green" if 90 <= deg < 170 else "blue" if 200 <= deg < 265 else None)
+            if hue:
+                votes[hue] = votes.get(hue, 0) + 1
+        total = sum(votes.values())
+        best = max(votes, key=lambda c: votes[c]) if votes else ""
+        out.append(best if best and total >= 20 and votes[best] >= 0.6 * total else f"? {votes}")
     return out
 
 
 def test_colour_on_a_joiners_panel_at_p3(game: Game) -> None:
-    """Sarah's board (2026-10-26): "pressing R on my own port 3 portrait in a room changes the port 1
-    visual". A room's CSS shows the local card (area 0) at the player's slot, and P+'s L / R / Z
+    """Board, 2026-10-26: R on the player's own P3 card in a room recoloured P1's. A room's CSS shows the local card (area 0) at the player's slot, and P+'s L / R / Z
     step the line of the area under the hand, P1's, while the cards were drawn in their slots'
     lines: joined at P3, R recoloured P1's card, and then the player's own. Now each card is drawn
     in its own area's line and the lines hold the slots' colours. Joined at P3 of a free-for-all
@@ -1572,8 +1693,8 @@ def test_colour_on_a_joiners_panel_at_p3(game: Game) -> None:
 
 
 def test_colour_in_a_team_room_leaves_the_partners_card(game: Game) -> None:
-    """Sarah's board (2026-10-31): "changing my player / tag / shield / badge color in a teams room
-    also changes my partner's color". A team room's cards are drawn in the lines of the teams'
+    """Board, 2026-10-31: a colour change on the player's card in a team room changed the
+    partner's too. A team room's cards are drawn in the lines of the teams'
     ports (the red team's in P1's), and P+'s team battle byte (0x804E0304), set where Brawl's CSS
     switches team battle, stayed off in a room, so P+ read the lines' values and its L / R / Z
     stepped P1's: a red player's R turned their own card and their red partner's blue. Now the

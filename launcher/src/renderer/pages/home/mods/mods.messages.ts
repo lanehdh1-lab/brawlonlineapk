@@ -1,7 +1,7 @@
 export const ModsMessages = {
-  tabLabel: () => "Other Games",
+  tabLabel: () => "Games",
   /** The tab with the number of public rooms, once the room list has loaded. */
-  tabLabelWithCount: (count: number) => `Other Games (${count})`,
+  tabLabelWithCount: (count: number) => `Games (${count})`,
   intro: () =>
     "Play any Wii/GCN game with rollback (ex. NSMB Wii, REX, Brawl Minus, vBrawl). The whole game is shared. Players can drop in and out whenever they'd like, like plugging in a controller. Everyone in a room needs the exact same game.",
   yourBuilds: () => "Your games",
@@ -56,6 +56,8 @@ export const ModsMessages = {
   // The games sidebar and the picked game's panel (docs/design/play-anything.md; Sarah's board, 2026-12-02).
   playOffline: () => "Play offline",
   download: () => "Download",
+  // A game of Home's chips not on this computer: its first click asks, the second downloads (Sarah's wording).
+  downloadAsk: () => "Download?",
   openGameFolder: () => "Open game folder",
   deleteLocally: () => "Delete locally",
   deleteGameTitle: (name: string) => `Delete ${name}?`,
@@ -65,8 +67,8 @@ export const ModsMessages = {
   orderName: () => "A-Z",
   orderRecent: () => "Most recent",
   downloadingGame: (done: string, total: string) => `Downloading ${done} / ${total}`,
-  // A catalog game whose files were deleted outside the launcher (Sarah's board, 2026-12-02: "we need some obvious
-  // ui if they decide to delete that folder"); Play downloads it again. New wording, for her review.
+  // A catalog game whose files were deleted outside the launcher (2026-12-02); Play downloads it again. New wording,
+  // for her review.
   gameFilesMissing: () => "Files are missing.",
   // A built-in game needs the Brawl disc of Settings.
   needsBrawlDisc: () => "Set your Brawl disc in Settings first.",
@@ -75,6 +77,8 @@ export const ModsMessages = {
   // The room.
   yourRoom: () => "Your room",
   opening: () => "Starting Dolphin…",
+  /** The room panel until Dolphin's room file says the room: no window opens before the host's Start. */
+  openingRoom: () => "Opening the room…",
   joiningRoom: () => "Joining the room…",
   inRoom: (code: string) => `Room ${code}`,
   copyCode: () => "Copy code",
@@ -257,6 +261,9 @@ export const ModsMessages = {
   sdSyncChecking: (percent: number) => `Checking your SD card… ${percent}%`,
   sdSyncDownloading: (percent: number, rate: string, eta: string) =>
     `Downloading the host's SD card… ${percent}% · ${rate} · ${eta} left`,
+  // Bug report #498: "Yes, and overwrite local card" writes the downloaded card into the player's
+  // own after the download (gigabytes when the card's files moved). New, for Sarah's review.
+  sdSyncWriting: (percent: number) => `Writing the host's SD card into yours… ${percent}%`,
   rate: (bytesPerSecond: number) =>
     bytesPerSecond >= 1024 * 1024
       ? `${(bytesPerSecond / 1024 ** 2).toFixed(1)} MB/s`

@@ -87,7 +87,10 @@ export function defaultUserTemplate(ctx: DolphinPathEnv): string | null {
   return null;
 }
 
-/** Our game plugin's file name; P+'s Syriinge loads every `/Project+/pf/plugins/*.rel`. */
+/**
+ * Our game plugin's file name on a card; P+'s Syriinge loads every `/Project+/pf/plugins/*.rel`
+ * (and the plugin's loader reads itself again by this name, whichever variant it is).
+ */
 export const PLUGIN_FILE_NAME = "PPOnline.rel";
 /** Where the plugin goes on the P+ SD card (see docs/game-code.md section 2). */
 export const PLUGIN_SD_PATH = `/Project+/pf/plugins/${PLUGIN_FILE_NAME}`;
@@ -110,17 +113,21 @@ export type PluginLocation = {
  *    `<repo>/../game-code/PPOnline/PPOnline.rel` (no manifest).
  * 3. Packaged: `<resources>/plugins/PPOnline.rel` with its manifest `<resources>/plugins/PPOnline.json`,
  *    shipped through electron-builder's `extraResources` (see PPLUS_PORTING.md, "Shipping the plugin").
+ *
+ * One plugin for every build of the game (game-code/PPOnline/include/variant.h; until 2026-12-06
+ * one per kind of build).
  */
 export function defaultPluginLocation(ctx: DolphinPathEnv & { resourcesPath: string }): PluginLocation {
+  const file = PLUGIN_FILE_NAME;
   const fromEnv = ctx.env.PPO_PLUGIN_PATH;
   if (fromEnv && fromEnv.trim() !== "") {
     return { binary: fromEnv.trim(), manifest: null };
   }
   if (ctx.isDevelopment) {
-    return { binary: path.resolve(ctx.devRepoRoot, "..", "game-code", "PPOnline", PLUGIN_FILE_NAME), manifest: null };
+    return { binary: path.resolve(ctx.devRepoRoot, "..", "game-code", "PPOnline", file), manifest: null };
   }
   const dir = path.join(ctx.resourcesPath, "plugins");
-  return { binary: path.join(dir, PLUGIN_FILE_NAME), manifest: path.join(dir, "PPOnline.json") };
+  return { binary: path.join(dir, file), manifest: path.join(dir, file.replace(/\.rel$/, ".json")) };
 }
 
 /**

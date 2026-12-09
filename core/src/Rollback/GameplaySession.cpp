@@ -413,6 +413,9 @@ struct State
   // because none of them was ever heard (Online::PEER_NEVER_HEARD_TIMEOUT_MS; Lobby::unheard).
   Clock::time_point connecting_since{};
   u8 unheard_ports = 0;
+  // Another player's session gave up on a player it never heard from before the first game
+  // started (OnPeerLeft): why this session ends too ("" while it does not).
+  std::string start_abort;
   // 2v2 (ConnectOptions::twos_splits): the end of the ready-up for the next game (from the
   // connection for game 1, from the last game's end for the others), and how the session ended
   // (TakeTwosEnd; kept until taken or the next session).
@@ -809,6 +812,7 @@ struct State
     u32 sound = 0;   // nw4r::snd::detail::BasicSound*
     u32 handle = 0;  // nw4r::snd::SoundHandle* of the game object
     u64 gen = 0;     // which allocation of that sound object (pool objects are reused)
+    bool stream = false;  // a song (SoundIsStream): never stopped as mispredicted
   };
   std::array<std::vector<SndEntry>, 64> snd_played;
   std::array<s64, 64> snd_tag{};
@@ -983,8 +987,8 @@ struct State
     bool stop_armed = false;
     bool clip_ff = false;
     // A replay's long seek forward (past the frames played, so no keyframe near it): its
-    // fast-forward is shown and muted as a highlight's is (the user, 2026-10-24: "skimming through
-    // replays no longer shows the game fast forwarding? it just freezes until it's done").
+    // fast-forward is shown and muted as a highlight's is (2026-10-24: skimming through a
+    // replay had frozen until the seek was done, with no fast-forward shown).
     bool seek_ff = false;
     bool clip_record = false;
     bool clip_recording = false;
@@ -1162,10 +1166,16 @@ constexpr u32 MM_ITEM_SWITCH = 0x30, ITEM_SWITCH_SIZE = 0x10;
 // L-cancelling, the hitstun and shield modifiers, Special Modes...) are read straight from its
 // lines by P+'s codes, so every machine must have the same. Online the plugin writes every value
 // line (its defaults, the session's auto L-cancel; online_menu.cpp codeMenuLines). The lines are
-// found by the same layout the plugin uses (fudgepop's: +0 size u16, +2 type, +6 text offset,
-// +8 value, a selection's options pointer at +0x18). The per-player Character Select lines are
-// left out: P+ keeps the fighter being played in them.
-constexpr u32 CODE_MENU = 0x804E0000, CODE_MENU_SIZE = 0x2520, CODE_MENU_VALUE = 8;
+// found the way the plugin finds them (online_menu.cpp codeMenuNext): from the main page (the
+// header's +4) the pages follow one another, a page is 0x14 bytes (its +0 a u32 under 0x10000)
+// and then its lines, each as long as its +0 says (fudgepop's layout: +0 size u16, +2 type, +5
+// text offset u16, +8 value, a selection's options pointer at +0x18; types 0-2 are the value
+// lines). The walk ends at what is neither a page nor a line. A mod's menu is longer than P+'s
+// (P+ 0x2520 bytes and 85 value lines; Cobalt and P+Ex 158), so nothing here goes by P+'s size;
+// on P+ the walk gives the 85 lines a scan of those 0x2520 bytes gave, in the same order. The
+// per-player Character Select lines are left out: P+ keeps the fighter being played in them.
+constexpr u32 CODE_MENU = 0x804E0000, CODE_MENU_MAX = 0x10000, CODE_MENU_VALUE = 8;
+constexpr u32 CODE_MENU_MAIN_PAGE = 4, CODE_MENU_PAGE_HEADER = 0x14;
 
 struct CodeMenuLine
 {
@@ -1177,20 +1187,39 @@ struct CodeMenuLine
 std::vector<CodeMenuLine> CodeMenuValueLines(const Guest& g)
 {
   std::vector<CodeMenuLine> out;
-  const u8* m = g.Ptr(CODE_MENU, CODE_MENU_SIZE);
+  const u8* m = g.Ptr(CODE_MENU, CODE_MENU_MAX);
   if (!m)
     return out;
-  for (u32 o = 0; o + 0x20 <= CODE_MENU_SIZE; o += 4)
+  const auto u16_at = [m](u32 o) { return u32(m[o]) << 8 | m[o + 1]; };
+  const auto u32_at = [m](u32 o) {
+    return u32(m[o]) << 24 | u32(m[o + 1]) << 16 | u32(m[o + 2]) << 8 | m[o + 3];
+  };
+  const u32 end = CODE_MENU_MAX - 0x20;
+  const u32 main_page = u32_at(CODE_MENU_MAIN_PAGE);
+  if (main_page < CODE_MENU + 0x40 || main_page >= CODE_MENU + end || (main_page & 3))
+    return out;
+  u32 o = main_page - CODE_MENU;
+  if (u16_at(o) != 0)
+    return out;
+  while (o < end)
   {
+    if (u16_at(o) == 0)
+      o += CODE_MENU_PAGE_HEADER;
+    if (o >= end)
+      break;
     const u8* l = m + o;
-    const u32 size = u32(l[0]) << 8 | l[1];
-    const u32 type = l[2], text = l[6];
-    if ((size & 3) || size < 0x20 || size > 0x400 || o + size > CODE_MENU_SIZE)
+    const u32 size = u16_at(o);
+    const u32 type = l[2], text = u32(l[5]) << 8 | l[6];
+    if (size < 8 || (size & 3) || type > 8)
+      break;
+    const u32 at = o;
+    o += size;
+    if (type > 2 || size < 0x20 || size > 0x1000 || at + size > CODE_MENU_MAX)
       continue;
-    if (type > 2 || text < 0x1C || text >= size)
+    if (text < 0x1C || text >= size)
       continue;
-    const u32 options = u32(l[0x18]) << 24 | u32(l[0x19]) << 16 | u32(l[0x1A]) << 8 | l[0x1B];
-    if (type == 0 ? (options < CODE_MENU || options >= CODE_MENU + CODE_MENU_SIZE) : text != 0x20)
+    const u32 options = u32_at(at + 0x18);
+    if (type == 0 ? (options < CODE_MENU || options >= CODE_MENU + CODE_MENU_MAX) : text != 0x20)
       continue;
     const std::string_view t(reinterpret_cast<const char*>(l) + text, size - text);
     if (!std::isalpha(static_cast<unsigned char>(t[0])))
@@ -1205,7 +1234,7 @@ std::vector<CodeMenuLine> CodeMenuValueLines(const Guest& g)
     }
     if (t.substr(0, percent).find("Character Select") != std::string_view::npos)
       continue;
-    out.push_back({CODE_MENU + o, std::string(t.substr(0, percent))});
+    out.push_back({CODE_MENU + at, std::string(t.substr(0, percent))});
   }
   return out;
 }
@@ -1249,6 +1278,9 @@ std::vector<PeerData::ReplayCodeMenuLine> ReplayCodeMenuLines(const Guest& g,
 constexpr u32 SPECIAL_ROWS_AT = 0x18, SPECIAL_ROWS = 8, SPECIAL_OTHER = 7, OTHER_ALL_STAR = 2;
 constexpr u32 ALL_STAR_TABLE = 0x80588000, ALL_STAR_SIZE = 4 * 0xA0;
 constexpr u32 ALL_STAR_TABLE2 = 0x80588300, ALL_STAR_SIZE2 = 4 * 0x70;
+// P+'s special codes ("Reflect is Bunny", a branch in sqSpMelee; the plugin's Build::pplusSpecial):
+// a build without them (vBrawl) plays Brawl's own Special Brawl, whose OTHER 2 is the Angled camera.
+constexpr u32 PPLUS_SPECIAL_HOOK = 0x806DF23C;
 void AppendSpecialModes(const Guest& g, u32 game_global, const u8* mm, std::vector<u8>& key)
 {
   const auto rule = g.Ptr32(game_global + GG_SET_RULE);
@@ -1266,7 +1298,8 @@ void AppendSpecialModes(const Guest& g, u32 game_global, const u8* mm, std::vect
     key.insert(key.end(), pl + 0x48, pl + 0x4C);
   }
   key.insert(key.end(), mm + 0x50, mm + 0x54);
-  if (r[SPECIAL_OTHER] == OTHER_ALL_STAR)
+  const auto hook = g.Ptr32(PPLUS_SPECIAL_HOOK);
+  if (r[SPECIAL_OTHER] == OTHER_ALL_STAR && hook && (*hook >> 26) == 18)
   {
     if (const u8* t = g.Ptr(ALL_STAR_TABLE, ALL_STAR_SIZE))
       key.insert(key.end(), t, t + ALL_STAR_SIZE);
@@ -1804,9 +1837,41 @@ bool TestIpv4Dropped()
   return exists.load();
 }
 
+// Tests: PPR_GPRB_TEST_BLOCK_PORTS=<in-game ports 1-4, e.g. "4" or "2,4">: nothing the session
+// sends reaches those players, though the matchmaking connect before it did (set on both of a
+// pair: their sessions never hear each other, as P2 and P4 of room WZBV on prod, 2026-12-07).
+bool TestPortBlocked(const sf::IpAddress& to, u16 port)
+{
+  static const u8 blocked = [] {
+    u8 bits = 0;
+    if (const char* v = std::getenv("PPR_GPRB_TEST_BLOCK_PORTS"))
+    {
+      for (const char* c = v; *c; ++c)
+      {
+        if (*c >= '1' && *c < '1' + MAX_LOBBY_PLAYERS)
+          bits |= static_cast<u8>(1u << (*c - '1'));
+      }
+    }
+    return bits;
+  }();
+  if (blocked == 0)
+    return false;
+  bool hit = false;
+  ForEachPeer([&](int slot, const PeerView& p) {
+    if (((blocked >> slot) & 1) && ((p.ip && *p.ip == to && p.port == port) ||
+                                    (p.ip6 && *p.ip6 == to && p.port6 == port)))
+    {
+      hit = true;
+    }
+  });
+  return hit;
+}
+
 // A datagram to `to:port` from the socket of its family.
 sf::Socket::Status SendTo(const void* data, std::size_t size, const sf::IpAddress& to, u16 port)
 {
+  if (TestPortBlocked(to, port))
+    return sf::Socket::Status::Done;
   if (IsIpv6Handle(to))
     return s.socket6 ? s.socket6->Send(data, size, to, port) : sf::Socket::Status::Error;
   if (!s.socket)
@@ -3061,6 +3126,9 @@ bool Twos()
 // broke up (it ends because another player left: the others hear it from that player too).
 constexpr char TWOS_READY_TIMEOUT[] = "2v2 ready timeout";
 constexpr char TWOS_GROUP_ENDED[] = "2v2 group ended";
+// The error (and so the leave reason) of a session that gave up on players it never heard from:
+// its connect to them failed. Another session ending on it passes the words on in its own.
+constexpr char NEVER_HEARD_FROM[] = "never heard from ";
 
 // A player as a 2v2 notice names them: their display name (their state messages'), else "P<n>".
 std::string PeerName(int slot)
@@ -3124,6 +3192,29 @@ void OnPeerLeft(int slot, const std::string& reason)
     // ones ready, as between games).
     const bool search = NextGame() <= 1 || LockedFor(s.local_lock, NextGame());
     EndTwos(search ? TwosEndKind::Search : TwosEndKind::Idle, std::move(text));
+  }
+  // A match of 3-4 whose first game has not started: the player left because its connect to
+  // another one failed (its session never heard from that player). The players who heard
+  // everyone played on without the two (prod 2026-12-07, room WZBV: P2 and P4 never heard each
+  // other and were back on the room's CSS, "Could not connect", while P1 and P3 played the 2v2 as
+  // a 1v1). They play together or not at all, as when the connect fails before the session
+  // (Rooms' room-unreachable): this session ends too, and tells the others. A player who quits
+  // while the match loads still leaves the others to play (test_room_player_quits_while_the_match_loads).
+  int session_players = 1;
+  ForEachPeer([&](int, const PeerView&) { ++session_players; });
+  if (!Twos() && session_players >= 3 && s.match_index == 0 && s.start_abort.empty() &&
+      reason.find(NEVER_HEARD_FROM) != std::string::npos &&
+      (s.phase == Phase::Connecting || s.phase == Phase::Connected || s.phase == Phase::Barrier))
+  {
+    s.start_abort = PeerData::LeaveReason(
+        fmt::format("P{} left before the match: {}", slot + 1, reason));
+    WARN_LOG_FMT(BRAWLBACK, "gprb: {}: the match does not start without them", s.start_abort);
+    // At the barrier the game's thread ends it (OnLoopTop); before, the network thread does.
+    if (s.phase != Phase::Barrier)
+    {
+      s.error = s.start_abort;
+      s.phase = Phase::Error;
+    }
   }
 }
 
@@ -4064,8 +4155,12 @@ void NetThread()
           WARN_LOG_FMT(BRAWLBACK, "gprb: nothing from {} in {} ms since the session began",
                        list, Online::PEER_NEVER_HEARD_TIMEOUT_MS);
           s.unheard_ports = unheard;
-          s.error = "never heard from " + list;
+          s.error = NEVER_HEARD_FROM + list;
           s.phase = Phase::Error;
+          // The others hear why at once: a room's game of 3-4 ends on it (OnPeerLeft). Waiting for
+          // the tick below, the room had often stopped the session first (Stop's leave: no reason),
+          // and the others played on (prod 2026-12-07: P2's leave came without one).
+          SendLeave(s.error);
         }
       }
       if (s.peer_left && (s.phase == Phase::Connected || s.phase == Phase::Connecting))
@@ -9109,6 +9204,7 @@ std::optional<std::string> Connect(const ConnectOptions& options)
   s.recovery = {};
   s.quit_left = false;
   s.unheard_ports = 0;
+  s.start_abort.clear();
   s.twos_ready_until.reset();
   s.twos_end = {};
   auto socket4 = std::make_unique<MarkableUdpSocket>();
@@ -9459,8 +9555,9 @@ void Stop()
     // backend's stops leave it. StopPlayback ends it.
     if (s.mode == Mode::Playback)
       return;
-    // Leaving tells the peer at once, so it does not wait for the 7.2 s silence timeout.
-    SendLeave("");
+    // Leaving tells the peer at once, so it does not wait for the 7.2 s silence timeout; a session
+    // that gave up says why (OnPeerLeft reads it).
+    SendLeave(s.phase == Phase::Error ? std::string_view(s.error) : std::string_view());
     s.quit_left = false;
     if (InMatchPhase())
     {
@@ -11691,6 +11788,9 @@ bool OnLoopTop(const Core::CPUThreadGuard& guard)
     PeerView* hp = HostPeer();
     if (differs.empty() && HostSlot() != s.barrier_host)
       differs = "the host left before the match started";
+    // A player could not connect to another (OnPeerLeft): no one plays this match.
+    if (differs.empty() && !s.start_abort.empty())
+      differs = s.start_abort;
     // Tests (PPR_GPRB_TEST_GIVE_UP=<port 1-4>): that player's barrier gives up as a failed check
     // would, so the others' reaction can be seen: once every other player is at the barrier too,
     // as a setup check can only fail then (the others wait there when it does).
@@ -12004,33 +12104,51 @@ constexpr u32 SND_VT_STOP = 0x18;
 // A mispredicted run's sound fades out over this many sound frames (game frames) when it is
 // stopped: Stop(0) cut it off mid-waveform, which clicks.
 constexpr u32 SND_STOP_FADE_FRAMES = 3;
-constexpr std::array<u32, 3> SND_MANAGERS{0x38, 0x60, 0x88};
+constexpr u32 SND_STRM_MANAGER = 0x60;  // SND_MANAGERS' stream instances
+constexpr std::array<u32, 3> SND_MANAGERS{0x38, SND_STRM_MANAGER, 0x88};
 
 u32 ReadGuest(const Core::CPUThreadGuard& guard, u32 addr)
 {
   return PowerPC::MMU::HostIsRAMAddress(guard, addr) ? PowerPC::MMU::HostRead<u32>(guard, addr) : 0;
 }
 
-// The sound object is allocated (in one of the player's instance lists).
-bool SoundIsAllocated(const Core::CPUThreadGuard& guard, u32 sound)
+// The sound object is a stream: a song (Brawl streams only its music). The music is the sound
+// system's, which no rollback or keyframe puts back: sndSystem's current song (+0x6E0/+0x6E4)
+// and the stage song object that starts it (*0x805A01D8, in the Sound heap) run on through every
+// pass. A song one run starts is therefore not started again by a re-run of its frame, and the
+// bookkeeping never stops one as mispredicted (bug report #505: P+'s last-stock song,
+// <song>_b.brstm, started in a frame's first run and was faded out when a rollback re-ran that
+// frame, after P+ had stopped the stage's song for it: no music for the rest of the match).
+// SoundInManager: the sound object is in that instance manager's list of allocated sounds.
+bool SoundInManager(const Core::CPUThreadGuard& guard, u32 sound, u32 manager)
 {
   if (!s.snd_player)
     return false;
-  for (u32 off : SND_MANAGERS)
+  const u32 sentinel = s.snd_player + manager + 8;
+  u32 node = ReadGuest(guard, sentinel);
+  for (int n = 0; node && node != sentinel && n < 256; ++n)
   {
-    const u32 sentinel = s.snd_player + off + 8;
-    u32 node = ReadGuest(guard, sentinel);
-    for (int n = 0; node && node != sentinel && n < 256; ++n)
-    {
-      if (node - SND_PRIORITY_LINK == sound)
-        return true;
-      node = ReadGuest(guard, node);
-    }
+    if (node - SND_PRIORITY_LINK == sound)
+      return true;
+    node = ReadGuest(guard, node);
   }
   return false;
 }
 
-// The allocated sounds, {sound object, sound id} each.
+bool SoundIsStream(const Core::CPUThreadGuard& guard, u32 sound)
+{
+  return SoundInManager(guard, sound, SND_STRM_MANAGER);
+}
+
+// The sound object is allocated (in one of the player's instance lists).
+bool SoundIsAllocated(const Core::CPUThreadGuard& guard, u32 sound)
+{
+  return std::any_of(SND_MANAGERS.begin(), SND_MANAGERS.end(),
+                     [&](u32 manager) { return SoundInManager(guard, sound, manager); });
+}
+
+// The allocated sounds, {sound object, sound id} each, but the music (streams, SoundIsStream): what
+// a replay seek may stop.
 std::vector<std::pair<u32, u32>> AllocatedSounds(const Core::CPUThreadGuard& guard)
 {
   std::vector<std::pair<u32, u32>> out;
@@ -12038,6 +12156,8 @@ std::vector<std::pair<u32, u32>> AllocatedSounds(const Core::CPUThreadGuard& gua
     return out;
   for (u32 off : SND_MANAGERS)
   {
+    if (off == SND_STRM_MANAGER)
+      continue;
     const u32 sentinel = s.snd_player + off + 8;
     u32 node = ReadGuest(guard, sentinel);
     for (int n = 0; node && node != sentinel && n < 256; ++n)
@@ -12102,7 +12222,10 @@ void CommitSoundPass()
   if (!s.snd_first_run && DedupeSounds())
   {
     for (const auto& e : s.snd_remaining)
-      s.snd_to_stop.push_back(e);
+    {
+      if (!e.stream)  // the music plays on (SoundIsStream)
+        s.snd_to_stop.push_back(e);
+    }
   }
   s.snd_remaining.clear();
   s.snd_played[slot] = s.snd_new;
@@ -12183,7 +12306,6 @@ u32 SoundLoadPending(const Core::CPUThreadGuard& guard)
 // #215). As for the file IO, the main thread waits at the loop top while a stream is set up and
 // active but not prepared (nor failed). StrmPlayer's flags at StrmSound +0x190: setup, active,
 // started, prepared; +0x194 the task error flag.
-constexpr u32 SND_STRM_MANAGER = 0x60;  // SND_MANAGERS' stream instances
 constexpr u32 STRM_PLAYER_FLAGS = 0x190;
 constexpr u32 STRM_PLAYER_TASK_ERROR = 0x194;
 
@@ -12210,8 +12332,8 @@ u32 StreamPreparePending(const Core::CPUThreadGuard& guard)
 
 // The wait runs unthrottled (CoreTimingManager::SetRollbackLoadWait): no game frame runs during
 // it and the loads finish between the same two frames whatever the host's speed, so only its
-// wall-clock length changes (Sarah's board, 2026-10-29, All-Star: "there is SO much lag between
-// stocks when changing character", 0.3-0.7 s a change at the console's speed). The audio holds
+// wall-clock length changes (2026-10-29, All-Star: a long stall between stocks at each change of
+// character, 0.3-0.7 s a change at the console's speed). The audio holds
 // during it (SystemTimers' AudioDMACallback). A file the host reads slowly (the SD image, a cold
 // disk cache) still takes its time. PPR_GPRB_LOAD_WAIT=throttled keeps the console's speed
 // (comparisons).
@@ -12529,7 +12651,7 @@ SoundAllocDecision OnSoundAlloc(const Core::CPUThreadGuard& guard, u32 sound_id,
   return {SoundAllocAction::Reattach, e.sound};
 }
 
-void OnSoundAttached(const Core::CPUThreadGuard&, u32 handle, u32 sound, u32 sound_id)
+void OnSoundAttached(const Core::CPUThreadGuard& guard, u32 handle, u32 sound, u32 sound_id)
 {
   if (s.phase != Phase::Running || !s.snd_pass_open)
     return;
@@ -12543,7 +12665,7 @@ void OnSoundAttached(const Core::CPUThreadGuard&, u32 handle, u32 sound, u32 sou
   {
     gen = ++s.snd_gen[sound];  // a new allocation of this pool object
   }
-  s.snd_new.push_back({sound_id, sound, handle, gen});
+  s.snd_new.push_back({sound_id, sound, handle, gen, SoundIsStream(guard, sound)});
 }
 
 bool OnSoundStop(const Core::CPUThreadGuard&, u32 sound)

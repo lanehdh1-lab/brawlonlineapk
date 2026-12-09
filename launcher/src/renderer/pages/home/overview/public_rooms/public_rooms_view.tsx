@@ -8,14 +8,18 @@ import Button from "@mui/material/Button";
 import CircularProgress from "@mui/material/CircularProgress";
 import Tooltip from "@mui/material/Tooltip";
 import { clsx } from "clsx";
-import React from "react";
+import React, { useState } from "react";
 
+import { ShellMessages } from "@/app/shell/shell.messages";
 import { CharacterIcon, useHasStockIcons } from "@/components/profile/character_icon";
 import { RoomNameMessages } from "@/components/room_name/room_name.messages";
 import { RoomNameField } from "@/components/room_name/room_name_field";
 import { FriendsIcon } from "@/components/social/friend_icons";
 import { SocialMessages } from "@/components/social/social.messages";
+import { SplitButton } from "@/components/split_button/split_button";
 import { UserName } from "@/components/user_name/user_name";
+import type { GamePickItem } from "@/pages/play/game_pick_menu";
+import { GamePickMenu } from "@/pages/play/game_pick_menu";
 import type { PublicRoom, RoomMode, YourRoom } from "@/services/backend/types";
 
 import { JoinCodeBox } from "./join_code_box";
@@ -28,7 +32,16 @@ export type PublicRoomsState =
   | { kind: "logged-out" }
   | { kind: "loading" }
   | { kind: "unreachable" }
-  | { kind: "ready"; online: number; rooms: PublicRoom[] };
+  | {
+      kind: "ready";
+      online: number;
+      rooms: PublicRoom[];
+      /**
+       * Home: the rooms of the games not ticked, listed below the ticked games' under a separator (no separator when
+       * the ticked games have none).
+       */
+      others?: PublicRoom[];
+    };
 
 export type PublicRoomsViewProps = {
   state: PublicRoomsState;
@@ -45,6 +58,13 @@ export type PublicRoomsViewProps = {
   onCreate?: () => void;
   /** A create is being handed to the game. */
   creating?: boolean;
+  /** The picture of the game Create room opens, in place of its + (Home's game chips). */
+  createArt?: React.ReactNode;
+  /**
+   * Several games to make a room in (Home with several ticked): the picture on Create room is its own part, with an
+   * arrow, and opens their menu (each with the rules its room starts with); picking one only picks.
+   */
+  createPick?: { items: readonly GamePickItem[]; picked: string; onPick: (key: string) => void };
   /** Shown left of Create room: the ruleset box (ruleset_box.tsx). */
   rulesetBox?: React.ReactNode;
   /** The player has never created a room from here: "Create room" glows until they do. */
@@ -61,6 +81,8 @@ export type PublicRoomsViewProps = {
   onAdminRenameRoom?: (code: string, name: string) => Promise<void>;
   /** Stories and screenshots: your room's name box open with this text. */
   forceEditText?: string;
+  /** A room's game as a picture before its name (Home: several games ticked, or another game's room; every-game.md). */
+  roomArt?: (room: PublicRoom) => React.ReactNode;
 };
 
 /**
@@ -80,6 +102,8 @@ export const PublicRoomsView = ({
   onLogIn,
   onCreate,
   creating = false,
+  createArt,
+  createPick,
   rulesetBox,
   highlightCreate = false,
   onShowRuleset,
@@ -88,7 +112,9 @@ export const PublicRoomsView = ({
   onRenameRoom,
   onAdminRenameRoom,
   forceEditText,
+  roomArt,
 }: PublicRoomsViewProps) => {
+  const [pickAnchor, setPickAnchor] = useState<HTMLElement | null>(null);
   return (
     <section className={styles.block}>
       <div className={styles.bar}>
@@ -112,20 +138,50 @@ export const PublicRoomsView = ({
                   disableInteractive={true}
                 >
                   <span className={styles.createRoom}>
-                    <Button
-                      variant="outlined"
-                      color="inherit"
-                      disableElevation={true}
-                      disabled={creating || joiningCode != null}
-                      startIcon={creating ? <CircularProgress color="inherit" size={14} /> : <AddRoundedIcon />}
-                      onClick={onCreate}
-                      className={clsx(styles.createButton, highlightCreate && !creating && styles.createHighlight)}
-                      data-testid="create-room"
-                    >
-                      {Messages.createRoom()}
-                    </Button>
+                    {createPick ? (
+                      <SplitButton
+                        variant="outlined"
+                        menuSide="start"
+                        menuContent={creating ? <CircularProgress color="inherit" size={14} /> : createArt}
+                        label={Messages.createRoom()}
+                        onClick={onCreate}
+                        disabled={creating || joiningCode != null}
+                        menuDisabled={creating || joiningCode != null}
+                        menuLabel={ShellMessages.otherGames()}
+                        onMenu={setPickAnchor}
+                        menuOpen={pickAnchor !== null}
+                        className={clsx(styles.createButton, highlightCreate && !creating && styles.createHighlight)}
+                        testId="create-room"
+                        menuTestId="create-room-pick"
+                      />
+                    ) : (
+                      <Button
+                        variant="outlined"
+                        color="inherit"
+                        disableElevation={true}
+                        disabled={creating || joiningCode != null}
+                        startIcon={
+                          creating ? <CircularProgress color="inherit" size={14} /> : createArt ?? <AddRoundedIcon />
+                        }
+                        onClick={onCreate}
+                        className={clsx(styles.createButton, highlightCreate && !creating && styles.createHighlight)}
+                        data-testid="create-room"
+                      >
+                        {Messages.createRoom()}
+                      </Button>
+                    )}
                   </span>
                 </Tooltip>
+                {createPick && (
+                  <GamePickMenu
+                    anchor={pickAnchor}
+                    items={createPick.items}
+                    picked={createPick.picked}
+                    onPick={createPick.onPick}
+                    onClose={() => setPickAnchor(null)}
+                    testId="create-room-menu"
+                  />
+                )}
               </>
             )}
           </div>
@@ -163,8 +219,9 @@ export const PublicRoomsView = ({
             </Button>
           </div>
         );
-      case "ready":
-        if (state.rooms.length === 0) {
+      case "ready": {
+        const others = state.others ?? [];
+        if (state.rooms.length === 0 && others.length === 0) {
           return (
             <div className={styles.centered}>
               <MeetingRoomOutlinedIcon style={{ fontSize: 48 }} />
@@ -181,36 +238,48 @@ export const PublicRoomsView = ({
             </div>
           );
         }
+        // The player's own room is first even when it is another game's.
+        const own = others.find((r) => r.code === yourRoom?.code);
+        const top = pinOwn(own ? [own, ...state.rooms] : state.rooms, yourRoom?.code);
+        const below = own ? others.filter((r) => r !== own) : others;
         return (
           <ul className={styles.list}>
-            {pinOwn(state.rooms, yourRoom?.code).map((room) =>
-              room.code === yourRoom?.code ? (
-                <li key={room.code}>
-                  <OwnRoomRow
-                    room={room}
-                    host={yourRoom.host || onAdminRenameRoom != null}
-                    onRename={yourRoom.host ? onRenameRoom : onAdminRenameRoom}
-                    onShowRuleset={onShowRuleset}
-                    forceEditText={forceEditText}
-                  />
-                </li>
-              ) : (
-                <li key={room.code}>
-                  <RoomRow
-                    room={room}
-                    joining={joiningCode === room.code}
-                    busy={joiningCode != null}
-                    onJoin={onJoin}
-                    onShowRuleset={onShowRuleset}
-                    onRename={onAdminRenameRoom}
-                    forceState={forceRowState?.code === room.code ? forceRowState.state : undefined}
-                  />
-                </li>
-              ),
+            {top.map(renderRoom)}
+            {top.length > 0 && below.length > 0 && (
+              <li className={styles.separator} role="separator" data-testid="other-games-rooms" />
             )}
+            {below.map(renderRoom)}
           </ul>
         );
+      }
     }
+  }
+
+  function renderRoom(room: PublicRoom) {
+    return room.code === yourRoom?.code ? (
+      <li key={room.code}>
+        <OwnRoomRow
+          room={room}
+          host={yourRoom.host || onAdminRenameRoom != null}
+          onRename={yourRoom.host ? onRenameRoom : onAdminRenameRoom}
+          onShowRuleset={onShowRuleset}
+          forceEditText={forceEditText}
+        />
+      </li>
+    ) : (
+      <li key={room.code}>
+        <RoomRow
+          room={room}
+          art={roomArt?.(room)}
+          joining={joiningCode === room.code}
+          busy={joiningCode != null}
+          onJoin={onJoin}
+          onShowRuleset={onShowRuleset}
+          onRename={onAdminRenameRoom}
+          forceState={forceRowState?.code === room.code ? forceRowState.state : undefined}
+        />
+      </li>
+    );
   }
 };
 
@@ -344,6 +413,38 @@ const OwnRoomRow = ({
   );
 };
 
+/** A room row's name line and its players. */
+const RoomMain = ({
+  room,
+  onRename,
+}: {
+  room: PublicRoom;
+  onRename?: (code: string, name: string) => Promise<void>;
+}) => (
+  <>
+    <div className={styles.hostLine}>
+      <FriendsOnlyMark room={room} />
+      {onRename ? (
+        <div className={styles.host}>
+          <RoomNameField
+            name={room.name ?? null}
+            fallback={RoomNameMessages.defaultName(room.host)}
+            canEdit={true}
+            onSave={async (name) => onRename(room.code, name)}
+            inButton={true}
+          />
+        </div>
+      ) : (
+        // A room its host didn't name: "alice's room" in grey, so a real name stands out.
+        <div className={clsx(styles.host, !room.name && styles.unnamed)}>
+          {room.name ?? RoomNameMessages.defaultName(room.host)}
+        </div>
+      )}
+    </div>
+    <PlayerNames room={room} />
+  </>
+);
+
 export const RoomRow = React.memo(function RoomRow({
   room,
   joining,
@@ -352,6 +453,7 @@ export const RoomRow = React.memo(function RoomRow({
   onShowRuleset,
   onRename,
   forceState,
+  art,
 }: {
   room: PublicRoom;
   joining: boolean;
@@ -361,6 +463,8 @@ export const RoomRow = React.memo(function RoomRow({
   onShowRuleset?: (room: PublicRoom) => void;
   /** An admin account: the room's pencil, as its host has. */
   onRename?: (code: string, name: string) => Promise<void>;
+  /** The room's game, before its name. */
+  art?: React.ReactNode;
   forceState?: "hover" | "pressed";
 }) {
   const inGame = room.status === "in-game";
@@ -385,30 +489,22 @@ export const RoomRow = React.memo(function RoomRow({
           }
         }}
       >
-        <div className={styles.main}>
-          <div className={styles.hostLine}>
-            <FriendsOnlyMark room={room} />
-            {onRename ? (
-              <div className={styles.host}>
-                <RoomNameField
-                  name={room.name ?? null}
-                  fallback={RoomNameMessages.defaultName(room.host)}
-                  canEdit={true}
-                  onSave={async (name) => onRename(room.code, name)}
-                  inButton={true}
-                />
-              </div>
-            ) : (
-              // A room its host didn't name: "alice's room" in grey, so a real name stands out.
-              <div className={clsx(styles.host, !room.name && styles.unnamed)}>
-                {room.name ?? RoomNameMessages.defaultName(room.host)}
-              </div>
-            )}
+        {art != null ? (
+          <div className={clsx(styles.main, styles.mainWithArt)}>
+            <span className={styles.roomArt}>{art}</span>
+            <div className={styles.mainText}>
+              <RoomMain room={room} onRename={onRename} />
+            </div>
           </div>
-          <PlayerNames room={room} />
-        </div>
-        <RulesetCell room={room} onShow={onShowRuleset} />
-        <span className={styles.mode}>{modeLabel(room.mode)}</span>
+        ) : (
+          <div className={styles.main}>
+            <RoomMain room={room} onRename={onRename} />
+          </div>
+        )}
+        {room.lobby ? <span className={styles.ruleset} /> : <RulesetCell room={room} onShow={onShowRuleset} />}
+        <span className={styles.mode} style={room.lobby ? { visibility: "hidden" } : undefined}>
+          {modeLabel(room.mode)}
+        </span>
         <RoomPlayers room={room} />
         <span className={clsx(styles.status, inGame ? styles.inGame : styles.waiting)}>
           <span className={styles.statusDot} />

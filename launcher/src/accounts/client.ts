@@ -1,4 +1,6 @@
 import { rulesetForServer } from "@common/rulesets";
+import { parseSearchFound } from "@social/search_found";
+import type { LauncherSearchStatus } from "@social/types";
 
 import type {
   AccountsErrorBody,
@@ -115,16 +117,19 @@ export class AccountsHttpClient {
     return this._request("GET", "/v1/me/user-json", { token });
   }
 
-  publicUser(uid: string): Promise<AccountsPublicUser> {
-    return this._request("GET", `/user/${encodeURIComponent(uid)}?additionalFields=chatMessages,rank`, {});
+  /** `game`: a mod's Ranked (mm's id; common/online_games.ts), P+'s without it. */
+  publicUser(uid: string, game?: string): Promise<AccountsPublicUser> {
+    const g = game ? `&game=${encodeURIComponent(game)}` : "";
+    return this._request("GET", `/user/${encodeURIComponent(uid)}?additionalFields=chatMessages,rank${g}`, {});
   }
 
   updateProfile(token: string, update: ProfileUpdate): Promise<PlayerProfile> {
     return this._request("PUT", "/v1/me/profile", { token, body: update });
   }
 
-  profile(id: string): Promise<PlayerProfile> {
-    return this._request("GET", `/v1/profiles/${encodeURIComponent(id)}`, {});
+  /** `game`: the profile's `ranked` of a mod's Ranked, P+'s without it. */
+  profile(id: string, game?: string): Promise<PlayerProfile> {
+    return this._request("GET", `/v1/profiles/${encodeURIComponent(id)}${queryString({ game })}`, {});
   }
 
   async cooldownNotice(token: string): Promise<CooldownNotice | null> {
@@ -157,7 +162,7 @@ export class AccountsHttpClient {
     return this._request("GET", "/v1/launcher", {});
   }
 
-  leaderboard(query: { limit?: number; after?: string; q?: string }): Promise<LeaderboardPage> {
+  leaderboard(query: { limit?: number; after?: string; q?: string; game?: string }): Promise<LeaderboardPage> {
     return this._request("GET", `/v1/ranked/leaderboard${queryString(query)}`, {});
   }
 
@@ -177,12 +182,32 @@ export class AccountsHttpClient {
   }
 
   /** `GET /v1/me/friends/leaderboard`: the account's and its friends' leaderboard rows. */
-  friendsLeaderboard(token: string): Promise<LeaderboardPage> {
-    return this._request("GET", "/v1/me/friends/leaderboard", { token });
+  friendsLeaderboard(token: string, game?: string): Promise<LeaderboardPage> {
+    return this._request("GET", `/v1/me/friends/leaderboard${queryString({ game })}`, { token });
   }
 
   rooms(token: string): Promise<RoomList> {
     return this._request("GET", "/v1/rooms", { token });
+  }
+
+  /** `POST /v1/me/search`: a search of several games from the launcher (docs/design/every-game.md). */
+  async startSearch(token: string, mode: "unranked" | "ranked", games: string[]): Promise<void> {
+    await this._request("POST", "/v1/me/search", { token, body: { mode, games } });
+  }
+
+  /** `DELETE /v1/me/search`: ends the search, and the pair it made if that still holds on mm. */
+  async cancelSearch(token: string): Promise<void> {
+    await this._request("DELETE", "/v1/me/search", { token });
+  }
+
+  /** `GET /v1/me/search`: the search as the server has it (a match or an end the social stream missed). */
+  async searchStatus(token: string): Promise<LauncherSearchStatus> {
+    const res = await this._request<{ state?: string; found?: unknown }>("GET", "/v1/me/search", { token });
+    if (res.state === "searching") {
+      return { state: "searching" };
+    }
+    const found = res.state === "found" ? parseSearchFound(res.found) : null;
+    return found ? { state: "found", found } : { state: "none" };
   }
 
   /** `PUT /v1/me/room-name`: what was stored. */
@@ -250,7 +275,7 @@ export class AccountsHttpClient {
     return this._request("GET", `/v1/changelogs${queryString(query)}`, {});
   }
 
-  browseRulesets(query: { q?: string; limit?: number; after?: string }): Promise<RulesetPage> {
+  browseRulesets(query: { q?: string; game?: string; limit?: number; after?: string }): Promise<RulesetPage> {
     return this._request("GET", `/v1/rulesets${queryString(query)}`, {});
   }
 

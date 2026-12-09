@@ -212,7 +212,7 @@
 }
 
 /* The rank card fits its side of the panel, whatever is beside it (the Other Games block took 190 px of it, and the
-   line under the rating went off the panel's edge; Sarah's board, 2026-12-02: "graph goes off the side"). Its side
+   line under the rating went off the panel's edge, 2026-12-02). Its side
    is the measure: the numbers give way (the small line is cut with dots, the line under them is as wide as they
    are), then the card is the small one, then the line and the small line go. */
 .rankedSide {
@@ -259,4 +259,34 @@
   .spark {
     display: none;
   }
+}
+
+/* Home's panel for a machine game alone (lobby_game_panel.tsx). */
+.lobbyGame {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex: none;
+}
+
+.lobbyArt {
+  border-radius: 10px;
+  overflow: hidden;
+  flex: none;
+}
+
+/* Several machine games ticked: a panel each, one under the other. */
+.lobbyGames {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: none;
+}
+
+.lobbyName {
+  min-width: 120px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

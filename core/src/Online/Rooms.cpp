@@ -28,12 +28,15 @@
 #include "Core/Core.h"
 #include "BrawlOnline/Online/Chat.h"
 #include "BrawlOnline/Online/GameAlive.h"
+#include "BrawlOnline/Online/GameBuild.h"
 #include "BrawlOnline/Online/GameSetup.h"
+#include "BrawlOnline/Online/GameSwitchKept.h"
 #include "BrawlOnline/Online/InputView.h"
 #include "BrawlOnline/Online/QuickChat.h"
 #include "BrawlOnline/Online/Matchmaking.h"
 #include "Core/Online/ModsRoom.h"
 #include "BrawlOnline/Online/OnlineClient.h"
+#include "BrawlOnline/Online/SearchGames.h"
 #include "BrawlOnline/Online/Ranked.h"
 #include "BrawlOnline/Online/RoomWatch.h"
 #include "Core/Online/SpeedCheck.h"
@@ -164,8 +167,11 @@ struct Launch
                           // "unranked" or "ranked" (Queue)
   std::string ruleset;    // Create: the launcher box's ruleset code (normalised), "" none
   bool is_public = true;  // Create: false for a private room ("public": false)
+  bool paired = false;    // Queue: a launcher search found the opponent ("paired": true)
+  u8 char_kind = 0xFF;    // Queue from QueueSelf: the character to place (0xFF none)
   s64 created_ms = 0;     // its createdAt
   bool answered = false;  // "accepted" already (held during the game's boot)
+  bool game_switch = false;  // QueueSelf's (a game switch's own Play)
 };
 
 struct State
@@ -242,8 +248,10 @@ struct State
   u8 direct_seq = 0;        // bumped on an accepted Direct invite (LOCAL.directJoin)
   std::string direct_code;  // its connect code (LOCAL.directPrefix / directNumber)
   // Or the launcher's Play unranked / Play ranked (join-room.json kind "queue"), with direct_seq
-  // and no code: 1 Unranked, 2 Ranked, 0 a Direct invite (LOCAL.directNumber, zero prefix).
+  // and no code: 1 Unranked, 2 Ranked, 0 a Direct invite (LOCAL.directNumber, zero prefix);
+  // DIRECT_QUEUE_PAIRED added when a launcher search found the opponent ("paired": true).
   u8 direct_queue = 0;
+  u8 direct_kind = 0;   // QueueSelf's character (kind + 1)
   u8 create_seq = 0;        // bumped on an accepted launcher create (LOCAL.roomCreate)
   // A launcher create from a room: room-leave goes out right before the pending create (the
   // outbox would send it after, and leave the new room).
@@ -257,6 +265,12 @@ struct State
   picojson::value last_request;  // null or {id, result, message}
   std::string delay_request;     // the id of the last input-delay.json taken
   std::string status_written;
+  // A search of several games (docs/design/game-switch.md §4.4): when the running search started
+  // (game-status `search`, "" none), and the build a match was found in that this Dolphin could not
+  // switch to by itself (game-status `switchTo`, null none): the launcher starts it.
+  std::string search_since;
+  picojson::value switch_to;
+  picojson::value make_snapshot;   // game-status `makeSnapshot` (AskLauncherSnapshot), null none
   Clock::time_point status_at{};
   u64 requests_seen = 0;
 
@@ -466,6 +480,8 @@ void Handle(const Message& m, Actions* a, Clock::time_point now)
     s.conn = Conn::Online;
     s.online_since = now;
     s.mm_game_alive = m.game_alive;
+    GameBuild::SetLayout(m.layout);
+    Client::GetUser().SetRankedGame(m.game);
     s.conn_error.clear();
     ++s.serial;
     Log("online");
@@ -787,7 +803,8 @@ void PollJoinRequest()
   }
   // "kind": absent or "room" is a room to join ("code"); "direct" a Direct invite
   // ("connectCode", the other player's connect code); "create" a new room (no code); "queue"
-  // the Unranked or Ranked CSS ("queue": "unranked" or "ranked"). docs/rooms-protocol.md §5.
+  // the Unranked or Ranked CSS ("queue": "unranked" or "ranked"; "paired": true when a launcher
+  // search found the opponent, docs/design/every-game.md §6). docs/rooms-protocol.md §5.
   if (kind && (!kind->is<std::string>() ||
                (kind->get<std::string>() != "room" && kind->get<std::string>() != "direct" &&
                 kind->get<std::string>() != "create" && kind->get<std::string>() != "queue")))
@@ -805,6 +822,7 @@ void PollJoinRequest()
   std::optional<std::string> target;
   std::string ruleset;
   bool is_public = true;
+  bool paired = false;
   if (launch_kind == LaunchKind::Create)
   {
     target = std::string();
@@ -836,6 +854,10 @@ void PollJoinRequest()
       Log("join-room.json: a queue request without \"unranked\", \"ranked\" or \"twos\": ignored");
       return;
     }
+    // The opponent is held for this player already: the game searches from the CSS, not from the
+    // waiting room (2v2 keeps its party's CSS either way).
+    if (const picojson::value* p = get("paired"); p && p->is<bool>() && *target != "twos")
+      paired = p->get<bool>();
   }
   else if (launch_kind == LaunchKind::Direct)
   {
@@ -872,12 +894,13 @@ void PollJoinRequest()
     return;
   }
   s.launch = Launch{CleanText(id->get<std::string>(), 100), launch_kind, *target, ruleset, is_public,
-                    *at};
+                    paired, 0xFF, *at};
   const char* what = launch_kind == LaunchKind::Direct ? "play Direct with " :
                      launch_kind == LaunchKind::Create ? "create a room" :
                      launch_kind == LaunchKind::Queue  ? "go to the CSS of " :
                                                          "join ";
-  Log(fmt::format("launcher asks to {}{} (request {})", what, *target, s.launch->id));
+  Log(fmt::format("launcher asks to {}{}{} (request {})", what, *target, paired ? " (paired)" : "",
+                  s.launch->id));
 }
 
 // input-delay.json (docs/rooms-protocol.md §5): the player changed the launcher's Input Delay
@@ -961,6 +984,11 @@ DolphinBusy QueryBusy()
   return b;
 }
 
+// A game switch's own Play was handed to the game (DecideLaunch, under s_mutex): the loop tells
+// GameSwitchKept after the lock (Landed: the card's picture slams as the game's plugin plays its
+// confirm sound taking it).
+bool s_switch_play_handed = false;
+
 void DecideLaunch(const DolphinBusy& busy, bool logged_in, const std::string& own_code,
                   Clock::time_point now)
 {
@@ -970,6 +998,10 @@ void DecideLaunch(const DolphinBusy& busy, bool logged_in, const std::string& ow
   const Launch l = *s.launch;
   const Screen screen = static_cast<Screen>(s.screen);
   const bool dolphin_busy = busy.searching || busy.session || busy.in_match || s.rg.active;
+  // A game switch's reboot: its own Play waits for the new game's boot (the old game, still
+  // stopping, shows its search's screen, which would refuse it; board card 1403, 2026-12-09).
+  if (l.game_switch && GameSwitchKept::RebootBeforeBoot())
+    return;
   // The game is still booting (docs/rooms-protocol.md §5 step 2, a click that launched the game,
   // or one during its boot): the request is accepted at once and kept until the game first shows
   // its menus, at most REQUEST_MAX_AGE_MS from its createdAt. What the game reports before that
@@ -1043,16 +1075,23 @@ void DecideLaunch(const DolphinBusy& busy, bool logged_in, const std::string& ow
     if (l.kind == LaunchKind::Queue)
     {
       s.direct_code.clear();
-      // LOCAL.directNumber (ppom.h DirectQueue): 1 Unranked, 2 Ranked, 4 the 2V2 CSS.
+      // LOCAL.directNumber (ppom.h DirectQueue): 1 Unranked, 2 Ranked, 4 the 2V2 CSS;
+      // DIRECT_QUEUE_PAIRED with it: its search skips the waiting room.
       s.direct_queue = l.code == "ranked" ? 2 : l.code == "twos" ? 4 : 1;
+      if (l.paired)
+        s.direct_queue |= DIRECT_QUEUE_PAIRED;
+      s.direct_kind = l.paired && l.char_kind < 0xFF ? static_cast<u8>(l.char_kind + 1) : 0;
       ++s.direct_seq;
-      Log(fmt::format("launcher Play: the game goes to the {} CSS (direct {})", l.code,
-                      s.direct_seq));
+      if (l.game_switch)
+        s_switch_play_handed = true;
+      Log(fmt::format("launcher Play: the game goes to the {} CSS{} (direct {})", l.code,
+                      l.paired ? ", its search paired" : "", s.direct_seq));
       ++s.serial;
       return;
     }
     s.direct_code = l.code;
     s.direct_queue = 0;
+    s.direct_kind = 0;
     ++s.direct_seq;
     Log(fmt::format("Direct invite: the game plays {} (direct {})", l.code, s.direct_seq));
     ++s.serial;
@@ -1117,6 +1156,33 @@ void WriteGameStatus(const DolphinBusy& busy, Clock::time_point now, bool force)
   const int delay_setting = Config::Get(Config::ONLINE_INPUT_DELAY);
   const int machine_delay = Machine::CurrentInputDelay();
   const int current = machine_delay >= 0 ? machine_delay : Gprb::Session::CurrentInputDelay();
+  // The running Unranked / Ranked search, for the launcher's queue box (asked before s_mutex: the
+  // client and the build have locks of their own): its mode, the games it plays (SearchGames: the
+  // list's, this game first; this game alone with "this game only").
+  const auto search_mode = busy.searching ? Client::SearchMode() : std::nullopt;
+  const bool searching_queue =
+      search_mode == Matchmaking::Mode::Unranked || search_mode == Matchmaking::Mode::Ranked;
+  picojson::array search_games;
+  if (searching_queue)
+  {
+    size_t count = 0;
+    std::string own;
+    const std::string all = SearchGames::Names(GameBuild::Key(), &count, &own);
+    if (SearchGames::Get().only_this)
+    {
+      search_games.emplace_back(own);
+    }
+    else
+    {
+      size_t at = 0;
+      while (at <= all.size())
+      {
+        const size_t comma = std::min(all.find(", ", at), all.size());
+        search_games.emplace_back(all.substr(at, comma - at));
+        at = comma + 2;
+      }
+    }
+  }
   {
     std::lock_guard lk(s_mutex);
     const Screen screen = static_cast<Screen>(s.screen);
@@ -1160,6 +1226,25 @@ void WriteGameStatus(const DolphinBusy& busy, Clock::time_point now, bool force)
     o["room"] = s.phase == Phase::In && s.view ? picojson::value(s.view->code) : picojson::value();
     o["pid"] = picojson::value(static_cast<double>(Pid()));
     o["lastRequest"] = s.last_request;
+    // (and when it started)
+    if (searching_queue)
+    {
+      if (s.search_since.empty())
+        s.search_since = IsoUtcNow();
+      picojson::object search;
+      search["mode"] = picojson::value(search_mode == Matchmaking::Mode::Ranked ? "ranked" : "unranked");
+      search["games"] = picojson::value(search_games);
+      search["startedAt"] = picojson::value(s.search_since);
+      o["search"] = picojson::value(search);
+    }
+    else
+    {
+      s.search_since.clear();
+    }
+    if (!s.switch_to.is<picojson::null>())
+      o["switchTo"] = s.switch_to;
+    if (!s.make_snapshot.is<picojson::null>())
+      o["makeSnapshot"] = s.make_snapshot;
     // The Input Delay setting this Dolphin plays with (0: automatic), the running game's delay
     // (null: none runs), and the last input-delay.json taken.
     picojson::object delay;
@@ -1476,6 +1561,8 @@ void Thread()
   ENetHost* host = nullptr;
   ENetPeer* peer = nullptr;
   Clock::time_point conn_started{};
+  // The build of the game the connection's `hello` named (Online/GameBuild.h).
+  std::string hello_game;
   Clock::time_point next_file{};
   bool was_logged_in = false;
   bool was_twos_busy = false;
@@ -1510,10 +1597,38 @@ void Thread()
     const UserInfo info = user.GetUserInfo();
     const bool logged_in = user.IsLoggedIn() && !info.uid.empty() && !info.play_key.empty();
 
+    // The connection waits for the game's build (known once its plugin is up, a few seconds
+    // after boot): `hello` names it, so nothing the game or the launcher asks comes before mm
+    // knows it. A whole-machine session's game has no plugin and is not waited for.
+    bool build_ready = false;
+
     // Logged out (or another account): close; the room is gone with the connection.
     bool want = false;
     {
       std::lock_guard lk(s_mutex);
+      // A create or join the launcher handed over waits for the build itself (a slow boot is
+      // not a game without the plugin), and does not time out meanwhile.
+      build_ready = GameBuild::ReadyForHello(Machine::IsArmed(),
+                                             s.pending ? GameBuild::REQUEST_WAIT_SECONDS :
+                                                         GameBuild::HELLO_WAIT_SECONDS);
+      if (!build_ready && s.pending)
+        s.pending_since = now;
+      // The game's build is not the one `hello` named (another game was booted in this Dolphin,
+      // or this one's plugin came up after the wait): a new connection, unless a room would go
+      // with it. A request that is still pending goes again on the new one, under the right
+      // build. Never under a whole-machine session, whose connection names no build.
+      if (host && s.conn == Conn::Online && !s.view && s.rejoin.empty() && !Machine::IsArmed())
+      {
+        const std::string game = GameBuild::Key();
+        if (!game.empty() && game != hello_game)
+        {
+          Log(fmt::format("the game is now {}: connecting again", game));
+          OnDropped(now, "another game", false);
+          s.attempts = 0;
+          s.next_attempt = now;
+          close(true);
+        }
+      }
       if (host && (!logged_in || info.uid != s.conn_uid))
       {
         OnDropped(now, logged_in ? "another account" : "logged out", false);
@@ -1548,7 +1663,7 @@ void Thread()
     was_logged_in = logged_in;
 
     // Connect.
-    if (want && !host)
+    if (want && !host && build_ready)
     {
       bool due;
       {
@@ -1617,8 +1732,9 @@ void Thread()
         if (ev.type == ENET_EVENT_TYPE_CONNECT)
         {
           const BrawlOnline::EngineIdentity engine = BrawlOnline::ThisEngine();
+          hello_game = GameBuild::Key();
           Send(peer, HelloJson(info.uid, info.play_key, APP_VERSION, APP_PLATFORM, chat_key,
-                               engine.name, engine.version));
+                               engine.name, engine.version, hello_game));
           s.conn = Conn::Hello;
           ++s.hellos;
           conn_started = now;
@@ -1885,7 +2001,25 @@ void Thread()
 
     SuperviseGame(now);
 
-    // Files.
+    // Files. A game switch's own Play is decided every tick, not every FILE_POLL: the switched-to
+    // game takes it at once (docs/design/game-switch.md §4.8, the card's picture slams then).
+    bool switch_play = false;
+    {
+      std::lock_guard lk(s_mutex);
+      switch_play = s.launch && s.launch->game_switch;
+    }
+    if (switch_play && now < next_file)
+    {
+      const DolphinBusy busy = QueryBusy();
+      bool handed = false;
+      {
+        std::lock_guard lk(s_mutex);
+        DecideLaunch(busy, logged_in, info.connect_code, now);
+        handed = std::exchange(s_switch_play_handed, false);
+      }
+      if (handed)
+        GameSwitchKept::Landed();
+    }
     if (now >= next_file)
     {
       next_file = now + FILE_POLL;
@@ -1900,10 +2034,14 @@ void Thread()
       // Room watch's clips: the kept games' files, the clips for the launcher (Online/RoomWatch.h).
       RoomWatch::Files(OnlineDir());
       const DolphinBusy busy = QueryBusy();
+      bool handed = false;
       {
         std::lock_guard lk(s_mutex);
         DecideLaunch(busy, logged_in, info.connect_code, now);
+        handed = std::exchange(s_switch_play_handed, false);
       }
+      if (handed)
+        GameSwitchKept::Landed();
       WriteGameStatus(busy, now, false);
     }
 
@@ -1952,6 +2090,7 @@ void Start()
 
 void OnBoot()
 {
+  GameSwitchKept::OnBoot();
   {
     std::lock_guard lk(s_mutex);
     s.reached_menus = false;
@@ -2156,6 +2295,7 @@ Snapshot GetSnapshot()
   snap.direct_seq = s.direct_seq;
   snap.direct_code = s.direct_code;
   snap.direct_queue = s.direct_queue;
+  snap.direct_kind = s.direct_kind;
   snap.create_seq = s.create_seq;
   snap.game_active = s.rg.active;
   if (s.back_wins)
@@ -2171,6 +2311,67 @@ Snapshot GetSnapshot()
   snap.error = error;
   snap.serial = s.serial;
   return snap;
+}
+
+void AskLauncherSwitch(const std::string& key, const std::string& name, const std::string& mode)
+{
+  std::lock_guard lk(s_mutex);
+  picojson::object o;
+  o["game"] = picojson::value(key);
+  o["name"] = picojson::value(name);
+  o["mode"] = picojson::value(mode);
+  o["at"] = picojson::value(IsoUtcNow());
+  s.switch_to = picojson::value(o);
+  Log(fmt::format("game switch: no snapshot of {} here: the launcher starts it", name));
+}
+
+void AskLauncherSnapshot(const std::string& key, const std::string& name, const std::string& card,
+                         const std::string& boot)
+{
+  std::lock_guard lk(s_mutex);
+  if (key.empty())
+  {
+    s.make_snapshot = picojson::value();
+    return;
+  }
+  picojson::object o;
+  o["game"] = picojson::value(key);
+  o["name"] = picojson::value(name);
+  o["card"] = picojson::value(card);
+  o["boot"] = picojson::value(boot);
+  o["at"] = picojson::value(IsoUtcNow());
+  s.make_snapshot = picojson::value(o);
+  Log(fmt::format("game switch: no snapshot of {} here: the launcher makes one", name));
+}
+
+u8 DirectSeq()
+{
+  std::lock_guard lk(s_mutex);
+  return s.direct_seq;
+}
+
+void SetDirectSeq(u8 seq)
+{
+  std::lock_guard lk(s_mutex);
+  s.direct_seq = seq;
+  ++s.serial;
+}
+
+void QueueSelf(const std::string& mode, u8 char_kind)
+{
+  std::lock_guard lk(s_mutex);
+  Launch l;
+  l.id = fmt::format("game-switch-{}", UnixMs());
+  l.kind = LaunchKind::Queue;
+  l.code = mode == "ranked" ? "ranked" : "unranked";
+  l.paired = true;
+  l.game_switch = true;
+  l.char_kind = char_kind;
+  l.created_ms = UnixMs();
+  l.answered = true;   // (no launcher waits for an answer)
+  s.launch = l;
+  Log(fmt::format("game switch: the game goes to the {} CSS, its search paired (character {})", l.code,
+                  char_kind < 0xFF ? fmt::format("{:#x}", char_kind) : std::string("none")));
 }
 
 Screen GetScreen()

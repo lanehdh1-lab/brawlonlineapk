@@ -22,7 +22,7 @@ python tools/staging/staging.py down                 # stop clients and server; 
 |---|---|---|
 | Staging database | `run/staging/pgdata` (the portable Postgres from `run/postgres-portable`, 127.0.0.1:54339) | kept; `server reset-db --yes` empties it |
 | accounts | `http://<this PC's LAN IP>:18080` | `server up` / `server down` |
-| mm | UDP `<LAN IP>:43213`, spectating on (`MM_SPECTATE`; config.json `"spectate"`: off, witness, on) | same |
+| mm | UDP `<LAN IP>:43213`, spectating on (`MM_SPECTATE`; config.json `"spectate"`: off, witness, on), no rematch hold (`MM_REMATCH_HOLD_SECS` 0: two who just played are paired again at once; config.json `"rematch_hold_secs"`, prod 60) | same |
 | Mail | `run/staging/mail.jsonl` (MAILER=file); `server mail` prints the links | kept |
 | Windows build | worktree `run/staging/src` (own Dolphin build), packaged to `run/staging/win/app` | rebuilt by `win build` |
 | Server binaries | `run/staging/cargo-target`, built from the same commit by `win build` | same |
@@ -52,6 +52,12 @@ double-click on the `.exe`) still uses the staging profile `a` and the staging s
 real install. Releases never contain that file.
 
 A second account on the same machine: `win run --profile b` (or `mac run --profile b`).
+
+The Brawl disc: with `brawl_iso` in `config.json`, every `win run` points the profile's Settings
+disc (and each mod build that read the same image) at that file before the launcher starts, so
+Dolphin and EmissaryRecomp read it. Keep it on an internal drive: EmissaryRecomp reads the disc on
+the game's thread, so a slow or sleeping USB disk freezes the window until the read finishes. A
+fresh profile still picks its disc by hand in the first run; the next `win run` moves it.
 
 ## Accounts
 
@@ -94,8 +100,8 @@ finds; `keyboard`: the keyboard, while its window has focus).
 for a branch whose server the first's database can't go back from: its own folder
 `run/staging-NAME` (database, server binaries, client build, profiles), its own ports (the first's
 + 100, unless its `config.json` says otherwise; a new stage takes the first's Mac and LAN settings)
-and its own Mac folder `~/code/brawlonline.net/brawl-staging-NAME`. Only P+'s release zip and the
-Mac's `ccache` shim are shared.
+and its own Mac folder `~/code/brawlonline.net/brawl-staging-NAME`. Only P+'s release zip, the
+downloaded games and mods ("Shared games" below) and the Mac's `ccache` shim are shared.
 
 ## EmissaryRecomp
 
@@ -168,7 +174,9 @@ engine a client plays with is its profile's Settings > Game "Play Project+ with"
 - **Mac** (`mac build`): pushes the commit to `~/code/brawlonline.net/brawl-staging/repo.git` (a stage's own folder) over
   SSH, copies the plugin built here, and runs CI's `build-dolphin-macos.sh` and
   `package-launcher-macos.sh` on the Mac without a signing identity (ad-hoc signed, not notarized).
-  Qt comes from `~/code/brawlonline.net/brawl-dev/qt/6.8.3/macos`, and Node 24 from your nvm.
+  Qt comes from `~/code/brawlonline.net/brawl-dev/qt/6.6.3/macos` (`mac_qt`; the version
+  `build-dolphin-macos.sh` builds with, the last Qt that runs on macOS 11: its bundle check refuses
+  6.8.3's frameworks, which need macOS 12), and Node 24 from your nvm.
   Dolphin is built with Homebrew hidden, as on CI: Homebrew's Qt 6.11 had leaked in through an
   rpath and made Dolphin abort at start, and a build that still refers to `/opt/homebrew` is
   refused. `mac setup` checks these and writes a pass-through `ccache` into
@@ -202,14 +210,20 @@ It needs a staging server built from a commit that has `server/crates/accounts/s
   `admin ranked recompute` gives the ranks from the history.
 - Unranked, Direct, room (1v1, FFA, teams, some with a published fake ruleset) and 2v2 matches among
   the fakes over the last 30 days, with the game reports the match history reads. `admin unranked
-  rebuild` rates the Unranked games; the 2v2 ratings are rated as the server does.
-- Three published rulesets by fakes: Auto L Cancel v4, Catfight BO5, Friday Doubles. They stay
-  when the seed runs again (an account may publish 10 an hour); `--remove` deletes them.
+  rebuild` rates the Unranked games; the 2v2 ratings are rated as the server does. About a fifth of
+  the Unranked, Direct and room matches are on a mod (Cobalt 1.34, REX 0.5 or vBrawl V4,
+  `MOD_GAMES`: `mm_matches.game`, that game's stages from `server/config/games.json`), so Match
+  history shows its per-game rows ("Cobalt 1.34 - Unranked"). Ranked and 2v2 stay P+.
+- Six published rulesets by fakes: Auto L Cancel v4, Catfight BO5, Friday Doubles, and one per mod
+  with its `game` and its own starters and counterpicks (Cobalt Weekly, REX Saturdays, vBrawl
+  Classic; a mod's room matches play its own or none). They stay when the seed runs again (an
+  account may publish 10 an hour); `--remove` deletes them.
 - Every real account with a connect code (not seed_ranked.py's `seed-*` accounts, unless
   `--include-seed-ranked`): 8 fake friends, 2 friend requests from fakes and 2 to fakes, and 40
   matches against fakes over the last two weeks, more of them lately: 22 Ranked sets (their rating
   goes on from where it was, after their own last set, so rating history and rank move; a few
   against the same player), 7 Unranked, 3 Direct with friends, 5 room games and 3 2v2 matches.
+  Four of them are on mods: Unranked on Cobalt and REX, Direct on vBrawl, a room on Cobalt.
   Accounts made later get theirs when the seed runs again.
 - `queue_searches`: two weeks of searches by the fakes. Unranked waits about 0:22, Ranked about
   0:40, 2v2 about 1:00 most hours; late at night (UTC 11-14) Ranked and 2v2 searches mostly give up
@@ -289,6 +303,28 @@ set PPO_GAMES_CATALOG=http://127.0.0.1:8787/catalog.json
 
 `tools/games/games.py fetch` and `publish` make the store, `art` changes a game's picture and `icon` sets one for a mod players add themselves (by its launcher file); `launcher/src/dolphin/games/games.store.e2e.test.ts` (run with `GAMES_STORE_E2E=<catalog address>`, `GAMES_E2E_DIR`, `GAMES_E2E_DOLPHIN_TOOL`) downloads every game of it with the launcher's own code and checks each card.
 
+## Shared games
+
+The games and mods a launcher downloads (Other Games, the game chips, Settings > Mod Versions: each
+game's release, launcher, SD card and save in `<game files>/games/<id>`) are downloaded and set up
+once for every profile of every stage, here and on the Mac:
+
+- Windows: `run/staging-shared/games`. `win run` makes the profile's `netplay/games` a junction to it.
+- Mac: `~/code/brawlonline.net/brawl-staging-shared/games`. `mac run` makes it a symlink there.
+- A profile that already had games of its own moves them in at its next `run`: one copy of each game
+  is kept (a complete download before an unfinished one, else the shared folder's), the other is
+  deleted. If a running game holds its files, `run` warns and the profile keeps its own folder until
+  the next `run`.
+- `win reset` / `mac reset`, `run --fresh` and `destroy` remove only the link: the games stay. To get
+  a game again from nothing, remove it in a launcher (Settings > Mod Versions) or delete its folder in
+  the shared one.
+- Launchers running at once see the same games; one sees a game another installed the next time it
+  lists them (its start, or opening Other Games). Don't download the same game in two at once.
+- The launcher's own copy of a P+-family mod's card with the online plugin (`netplay/pponline-sd-<id>`)
+  stays the profile's own: each stage's build puts its own plugin on it, and the game's Dolphin
+  writes to it. The launcher makes it from the shared card at the profile's first Play of that mod.
+- A stage can't be named `shared`.
+
 ## First-time notes
 
 - Windows asks once whether `accounts.exe`, `mm.exe` and the staging `Dolphin.exe` may accept
@@ -322,7 +358,9 @@ set PPO_GAMES_CATALOG=http://127.0.0.1:8787/catalog.json
 ## Tear down
 
 - `down`: stops the clients (here and on the Mac) and the server. The database stays.
-- `win reset` / `mac reset [--profile b]`: deletes a profile (the next start is a fresh install).
+- `win reset` / `mac reset [--profile b]`: deletes a profile (the next start is a fresh install). The
+  shared games stay.
 - `server reset-db --yes`: deletes the staging database.
-- `destroy --yes [--mac]`: everything. It unlinks the worktree's junctions before removing it,
-  then deletes `run/staging`, and with `--mac` also `~/code/brawlonline.net/brawl-staging` on the Mac.
+- `destroy --yes [--mac]`: everything but the shared games. It unlinks the worktree's and the
+  profiles' junctions before removing them, then deletes `run/staging`, and with `--mac` also
+  `~/code/brawlonline.net/brawl-staging` on the Mac.

@@ -56,6 +56,35 @@ export class GameRepository {
   }
 
   /**
+   * The builds the folder's games were played on (game.game_build, null for none: Project+'s), each once, whatever
+   * the filters: the games the Replays page's chips offer.
+   */
+  static async gameBuilds(db: DB, folder: string | null): Promise<(string | null)[]> {
+    let query = db.selectFrom("file").innerJoin("game", "game.file_id", "file._id");
+    if (folder != null && folder !== "") {
+      query = query.where(inFolderTree(folder));
+    }
+    const rows = await query.select("game.game_build").distinct().execute();
+    return rows.map((r) => r.game_build ?? null);
+  }
+
+  /** Every game counted by the build and the Project+ release it was played on. */
+  static async versionCounts(
+    db: DB,
+  ): Promise<{ gameBuild: string | null; pplusRelease: string | null; count: number }[]> {
+    const rows = await db
+      .selectFrom("game")
+      .select(({ fn }) => ["game.game_build", "game.pplus_release", fn.count<number>("game._id").as("count")])
+      .groupBy(["game.game_build", "game.pplus_release"])
+      .execute();
+    return rows.map((r) => ({
+      gameBuild: r.game_build ?? null,
+      pplusRelease: r.pplus_release ?? null,
+      count: Number(r.count),
+    }));
+  }
+
+  /**
    * Search for games with filters and pagination
    *
    * @param db Database connection

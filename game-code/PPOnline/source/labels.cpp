@@ -17,10 +17,13 @@
 // Drawing allocates nothing for long: two masks from the Network heap, freed at once. The texture
 // copies the menus keep come from copyBlock and are freed before fighters load (bug #75).
 #include <OS/OSCache.h>
+#include <OS/OSError.h>
 #include <gf/gf_heap_manager.h>
 #include <gf/gf_memory_pool.h>
 #include <memory.h>
 #include <string.h>
+#include "font_cmap.h"
+#include "other_fonts.h"
 #include "labels.h"
 #include "online.h"
 #include "ppom.h"
@@ -43,12 +46,18 @@ namespace Labels {
     static bool s_fontTried = false;
 
     // g_HeapInfos (0x80494958): {name, pool, size, arena} x 0x48; MeleeFont is heap 0x30.
+    // Brawl loads two fonts there, its regular one (20x24 cells) and then its bold 32-pixel one.
+    // A build may load another second font: REX's MeleeFont heap is smaller (0.33 MB, P+'s 0.45),
+    // and its second font has 20x24 cells too. The renderer works from any I4 font's own cells,
+    // so: the bold 32-pixel font where there is one (P+ and its mods), else the heap's last font.
     static bool findFont()
     {
         if (s_font.rfnt) return true;
         u32* info = (u32*)(0x80494958 + 16 * 0x30);
         u32 start = info[1], size = info[2];
         if (!isPtr(start) || size < 0x100 || size > 0x200000) return false;
+        Font last;
+        last.rfnt = NULL;
         for (u32 a = start; a + 0x60 < start + size; a += 4) {
             u32 magic = *(u32*)a;   // RFNU once the game has loaded it (RFNT on disc)
             if ((magic != 0x52464E55 && magic != 0x52464E54) || *(u16*)(a + 4) != 0xFEFF) continue;
@@ -58,8 +67,8 @@ namespace Labels {
             if (!isPtr(glyph)) continue;
             u8* tglp = (u8*)(glyph - 8);
             if (*(u32*)tglp != 0x54474C50 /* TGLP */) continue;
-            // the bold 32-pixel font, I4 sheets
-            if (tglp[8] != 32 || tglp[9] != 32 || *(u16*)(tglp + 0x12) != 0) continue;
+            // I4 sheets (the bold 32-pixel font: 32x32 cells)
+            if (*(u16*)(tglp + 0x12) != 0 || tglp[8] < 8 || tglp[9] < 8) continue;
             Font f;
             f.rfnt = (u8*)a;
             f.finf = finf;
@@ -77,33 +86,21 @@ namespace Labels {
             f.cwdh = *(u32*)(finf + 0x14);
             f.cmap = *(u32*)(finf + 0x18);
             if (!isPtr((u32)f.sheets) || !isPtr(f.cwdh) || !isPtr(f.cmap) || !f.rows || !f.lines) continue;
-            s_font = f;
-            return true;
+            // (a plugin not built for a build with other fonts takes the bold 32-pixel one alone)
+            if (!OtherFonts::ANY_CELL && (f.cellW != 32 || f.cellH != 32)) continue;
+            last = f;
+            if (f.cellW == 32 && f.cellH == 32) break;
         }
-        return false;
+        if (!last.rfnt) return false;
+        s_font = last;
+        return true;
     }
 
     // The glyph for `code` in the font's code maps, or 0xFFFF (a table map's 0xFFFF: none).
     static int findGlyph(u16 code)
     {
-        u32 p = s_font.cmap;
-        for (int guard = 0; isPtr(p) && guard < 64; guard++) {
-            u8* b = (u8*)p;
-            u16 lo = *(u16*)b, hi = *(u16*)(b + 2), method = *(u16*)(b + 4);
-            if (code >= lo && code <= hi) {
-                if (method == 0) return *(u16*)(b + 0xC) + (code - lo);
-                if (method == 1 && *(u16*)(b + 0xC + 2 * (code - lo)) != 0xFFFF) return *(u16*)(b + 0xC + 2 * (code - lo));
-                if (method == 2) {
-                    u16 n = *(u16*)(b + 0xC);
-                    u16* t = (u16*)(b + 0xE);
-                    for (u16 i = 0; i < n; i++) {
-                        if (t[2 * i] == code) return t[2 * i + 1];
-                    }
-                }
-            }
-            p = *(u32*)(b + 8);
-        }
-        return 0xFFFF;
+        const int g = FontCmap::index(s_font.cmap, code);
+        return g >= 0 ? g : 0xFFFF;
     }
 
     // A character the font lacks (font_hira has no _ # $ ( ) ...) as the game now draws it
@@ -261,7 +258,7 @@ namespace Labels {
     }
 
     static bool renderImpl(u8* tex0, const char* text, int x0, int y0, int x1, int y1, int rim, int boxOnly,
-                           bool pixel);
+                           bool pixel, bool darkIA4 = false);
 
     static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -277,9 +274,9 @@ namespace Labels {
         }
     };
 
-    bool render(u8* tex0, const char* text, int x0, int y0, int x1, int y1, int rim)
+    bool render(u8* tex0, const char* text, int x0, int y0, int x1, int y1, int rim, bool darkIA4)
     {
-        return renderImpl(tex0, text, x0, y0, x1, y1, rim, 0, false);
+        return renderImpl(tex0, text, x0, y0, x1, y1, rim, 0, false, darkIA4);
     }
 
     bool renderInBox(u8* tex0, const char* text, int x0, int y0, int x1, int y1, int rim, bool pixel)
@@ -366,7 +363,7 @@ namespace Labels {
     }
 
     static bool renderImpl(u8* tex0, const char* text, int x0, int y0, int x1, int y1, int rim, int boxOnly,
-                           bool pixel)
+                           bool pixel, bool darkIA4)
     {
         if (!isPtr((u32)tex0) || *(u32*)tex0 != 0x54455830 /* TEX0 */) return false;
         if (!findFont()) return false;
@@ -465,14 +462,19 @@ namespace Labels {
             DCFlushRange(data, (u32)(bpr * bpc * 32));
         } else if (fmt == 2) {
             // IA4, 8x4 blocks, a texel a byte {alpha 4, intensity 4}: white letters, a black rim
-            // (P+'s switch labels, MenMainSwitch11Panel "TOGGLE PAGE").
+            // (P+'s switch labels, MenMainSwitch11Panel "TOGGLE PAGE"); dark: black letters on a
+            // white rim, as RGB5A3's (vanilla Brawl's WITH ANYONE buttons, "Basic Brawl"). In a box
+            // (vanilla Brawl's and vBrawl's CSS buttons, MenSelchrWifi00Button11: a dark border
+            // around clear texels and the word) only the box is drawn, clear around the letters.
             grow(buf, rimBuf, mw, mh, rim);
             for (int y = 0; y < h; y++) {
                 for (int x = 0; x < w; x++) {
+                    if (boxOnly && (x < x0 || y < y0 || x >= x1 || y >= y1)) continue;
                     int m = mask.at(x, y), o = rimMask.at(x, y) * 2;
                     if (o > 255) o = 255;
                     int a = m > o ? m : o;
                     int i = a ? m * 255 / a : 0;   // the letter's share of the coverage: white
+                    if (darkIA4) i = 255 - m;
                     u32 blk = (u32)((y >> 2) * bpr + (x >> 3));
                     data[blk * 32 + (y & 3) * 8 + (x & 7)] = (u8)(((a >> 4) << 4) | (i >> 4));
                 }
@@ -707,9 +709,41 @@ namespace Labels {
 
     bool holdsCopies() { return s_numCopies > 0; }
 
+    // Whether `p` is still one of the Network heap's blocks: gfMemoryPool's blocks from its sentinel
+    // (pool +0x20), each {+0 the pool, +4 its size with the 0x20-byte header} (harness/ppharness
+    // brawl.py, test_plugin_pool.py). Vanilla Brawl's scMemoryChange makes the menus' heaps again,
+    // the Network heap with them (vBrawl V4: same place, new blocks) before releaseMenuCopies runs
+    // on that scene's first frame, so the copies are gone with it and their "headers" are whatever
+    // the new blocks put there. Freeing one then read a header that isn't one: "gfPoolFree Error"
+    // twice on Dolphin, a wild read through it that ended EmissaryRecomp. P+'s Memory.asm keeps the
+    // Network heap across scenes, so there every copy is still a block.
+    static bool isNetworkBlock(void* p)
+    {
+        const HeapInfo& info = g_HeapInfos[Heaps::Network];
+        u32 start = (u32)info.m_memoryPool, end = start + info.m_size;
+        u32 want = (u32)p - 0x20;
+        if (!isPtr(start) || !isPtr(end - 4) || want < start || want >= end) return false;
+        u32 a = *(u32*)(start + 0x20);
+        if (a < start || a + 0x20 > end) return false;
+        if (*(u32*)(a + 4) == 0) a += 0x20;
+        for (int n = 0; n < 4096 && a + 8 <= end && *(u32*)a == start; n++) {
+            if (a == want) return true;
+            u32 size = *(u32*)(a + 4);
+            if (size < 0x20 || size > end - a) return false;
+            a += size;
+        }
+        return false;
+    }
+
     void releaseCopies()
     {
-        for (int i = 0; i < s_numCopies; i++) free(s_copies[i]);
+        for (int i = 0; i < s_numCopies; i++) {
+            if (isNetworkBlock(s_copies[i])) {
+                free(s_copies[i]);
+            } else {
+                OSReport("[PPOnline] menu copy %08x: the Network heap was made again, not freed\n", (u32)s_copies[i]);
+            }
+        }
         s_numCopies = 0;
     }
 

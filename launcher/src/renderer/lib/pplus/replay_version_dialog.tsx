@@ -28,12 +28,21 @@ export type AskAnswer =
   | { action: "current" }
   | { action: "cancel" };
 export type ErrorAnswer = "retry" | "current" | "cancel";
+export type UnplayableAnswer = "current" | "download" | "cancel";
 
 type View =
   | { kind: "ask"; release: string; current: string; downloadBytes: number; purpose: VersionPurpose }
   | { kind: "working"; release: string; current: string; purpose: VersionPurpose; importing: boolean }
   | { kind: "error"; release: string; current: string; purpose: VersionPurpose; code: string; message: string }
-  | { kind: "unplayable"; release: string; current: string; purpose: VersionPurpose };
+  | {
+      kind: "unplayable";
+      release: string;
+      current: string;
+      purpose: VersionPurpose;
+      mod?: boolean;
+      /** A mod the catalog has (Other Games): offered to download. */
+      download?: boolean;
+    };
 
 type Store = {
   view: View | null;
@@ -64,7 +73,7 @@ export const askForRelease = (v: Omit<Extract<View, { kind: "ask" }>, "kind">) =
 export const showReleaseError = (v: Omit<Extract<View, { kind: "error" }>, "kind">) =>
   useReplayVersionDialog.getState().show<ErrorAnswer>({ kind: "error", ...v });
 export const showUnplayable = (v: Omit<Extract<View, { kind: "unplayable" }>, "kind">) =>
-  useReplayVersionDialog.getState().show<ErrorAnswer>({ kind: "unplayable", ...v });
+  useReplayVersionDialog.getState().show<UnplayableAnswer>({ kind: "unplayable", ...v });
 export const showWorking = (v: Omit<Extract<View, { kind: "working" }>, "kind">) =>
   useReplayVersionDialog.getState().setView({ kind: "working", ...v });
 export const closeReleaseDialog = () => useReplayVersionDialog.getState().setView(null);
@@ -232,6 +241,27 @@ export const ReplayVersionDialog = () => {
           <Button variant="contained" color="primary" onClick={() => answer("retry")}>
             {Messages.retry()}
           </Button>
+        </DialogActions>
+      </Dialog>
+    );
+  }
+
+  if (view.mod) {
+    return (
+      <Dialog open={true} onClose={cancel} maxWidth="sm" fullWidth={true}>
+        <DialogTitle>{Messages.unplayableModTitle(view.release)}</DialogTitle>
+        <DialogContent>
+          <p style={{ marginTop: 0 }}>
+            {render ? Messages.unplayableModRender(view.release) : Messages.unplayableMod(view.release)}
+          </p>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={cancel}>{view.download ? Messages.cancel() : Messages.ok()}</Button>
+          {view.download && (
+            <Button variant="contained" color="primary" onClick={() => answer("download")}>
+              {render ? Messages.downloadAndRender() : Messages.downloadAndPlay()}
+            </Button>
+          )}
         </DialogActions>
       </Dialog>
     );

@@ -25,6 +25,7 @@ import type {
   TwitchStream,
 } from "@accounts/types";
 import type { PlayKey } from "@dolphin/types";
+import type { LauncherSearchStatus } from "@social/types";
 
 export type {
   AdminCodeOwner,
@@ -95,9 +96,10 @@ export interface BackendService {
   validateUserId(userId: string): Promise<{ displayName: string; connectCode: string }>;
   /** `account`: the record the start's session restore just got (takeRestoredUser), not asked for again. */
   fetchUserData(options?: { account?: AccountsMe }): Promise<UserData | undefined>;
-  fetchRankedNetplayProfile(userId: string): Promise<RankedProfile | undefined>;
+  /** `game`: a mod's Ranked (mm's id; common/online_games.ts), P+'s without it (also below). */
+  fetchRankedNetplayProfile(userId: string, game?: string): Promise<RankedProfile | undefined>;
   /** A player's public profile (docs/design/profiles.md) by uid or connect code; anyone's, no login needed. */
-  fetchProfile(id: string): Promise<PlayerProfile>;
+  fetchProfile(id: string, game?: string): Promise<PlayerProfile>;
   /** Changes the logged-in player's mains, country and social media accounts (docs/design/profiles.md). */
   updateProfile(update: ProfileUpdate): Promise<PlayerProfile>;
   /** The page the header's gold trophy opens, or null for no trophy: the server's `TOURNAMENTS_URL`
@@ -119,7 +121,7 @@ export interface BackendService {
    * One leaderboard page; `after` is the previous page's `next`. With `search`, only the players whose
    * name or connect code contains it.
    */
-  fetchLeaderboard(after?: string, search?: string): Promise<LeaderboardPage>;
+  fetchLeaderboard(after?: string, search?: string, game?: string): Promise<LeaderboardPage>;
   /** One page of the logged-in player's matches, newest first; `before` is the previous page's `next`. */
   fetchMatchHistory(
     mode: MatchHistoryFilter,
@@ -129,12 +131,18 @@ export interface BackendService {
   /** Players the logged-in player has played with whose name or code contains `q` (Match history's filter). */
   fetchOpponents(q: string): Promise<MatchOpponent[]>;
   /** The logged-in player's and their friends' leaderboard rows (the leaderboard's Friends filter). */
-  fetchFriendsLeaderboard(): Promise<LeaderboardPage>;
+  fetchFriendsLeaderboard(game?: string): Promise<LeaderboardPage>;
   /** Players online and the public rooms (Home > Overview); needs a login. */
   fetchRooms(): Promise<RoomList>;
   /** Names the rooms of this kind the player hosts, the one they host now too (null: no name;
    * docs/design/rooms.md §1.4). Resolves to what was stored: a slur comes back as a kind name. */
   setRoomName(kind: RoomKind, name: string | null): Promise<string | null>;
+  /** A search of several games from the launcher (docs/design/every-game.md): `games` are mm's ids. */
+  startSearch(mode: "unranked" | "ranked", games: string[]): Promise<void>;
+  /** Ends the search, and its pair if that still holds on mm (a cancel, or a hand-off that failed). */
+  cancelSearch(): Promise<void>;
+  /** The search as the server has it: a match or an end the social stream missed. */
+  searchStatus(): Promise<LauncherSearchStatus>;
   /** Admin accounts only (the server refuses anyone else): accounts with a connect code, the most recently seen
    * or those whose name or code contains `q`. */
   adminPlayers(q?: string): Promise<AdminPlayer[]>;
@@ -150,7 +158,8 @@ export interface BackendService {
   /** A published ruleset by code (anyone's; docs/rulesets-protocol.md). */
   fetchRuleset(code: string): Promise<RulesetView>;
   /** A page of the public list, newest first; `q` searches the name, publisher and code. */
-  fetchPublicRulesets(q: string, after?: string): Promise<RulesetPage>;
+  /** The public list; `game`: one game's (mm's id, `pplus` for Project+'s), else every game's. */
+  fetchPublicRulesets(q: string, after?: string, game?: string): Promise<RulesetPage>;
   /** The logged-in account's drafts and published rulesets. */
   fetchMyRulesets(): Promise<MyRulesets>;
   /** The rulesets the account used lately, newest first. */

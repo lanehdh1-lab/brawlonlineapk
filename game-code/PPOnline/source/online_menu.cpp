@@ -12,7 +12,10 @@
 #include <mu/mu_msg.h>
 #include <string.h>
 
+#include "variant.h"
 #include "online.h"
+#include "build.h"
+#include "button_art.h"
 #include "online_menu.h"
 #include "training_room.h"
 #include "ppom.h"
@@ -23,7 +26,10 @@
 #include "stage_switch.h"
 #include "room_rules.h"
 #include "rules_button.h"
+#include "rules_rebuild.h"
+#include "word_buttons.h"
 #include "labels.h"
+#include "layout.h"
 #include "stage_legal.h"
 
 extern "C" {
@@ -204,6 +210,21 @@ namespace OnlineMenu {
         char pingNotice[PPOM::ERROR_LEN];
         u32 pingNoticeFrames;
         bool pingRequeue;
+        // The launcher's paired Play (LOCAL.directNumber QUEUE_PAIRED): a launcher search found the
+        // opponent and mm holds the two for each other, so the next search of this CSS waits on it
+        // (no waiting room), and Ranked's starts by itself once a character is placed.
+        bool paired;
+        // A search of several games (docs/design/game-switch.md §4.6; SEARCH_GAMES, asked once a
+        // second on the Unranked / Ranked CSS): the launcher's list (gamesCount games, this one
+        // included; 0 none, or a Dolphin before it), the player's "this game only" (gamesOnly),
+        // their names; the games line's window (3, the room's ruleset line's) is attached.
+        u8 gamesCount;
+        u8 gamesOnly;
+        u32 gamesFrames;
+        char gamesOwn[32];
+        char gamesNames[200];
+        bool gamesShown;
+        char gamesPrinted[256];
     };
     static State s;
     bool roomCss();
@@ -226,6 +247,8 @@ namespace OnlineMenu {
     static const int KICK_HOLD_DELAY = 0x30;         // a room host's hold A to remove a player (48 frames)
     static const u32 START_GUARD_FRAMES = 45;        // START ignored after a room code (codeEntered)
     static const int SE_BACK = 2, SE_ERROR = 3;      // Brawl menu sounds (cancel, buzzer)
+    static const int SE_DECIDE_CSS = 1;              // (decide)
+    static const int SE_FIXED_L = 0x13;              // the big confirm (START on the CSS, to the stage select)
     static const int LOCAL_PORT = 0;                 // the online CSS has one local player area
 
     // P+ resident module bases (see netmenu.cpp).
@@ -358,11 +381,26 @@ namespace OnlineMenu {
         PPOM::g_block.debug.scratch[15] += 0x1000000u;   // tests: Code Menu opens refused
     }
 
+    static bool startsWith(const char* s, const char* prefix)
+    {
+        while (*prefix) {
+            if (*s++ != *prefix++) return false;
+        }
+        return true;
+    }
     static void playSE(int id)
     {
         typedef void (*PlaySEFn)(void*, int, int, int, int, int);
         void* snd = *(void**)0x805A01D0;   // g_sndSystem
         if (snd) ((PlaySEFn)0x800742b0)(snd, id, -1, 0, 0, -1);
+    }
+    // A paired Play (a game switch's, docs/design/game-switch.md §4.8; a launcher search's) plays the
+    // big confirm sound as the game takes it, at its menus: the engine hands a switch's at once after
+    // the switch, and its card's picture slams then. The game's own sound, from its own card, over
+    // the start of its own music.
+    static void pairedChime()
+    {
+        if (s.paired) playSE(SE_FIXED_L);
     }
 
     // ----------------------------------------------------------------------------------------
@@ -396,7 +434,7 @@ namespace OnlineMenu {
         if (!area) return -1;
         if (area[0x1F8] || area[0x1F9]) return -1;
         int c = *(const int*)(area + 0x1B8);
-        return (c >= 0 && c < 0x40 && c != 0x28) ? c : -1;
+        return (c >= 0 && c < Build::CSS_IDS && c != Build::CSS_NONE) ? c : -1;
     }
 
     static int selectedChar() { return placedChar(playerArea()); }
@@ -429,44 +467,39 @@ namespace OnlineMenu {
         return (c >= 0 && c < 0x20) ? c : 0;
     }
 
-    // The gmCharacterKind of a CSS id (P+'s table, through the game's own conversion); Random is
-    // drawn here, so that the lock-in Dolphin sends is a real character, as Slippi resolves
-    // random before it sends its selections.
-    static const u8 PPLUS_ROSTER[] = {
-        0x00, 0x09, 0x0D, 0x15, 0x05, 0x0C, 0x01, 0x1A, 0x0A, 0x07, 0x13, 0x25, 0x02, 0x24, 0x0E,
-        0x0F, 0x14, 0x08, 0x23, 0x2E, 0x2B, 0x2C, 0x2A, 0x20, 0x03, 0x04, 0x0B, 0x19, 0x06, 0x16,
-        0x1F, 0x11, 0x2D, 0x21, 0x12, 0x22, 0x10, 0x17, 0x18, 0x26, 0x27, 0x30};
+    // The gmCharacterKind of a CSS id (the build's table, through the game's own conversion);
+    // Random is drawn here, so that the lock-in Dolphin sends is a real character, as Slippi
+    // resolves random before it sends its selections. The draw is from what the build's own RANDOM
+    // draws from (Build::randomCss), not from a list of P+'s: a mod's characters are in it.
     static int resolveCss(int css)
     {
-        if (css != 0x29) return css;
-        typedef int (*RandiFn)(int);
-        int i = ((RandiFn)0x8003FC7C)((int)sizeof(PPLUS_ROSTER));
-        return PPLUS_ROSTER[i % sizeof(PPLUS_ROSTER)];
+        if (css != Build::CSS_RANDOM) return css;
+        return Build::randomCss();
     }
     static u8 charKindOf(int css)
     {
-        typedef int (*ExchangeFn)(int);
-        return (u8)((ExchangeFn)0x800AF80C)(css);   // muMenu::exchangeMuSelchkind2GmCharacterKind
+        return Build::charKindOf(css);
     }
 
-    // P+'s hold-shield slots (docs/brawl-memory-map.md): 0x36 Wario-Man and 0x38 Giga Bowser are
-    // not played online in any mode; they lock in as Wario and Bowser. 0x37 (solo Popo) stays.
+    // The hold-shield slots of Bowser and Wario (P+ 0x38 and 0x36; docs/brawl-memory-map.md):
+    // Giga Bowser and Wario-Man are not played online in any mode; they lock in as Bowser and
+    // Wario. By the slot's character, whatever slot a build gives them. P+'s 0x37 (solo Popo)
+    // stays.
     static int plainCss(int css)
     {
-        if (css == 0x36) return 0x15;
-        if (css == 0x38) return 0x0C;
-        return css;
+        if (css < 0 || css >= Build::CSS_IDS || css == Build::CSS_NONE || css == Build::CSS_RANDOM) return css;
+        int kind = charKindOf(css);
+        int plain = kind == Build::KIND_WARIOMAN ? Build::cssOfKind(Build::KIND_WARIO) :
+                    kind == Build::KIND_GIGA_BOWSER ? Build::cssOfKind(Build::KIND_BOWSER) : css;
+        return plain >= 0 ? plain : css;
     }
 
-    // SESSION's characters come from the other player's machine. Only what this CSS could lock in
-    // reaches the match setup: the roster, plus solo Popo (P+'s hold-shield slot 0x37).
+    // SESSION's characters come from the other player's machine. Only what this build's character
+    // select could lock in reaches the match setup (Build::playableCharKind: a slot of the build's
+    // table has it, P+'s solo Popo and a mod's own characters included; never a Final Smash form).
     bool selectableCharKind(int kind)
     {
-        if (kind < 0 || kind > 0xFF) return false;
-        for (u32 i = 0; i < sizeof(PPLUS_ROSTER); i++) {
-            if (charKindOf(PPLUS_ROSTER[i]) == kind) return true;
-        }
-        return charKindOf(0x37) == kind;
+        return Build::playableCharKind(kind);
     }
 
     // The character to lock in: the one on the coin, else (connected, back from a match or
@@ -559,6 +592,13 @@ namespace OnlineMenu {
     // 0x80588300 + 0x70 * port has the CSS ids), each placed coin one character. A RANDOM coin's
     // entry (0x3D) is drawn here, as the lock-in's own: P+ would draw it in the match setup with
     // the game's random numbers. None placed since All-Star came on: the locked-in character.
+    // The room's rules play P+'s All-Star (OTHER 2), on a build with P+'s Special Versus: on one of
+    // Brawl's own Special Brawl (vBrawl) OTHER 2 is the Angled camera, and nothing of All-Star runs.
+    static bool allStarOn(const PPOM::Session& se)
+    {
+        return se.rules.valid && se.special.rows[PPOM::SR_OTHER] == 2 && Build::pplusSpecial();
+    }
+
     static void allStarRoster(PPOM::Picks& p, int css, int costume)
     {
         const u8* a = (const u8*)(0x80588000 + LOCAL_PORT * 0xA0);
@@ -597,17 +637,16 @@ namespace OnlineMenu {
     // setup writes every player's roster into them in session order (AllStar::writeTables), so
     // after a match the local panel's table (port 0) held P1's roster on every machine: the next
     // lock-in took it for the player's own, and both players started game 2 as P1's first
-    // character (Sarah's board, 2026-10-29: "we ended up as the same character next game, like
-    // even though he never picked kirby"). The CSS gets them back on the way from the match
+    // character (2026-10-29). The CSS gets them back on the way from the match
     // (restoreCss), as it gets the coin: the player's own roster, played again if no coin is placed.
     // The first coin placed after the match starts a new roster (allStarFreshStart): appended, the
-    // new picks would come after the old ones, past the stocks of the match (Sarah, 2026-10-29:
-    // "picking 4 new characters starts that game with those 4").
+    // new picks would come after the old ones, past the stocks of the match (2026-10-29: four new
+    // characters picked start that game with those four).
     // The saved tables stay until the next lock-in saves others: every way back to the CSS puts
     // them back. Where anyone picks, a player whose pick was not played comes back from the stage
     // select (restoreCss) and does not lock in again; when that used up the save, nothing put
-    // their tables back after the match and P2's next roster was P1's again (Sarah's board,
-    // 2026-10-30: "in game 2, he got my picks"; her room's every game was anyone picks).
+    // their tables back after the match and P2's next roster was P1's again (2026-10-30, a
+    // room whose every game was anyone picks: game 2 gave one player the other's roster).
     static u8 s_allStarTable[4 * 0xA0];
     static u8 s_allStarTwin[4 * 0x70];
     static bool s_allStarSaved = false;
@@ -620,8 +659,8 @@ namespace OnlineMenu {
     void allStarTablesWritten() { s_allStarMatched = true; }
 
     // A lock-in keeps the first coin's new roster to come: locked in with the kept roster and
-    // taken back with B, the next coin still starts a new one (Sarah's board, 2026-10-30: Roy
-    // kept and locked in, B, then Game & Watch placed, "got half g&w half roy").
+    // taken back with B, the next coin still starts a new one (2026-10-30: Roy kept and
+    // locked in, B, then Game & Watch placed gave a roster half Game & Watch, half Roy).
     static void saveAllStarTables(bool on)
     {
         s_allStarSaved = on;
@@ -711,7 +750,7 @@ namespace OnlineMenu {
             ex.ex.hp = RoomCss::myHp();
             s.lockedStocks = (u8)(ex.ex.hp / 10);   // the HP box's count
         }
-        const bool allStar = roomCss() && se.rules.valid && se.special.rows[PPOM::SR_OTHER] == 2;
+        const bool allStar = roomCss() && allStarOn(se);
         if (allStar) allStarRoster(ex, css, costume);
         saveAllStarTables(allStar);
         PPOM::writeLockIn(true, (u8)coin, charKindOf(css), (u8)(costume | s.startAlt), stagePick, asl,
@@ -835,7 +874,7 @@ namespace OnlineMenu {
         // All-Star: the tables as this CSS leaves them, also without a lock-in (a player sitting
         // out watches the room's game, whose match setup writes the tables too).
         const PPOM::Session& se = PPOM::g_block.session;
-        if (roomCss() && se.rules.valid && se.special.rows[PPOM::SR_OTHER] == 2) saveAllStarTables(true);
+        if (roomCss() && allStarOn(se)) saveAllStarTables(true);
         u32 mgr = *(u32*)0x805A0060;
         if (!isPtr(mgr)) return;
         *(int*)(mgr + 0x284) = code;
@@ -913,13 +952,18 @@ namespace OnlineMenu {
     // are locked online (cssSwitchButtons below), and the status line takes their place.
     // The READY TO FIGHT banner (MenSelchrReady) shows while START would ready the player
     // (startReadies) and is hidden otherwise; it stays inert either way (cssReadyBanner).
+    // Each from Build::cssModel: P+ v3.2's task keeps them at +0x418, +0x158 / +0x15C,
+    // +0x420 / +0x424 and +0x3C4; REX's (BrawlEx's task) at others, where those offsets held face
+    // icons, so REX's numeral (its stock count, a "4" at the bar's start) stayed over the code.
     static bool roomIn();
     static bool startReadies();
+    static const int RULE_MODEL = Build::CSS_RULE;
+    static const int READY_MODEL = Build::CSS_READY;
     static void hideHeaderArt()
     {
-        static const u32 OBJS[] = {0x418 /* TitleW */, 0x158 /* Rnum1 */, 0x15C /* Rnum2 */,
-                                   0x420 /* State0005: ITEM */, 0x424 /* State0006: STAGE */,
-                                   0x3C4 /* Ready: the READY TO FIGHT banner (cssReadyBanner) */};
+        static const u8 OBJS[] = {Build::CSS_TITLE, Build::CSS_RNUM1, Build::CSS_RNUM2,
+                                  Build::CSS_ITEM, Build::CSS_STAGE,
+                                  Build::CSS_READY /* the READY TO FIGHT banner (cssReadyBanner) */};
         typedef void (*SetVisFn)(void* scnMdl, bool vis);
         u8* task = cssTask();
         if (!task) return;
@@ -928,12 +972,12 @@ namespace OnlineMenu {
         // were hidden first and stayed hidden (a player's report, 2026-10-24).
         bool roomButtons = roomCss() && roomIn() && !twosParty();
         for (u32 i = 0; i < sizeof(OBJS) / sizeof(OBJS[0]); i++) {
-            u32 obj = *(u32*)(task + OBJS[i]);
+            u32 obj = (u32)Build::cssModel(task, OBJS[i]);
             if (!isPtr(obj)) continue;
             u32 mdl = *(u32*)(obj + 0xC);   // MuObject::m_scnMdl
             if (!isPtr(mdl)) continue;
-            bool header = OBJS[i] == 0x420 || OBJS[i] == 0x424;
-            bool vis = OBJS[i] == 0x3C4 ? startReadies() : header && roomButtons;
+            bool header = i == 3 || i == 4;
+            bool vis = OBJS[i] == READY_MODEL ? startReadies() : header && roomButtons;
             ((SetVisFn)0x80043D20)((void*)mdl, vis);   // nwSMSetVisibility
         }
     }
@@ -995,8 +1039,19 @@ namespace OnlineMenu {
     // lines are found by that layout (all 85 value lines of P+ v3.2's menu, checked against a
     // dump; docs/game-code.md §6); their values are saved on the way in and put back when the
     // menus load, as the set rule.
-    static const u32 CODE_MENU = 0x804E0000, CODE_MENU_SIZE = 0x2520;
-    static const int CODE_MENU_LINES = 96;   // P+ v3.2 has 85; the Syringe heap has no room for more
+    // A mod's menu is its own file, bigger than P+'s (P+ 0x2520 bytes and 85 value lines, Cobalt
+    // 0x3D20 and 158, P+Ex 0x3B10 and 158: their own mechanics' switches, a longer character
+    // list), so the lines are found by walking the menu and not within P+'s size: the header's
+    // +4 is the main page, the pages follow one another, a page is 0x14 bytes (its +0 the
+    // current line's offset, a u32 under 0x10000) and then its lines, each as long as its +0
+    // says (types 0-2 the value lines, 3 a submenu, 4 a comment, 5 a print). The walk ends at
+    // what is neither (P+Ex's menus end in pointer tables, P+'s in the file's end). On P+ it
+    // finds the same 85 lines in the same order as a scan of the 0x2520 bytes did.
+    static const u32 CODE_MENU = 0x804E0000, CODE_MENU_MAX = 0x10000;
+    static const u32 CODE_MENU_MAIN_PAGE = CODE_MENU + 4, CODE_MENU_PAGE_HEADER = 0x14;
+    // (Project+'s own plugin keeps room for P+'s 85 and a few more; lines past it are left as
+    // they are, as past 256 in the others.)
+    static const int CODE_MENU_LINES = PPON_BRAWLEX ? 256 : 96;
     static u32 s_codeMenuSaved[CODE_MENU_LINES];
     static int s_codeMenuSavedCount = -1;
     // The defaults as the menu file has them, read once at boot: a line's +0x10 is not always
@@ -1005,14 +1060,17 @@ namespace OnlineMenu {
     static u32 s_codeMenuDefault[CODE_MENU_LINES];
     static int s_codeMenuDefaults = 0;
 
+    // A line's text offset: a u16 at +5 (Cobalt's P1 Character Select has its text at 0x1A4).
+    static u32 codeMenuText(u32 p) { return ((u32)((u8*)p)[5] << 8) | ((u8*)p)[6]; }
+
     static bool codeMenuLine(u32 p)
     {
         u8* l = (u8*)p;
-        u32 size = *(u16*)l, type = l[2], text = l[6];
-        if ((size & 3) || size < 0x20 || size > 0x400 || p + size > CODE_MENU + CODE_MENU_SIZE) return false;
+        u32 size = *(u16*)l, type = l[2], text = codeMenuText(p);
+        if ((size & 3) || size < 0x20 || size > 0x1000 || p + size > CODE_MENU + CODE_MENU_MAX) return false;
         if (type > 2 || text < 0x1C || text >= size) return false;
         u32 options = *(u32*)(l + 0x18);
-        if (type == 0 ? (options < CODE_MENU || options >= CODE_MENU + CODE_MENU_SIZE) : text != 0x20) return false;
+        if (type == 0 ? (options < CODE_MENU || options >= CODE_MENU + CODE_MENU_MAX) : text != 0x20) return false;
         const char* t = (const char*)l + text;
         if (!((t[0] >= 'A' && t[0] <= 'Z') || (t[0] >= 'a' && t[0] <= 'z'))) return false;
         for (u32 i = 0; text + i < size && t[i]; i++) {
@@ -1022,13 +1080,34 @@ namespace OnlineMenu {
         return false;
     }
 
+    // The value line after `p` (0: the first one); 0 when there is none.
+    static u32 codeMenuNext(u32 p)
+    {
+        const u32 end = CODE_MENU + CODE_MENU_MAX - 0x20;
+        u32 q;
+        if (p) {
+            q = p + *(u16*)p;
+        } else {
+            q = *(u32*)CODE_MENU_MAIN_PAGE;
+            if (q < CODE_MENU + 0x40 || q >= end || (q & 3) || *(u16*)q != 0) return 0;
+        }
+        while (q < end) {
+            bool page = *(u16*)q == 0;
+            if (page) q += CODE_MENU_PAGE_HEADER;
+            u32 size = *(u16*)q, type = ((u8*)q)[2];
+            if (size < 8 || (size & 3) || type > 8 || q >= end) return 0;
+            if (type <= 2 && codeMenuLine(q)) return q;
+            q += size;
+        }
+        return 0;
+    }
+
     // mode 0: save the values, 1: put the defaults in, 2: put the saved values back,
     // 3: read the defaults (at boot).
     static int codeMenuLines(int mode)
     {
         int n = 0;
-        for (u32 p = CODE_MENU; p + 0x20 <= CODE_MENU + CODE_MENU_SIZE && n < CODE_MENU_LINES; p += 4) {
-            if (!codeMenuLine(p)) continue;
+        for (u32 p = codeMenuNext(0); p && n < CODE_MENU_LINES; p = codeMenuNext(p)) {
             u32* value = (u32*)(p + 8);
             if (mode == 0) s_codeMenuSaved[n] = *value;
             else if (mode == 1) *value = n < s_codeMenuDefaults ? s_codeMenuDefault[n] : *(u32*)(p + 0x10);
@@ -1060,9 +1139,9 @@ namespace OnlineMenu {
     static void codeMenuSelect(const char* name, u32 value)
     {
         u32 len = strlen(name);
-        for (u32 p = CODE_MENU; p + 0x20 <= CODE_MENU + CODE_MENU_SIZE; p += 4) {
-            if (!codeMenuLine(p) || ((u8*)p)[2] != 0) continue;
-            if (strncmp((const char*)p + ((u8*)p)[6], name, len) != 0) continue;
+        for (u32 p = codeMenuNext(0); p; p = codeMenuNext(p)) {
+            if (((u8*)p)[2] != 0) continue;
+            if (strncmp((const char*)p + codeMenuText(p), name, len) != 0) continue;
             *(u32*)(p + 8) = value;
             return;
         }
@@ -1096,7 +1175,7 @@ namespace OnlineMenu {
     static u32* slotColourLine(int port)
     {
         u32 l = *(u32*)(SLOT_COLOUR_LINES + 4 * port);
-        if (l < CODE_MENU || l + 0x14 > CODE_MENU + CODE_MENU_SIZE || (l & 3)) return NULL;
+        if (l < CODE_MENU || l + 0x14 > CODE_MENU + CODE_MENU_MAX || (l & 3)) return NULL;
         return (u32*)l;
     }
 
@@ -1218,6 +1297,9 @@ namespace OnlineMenu {
     // colour it put on P1's line. The offline CSSs read the same record and lines, and come up as
     // without it.
     static bool s_selKept;
+    static int s_switchKind = -1;   // a game switch's character to place (launcherKind), -1 none
+    // Tests (harness/tests/test_search_games.py): the CSS id + 1 a game switch placed, 0x100 none.
+    extern "C" u32 g_switchPlaced = 0;
     static u8 s_selKeep[4];
     static int s_restoredColour = -2;
 
@@ -1234,7 +1316,23 @@ namespace OnlineMenu {
         u8* sel = *(u8**)(gg + 0x10);
         u8* rec = sel + 0xB8 + slot * 0x5C;
 
-        const PPOM::CssPick& pick = PPOM::g_block.local.cssPicks[pad];
+        PPOM::CssPick pick = PPOM::g_block.local.cssPicks[pad];
+        // After a game switch: the character the player locked in before it, where this game's
+        // roster has it (by character, not slot: the slots differ between builds); none if it has
+        // not. Its colour if the pad's own pick is that character, else the first. Once.
+        if (s_switchKind >= 0) {
+            int want = -1;
+            for (int c = 0; c < Build::CSS_IDS && want < 0; c++) {
+                if (c == Build::CSS_NONE || c == Build::CSS_RANDOM) continue;
+                if (charKindOf(c) == (u8)s_switchKind && Build::rosterHas(task, plainCss(c))) want = c;
+            }
+            const bool same = pick.present == 1 && pick.css == want;
+            pick.present = 1;
+            pick.css = want >= 0 ? (u8)want : (u8)Build::CSS_NONE;
+            if (!same) pick.costume = 0;
+            s_switchKind = -1;
+            g_switchPlaced = want >= 0 ? want + 1 : 0x100;   // tests: the character placed (css + 1), or none
+        }
         u8& coin = sel[0x0A + slot * 4];
         if (!s_selKept) {
             s_selKeep[0] = coin;
@@ -1251,12 +1349,8 @@ namespace OnlineMenu {
         }
         // A restricted roster can omit a previous choice. Shield forms share their base icon.
         int icon = pick.css == 0x37 ? 0x10 : plainCss(pick.css);
-        int icons = *(int*)(task + 0x138);
-        const int* roster = (const int*)(task + 0x70);
-        int i = 0;
-        while (i < icons && roster[i] != icon) ++i;
-        if (i >= icons && pick.css != 0x29) {
-            coin = 0x28;
+        if (pick.css != Build::CSS_RANDOM && !Build::rosterHas(task, icon)) {
+            coin = Build::CSS_NONE;
             return;
         }
 
@@ -1464,7 +1558,7 @@ namespace OnlineMenu {
         const PPOM::Session& se = PPOM::g_block.session;
         const PPOM::Rules& ru = se.rules;
         if (!ru.valid || !ru.stockControl || staminaOn()) return false;
-        return ru.style == PPOM::STYLE_STOCK || se.special.rows[PPOM::SR_ATTACK] == 2;
+        return ru.style == PPOM::STYLE_STOCK || (se.special.rows[PPOM::SR_ATTACK] == 2 && Build::pplusSpecial());
     }
 
     void applyRules(int stageKind)
@@ -1497,7 +1591,8 @@ namespace OnlineMenu {
             // special codes read; with stamina, P+'s STAMINA TYPE in the stage choice byte (+7).
             const PPOM::Special& sp = PPOM::g_block.session.special;
             for (int i = 0; i < PPOM::SPECIAL_ROWS; i++) r[SPECIAL_ROWS_AT + i] = sp.rows[i] <= 2 ? sp.rows[i] : 0;
-            if (sp.rows[PPOM::SR_STAMINA] == 2 && sp.staminaType >= 1 && sp.staminaType <= 5) r[7] = sp.staminaType - 1;
+            if (sp.rows[PPOM::SR_STAMINA] == 2 && sp.staminaType >= 1 && sp.staminaType <= 5 && Build::pplusSpecial())
+                r[7] = sp.staminaType - 1;
             m[0] = ru.itemFrequency;
             memcpy(m + ITEM_SWITCH, ru.itemSwitch, sizeof(ru.itemSwitch));
             // (the match's stage's own when the rules give it one: hazardStages)
@@ -1604,6 +1699,11 @@ namespace OnlineMenu {
                 setStatus(buf, false);
             } else if (selectedChar() < 0) {
                 setStatus("Select your character", false);
+            } else if (s.paired) {
+                // A search's match held here (a launcher search's, or one found in another game and
+                // switched to): the search is on, START takes this character to it (board card,
+                // 2026-12-08; docs/design/game-switch.md §4.3).
+                setStatus("Searching... Press START", false);
             } else {
                 setStatus(usesCode() ? "Press START to enter code" : "Press START to search", false);
             }
@@ -1690,18 +1790,43 @@ namespace OnlineMenu {
         u8 _38[0x48 - 0x38];
     };
 
-    static const float STATUS_X1 = -318.0f;     // the rule window's own: -208 .. 144
-    // In a room: up to the RULES button (rules_button.cpp, left of the ITEM / STAGE buttons; it was
-    // 222 / 530 before RULES). The fit decides where a line ends (the window does not cut it): a
-    // font unit is about 1.5 px at 2000 wide ("Waiting for players" 318 units), and the room's
-    // line has about 570 px from its start to RULES.
-    static const float ROOM_STATUS_X2 = 158.0f;
-    static const int ROOM_STATUS_FIT = 378;
-    static const float STATUS_X2 = 330.0f;
+    // Where the rule line's windows go: layout.h's g_cssPlaces, P+'s bar unless the build's
+    // entry of mm's games table has its own (`layout.cssBar`: REX's art has a shorter bar further
+    // left, its grid right under it). The windows hang from the bar's rule model
+    // (MenSelchrRule, Build::cssModel), so a window unit is the same on each (about 0.62 px at
+    // 828 wide). In window units (MuMsg+0xC), as the constants they were:
+    //   [0] the status line's x1 (the rule window's own: -208 .. 144)
+    //   [1] its x2 off a room, [2] in a room: up to the RULES button (rules_button.cpp, left of
+    //       the ITEM / STAGE buttons; it was 222 / 530 before RULES)
+    //   [3] the room's fit (font units): it decides where a line ends (the window does not cut
+    //       it): a font unit is about 1.5 px at 2000 wide ("Waiting for players" 318 units), and
+    //       the room's line has about 570 px from its start to RULES
+    //   [4] [5] the own code's x1 x2, [6] its y offset from the status line
+    //   [7] [8] the room host's x1 x2, [9] its y (below the bar's middle; y grows down)
+    //   [10] [11] the room's play line's x1 x2, [12] its y
+    //   [13] the size of the text in windows 1-7
+    // Not const: tests move a place and see the windows follow (cssPlaceChanged).
+}
+namespace OnlineMenu {
+    static const float* cssPlace() { return g_cssPlaces; }
+    // The row's values as last laid out, and the room's lines' colour and column (g_cssText): a
+    // change re-attaches and reprints the windows.
+    static float s_placeSeen[14 + 5];
+    static bool cssPlaceChanged()
+    {
+        const float* p = cssPlace();
+        bool changed = false;
+        for (int i = 0; i < 14 + 5; i++) {
+            float v = i < 14 ? p[i] : g_cssText[i - 14];
+            if (s_placeSeen[i] != v) changed = true;
+            s_placeSeen[i] = v;
+        }
+        return changed;
+    }
     static const float WRAP_SCALE = 0.7f;
     // A text too wide for one line at scale 1 is one line, smaller (down to this), rather than
     // two lines at WRAP_SCALE (staging feedback 2026-10-12: "Press START to select stage" on two
-    // lines in a room). Down to the two lines' own size (the user's, 2026-10-19: "sarahkitty3 quit
+    // lines in a room). Down to the two lines' own size (2026-10-19: "sarahkitty3 quit
     // - Press START" broke onto two lines at 0.75; two lines are only for what one line at that
     // size can't hold).
     static const float ONE_LINE_MIN = WRAP_SCALE;
@@ -1854,8 +1979,26 @@ namespace OnlineMenu {
     // In Ranked the same window shows the player's rating instead (Slippi's CSS shows the rank
     // there): the Elo number and, after a set, its change, e.g. "1523 (+14)"; "????" while placing.
     static const u32 OWN_WINDOW = 1;
-    static const float OWN_X1 = -640.0f, OWN_X2 = -395.0f;
     static char s_roomTop[24];
+    // The Unranked / Ranked CSS of a search (not a room's, a replay's or a paired search's, which
+    // plays the one game mm holds the opponent in).
+    static bool queueCss()
+    {
+        return (s.mode == PPOM::MODE_UNRANKED || s.mode == PPOM::MODE_RANKED) && !roomCss() && !s.playback &&
+               !s.paired;
+    }
+    // Its search plays several games (the launcher's list, not cut to this game only).
+    static bool severalGames() { return queueCss() && s.gamesCount > 1 && !s.gamesOnly; }
+    // The search has found its opponent (a Ranked set's steps, an Unranked game being set up): the
+    // character select is for the match in this game, so the games button, the games line and
+    // RANKED / UNRANKED are gone (board card, 2026-12-09: the button covered Ranked game 1's
+    // "Opponent: <name> - Press START (29)" in the bar).
+    static bool searchMatched() { return s.phase == PH_CONNECTING || s.phase == PH_CONNECTED; }
+    // The games button is up: a list of more than one game, no match found, no code being typed.
+    static bool gamesButtonShown()
+    {
+        return queueCss() && s.gamesCount > 1 && !searchMatched() && !CodeEntry::active();
+    }
     static const char* ownText()
     {
         if (roomCss()) {
@@ -1876,15 +2019,71 @@ namespace OnlineMenu {
             return s.ownCode;
         }
         if (usesCode()) return s.ownCode;
+        // A search of several games: no one rating (each game has its own), the mode instead
+        // (docs/design/game-switch.md §4.1; WAITING / ROOM, then RANKED / QUEUE, until board
+        // card 2026-12-09). One line, at the rating's size (ownLook fits it beside the games button).
+        if (severalGames() && !searchMatched()) return s.mode == PPOM::MODE_RANKED ? "RANKED" : "UNRANKED";
         if (s.mode == PPOM::MODE_RANKED) return s.rankText;
         return "";
     }
+    static void printCssStatus();
+    // How a two-line text sits in the own window (its scale, from the window's own, and a nudge
+    // down), and the games line (how far below the room's ruleset line, under Brawl's READY TO
+    // FIGHT banner, which covers that one as soon as a character is placed; its scale). A table so
+    // that tests can try other values without a build (harness/tests/test_search_games.py).
+    // [4]: the line's place on REX's character select (a build whose layout places the room's
+    // buttons as words, g_cssTextButtons), whose own READY TO FIGHT is smaller and the REX logo
+    // close under it: the line between the two.
+    // [5]: the own window's left edge (x1, window units) while the games button shows: the button
+    // sits left of it, next to LEAVE (rules_button.cpp g_gamesButton), so a rating with its change
+    // ("1523 (+14)") is drawn smaller to fit there instead of running under the button. Used when it is
+    // right of the build's own x1 (cssPlace() [4]).
+    extern "C" float g_gamesLook[6] = {0.5f, 3.0f, 70.0f, 0.6f, 56.0f, -530.0f};
+    static float s_ownBaseScale = 0.0f;
+    static float s_ownLook[3] = {0.0f, 0.0f, 0.0f};
+    static int widestLine(const char* text);
+    // The own window's scale and place for `text`: two lines smaller. While the
+    // games button shows, the window starts right of it and a wider text is drawn smaller to fit
+    // (the window itself does not narrow it: "1523 (-114)" ran on over the button and LEAVE).
+    static bool ownLook(WindowSetting* ws, const char* text)
+    {
+        bool two = false;
+        for (const char* q = text; *q; q++) if (*q == '\n') two = true;
+        const float* place = cssPlace();
+        float scale = s_ownBaseScale * (two ? g_gamesLook[0] : 1.0f);
+        float dy = two ? g_gamesLook[1] : 0.0f;
+        float x1 = place[4];
+        if (gamesButtonShown() && g_gamesLook[5] > place[4]) {
+            x1 = g_gamesLook[5];
+            const int widest = widestLine(text);
+            if (widest > 0 && widest * scale > place[5] - x1) scale = (place[5] - x1) / (float)widest;
+        }
+        if (scale == s_ownLook[0] && dy == s_ownLook[1] && x1 == s_ownLook[2]) return false;
+        s_ownLook[0] = scale;
+        s_ownLook[1] = dy;
+        s_ownLook[2] = x1;
+        ws->x1 = x1;
+        ws->scaleX = ws->scaleY = scale;
+        ws->y1 = s.windowY1 + place[6] + dy;
+        ws->y2 = s.windowY2 + place[6] + dy;
+        return true;
+    }
+    static WindowSetting* ownWindow()
+    {
+        return (WindowSetting*)(*(u32*)((u8*)s.cssMsg + 0xC) + 0x48 * OWN_WINDOW);
+    }
     static void showOwnCode()
     {
+        // The build's places changed (tests move them): every window of the bar again.
+        if (cssPlaceChanged() && s.haveWindow && s.cssMsg) {
+            s.ownShown = false;
+            s.roomBtnsShown = false;
+            printCssStatus();
+        }
         const char* text = ownText();
         if (!s.cssMsg || !text[0]) return;
         if (s.ownShown) {
-            if (strcmp(text, s.ownPrinted) != 0) {
+            if (ownLook(ownWindow(), text) || strcmp(text, s.ownPrinted) != 0) {
                 s.cssMsg->printf(OWN_WINDOW, "%s", text);
                 strncpy(s.ownPrinted, text, sizeof(s.ownPrinted) - 1);
             }
@@ -1897,7 +2096,7 @@ namespace OnlineMenu {
         if (!s.haveWindow) return;
         MuMsg* m = s.cssMsg;
         u8* task = cssTask();
-        u32 obj = task ? *(u32*)(task + 0x150) : 0;   // MenSelchrRule, the rule line's model
+        u32 obj = (u32)Build::cssModel(task, RULE_MODEL);   // the rule line's model
         u32 mdl = isPtr(obj) ? *(u32*)(obj + 0x10) : 0;
         u8* message = (u8*)m->m_message;
         u32 bufs = isPtr((u32)message) ? *(u32*)(message + 0x1D8) : 0;
@@ -1906,10 +2105,15 @@ namespace OnlineMenu {
         typedef void (*AttachFn)(MuMsg*, u32, u32 scnMdl, u32 node, float size);
         ((AttachFn)0x800B8C90)(m, OWN_WINDOW, mdl, 0, size);   // MuMsg::attachScnMdlSimple
         WindowSetting* ws = (WindowSetting*)(*(u32*)((u8*)m + 0xC) + 0x48 * OWN_WINDOW);
-        ws->x1 = OWN_X1;
-        ws->x2 = OWN_X2;   // a room's code lined up as the connect code
-        ws->y1 = s.windowY1;
-        ws->y2 = s.windowY2;
+        const float* place = cssPlace();
+        ws->x1 = place[4];
+        ws->x2 = place[5];   // a room's code lined up as the connect code
+        ws->y1 = s.windowY1 + place[6];
+        ws->y2 = s.windowY2 + place[6];
+        if (place[13] != 1.0f) ws->scaleX = ws->scaleY = place[13];
+        s_ownBaseScale = ws->scaleX;
+        s_ownLook[0] = s_ownLook[1] = s_ownLook[2] = -1.0f;
+        ownLook(ws, text);
         m->setAlignMode(OWN_WINDOW, MuMsg::Align_Right);
         m->setFontColor(OWN_WINDOW, 0xFF, 0xFF, 0xFF, 0xFF);
         m->printf(OWN_WINDOW, "%s", text);
@@ -1937,9 +2141,10 @@ namespace OnlineMenu {
                 s.windowY2 = ws->y2;
                 s.windowLineSpace = ws->lineSpace;
             }
-            ws->x1 = STATUS_X1;
-            ws->x2 = roomCss() && roomIn() ? ROOM_STATUS_X2 : STATUS_X2;
-            int fit = roomCss() && roomIn() ? ROOM_STATUS_FIT : STATUS_FIT;
+            const float* place = cssPlace();
+            ws->x1 = place[0];
+            ws->x2 = roomCss() && roomIn() ? place[2] : place[1];
+            int fit = roomCss() && roomIn() ? (int)place[3] : STATUS_FIT;
             layout = layoutStatus(s.status, text, fit);
             bool two = layout == LAYOUT_TWO;
             // one small line: as large as fits (at least WRAP_SCALE: a single long word, or
@@ -2242,6 +2447,7 @@ namespace OnlineMenu {
         s.mode = mode;
         s.phase = PH_IDLE;
         s.pingUp = s.pingRequeue = false;
+        s.paired = false;
         s.pingNotice[0] = 0;
         s.pingNoticeFrames = 0;
         s.rankText[0] = 0;
@@ -2421,18 +2627,25 @@ namespace OnlineMenu {
         // screen is black (tickRoomLeave): the frame frozen on the screen while the room loads
         // is black, not the CSS (the user's, 2026-10-16, after Brawlback's Quickplay).
         // A 2v2 pair whose partner's game plays the pair room: it waits for that on the party's
-        // CSS (tickPairWait), not in the room alone (Sarah's board, 2026-11-03: "the solo room
-        // should be skipped entirely").
+        // CSS (tickPairWait), not in the room alone (2026-11-03: the solo room is skipped
+        // entirely).
         s.pairWait = pairRoomPartner();
         s.pairWaitFrames = 0;
-        if (usesWaitingRoom() && !TrainingRoom::active() && !s.pairWait) enterWaitingRoom();
+        // A launcher search found the opponent (s.paired): the match comes at once, so it waits on
+        // the CSS, as Direct does; the waiting room would only load to leave again (board card,
+        // 2026-12-08). Once: a search after a cancel goes to the room as usual.
+        const bool paired = s.paired;
+        s.paired = false;
+        if (usesWaitingRoom() && !TrainingRoom::active() && !s.pairWait && !paired) enterWaitingRoom();
     }
 
     int currentMode() { return s.mode; }
 
     // Slippi's HandleOnlineLockedOptions.asm: logged out (0) or with an update required (2),
     // Ranked, Unranked, Direct and Teams are locked. Not before Dolphin has answered.
-    bool modesLocked() { return s.appState >= 0 && s.appState != 1; }
+    // And on a build that does not meet the plugin's contract (Build::conforms, build.h): its
+    // matches could not be set up, so nothing is started.
+    bool modesLocked() { return (s.appState >= 0 && s.appState != 1) || !Build::conforms(); }
 
     void codeEntered(const char* code)
     {
@@ -2524,8 +2737,11 @@ namespace OnlineMenu {
         }
         }
         // Slippi's CSS sounds (HandleInputsOnCSS.asm:39-78): error on entering the error
-        // state, back when a connection goes away.
-        if (s.phase == PH_ERROR && before != PH_ERROR) playSE(SE_ERROR);
+        // state, back when a connection goes away. Not for "Opponent found in <game>": a search
+        // of several games found the match in another game, and the game switch's card comes up
+        // (docs/design/game-switch.md §4.8; the new game plays the confirm sound).
+        if (s.phase == PH_ERROR && before != PH_ERROR && !startsWith(s.error, "Opponent found in"))
+            playSE(SE_ERROR);
         if (before == PH_CONNECTED && s.phase != PH_CONNECTED && s.phase != PH_ERROR) playSE(SE_BACK);
     }
 
@@ -2704,6 +2920,165 @@ namespace OnlineMenu {
         return line;
     }
 
+    // ----------------------------------------------------------------------------------------
+    // A search of several games (docs/design/game-switch.md §4.6): on the Unranked / Ranked CSS,
+    // the games line under the grid ("Ranked: Project+, Cobalt X"; none for this game only) and
+    // the games button next to LEAVE ("3 GAMES" / "P+"), which switches the search
+    // between the launcher's list and this game only. Dolphin keeps the choice (SearchGames) for
+    // every later search, and the launcher shows it. Only with a list of more than one game.
+    static const u32 GAMES_WINDOW = 3;   // (the room's ruleset line's: no room on this CSS)
+    static const float GAMES_HALF = 20.0f;
+    // Where the line goes across: the room's play line's window (cssPlace() [10] .. [11], the
+    // whole width under the grid) less P1's card on the left and the screen's edge on the right,
+    // so it is centred over the other players' cards (P2-P4), clear of P1's (board card,
+    // 2026-12-08: a list of five games ran behind it). Measured on P+ and REX, whose windows
+    // are the same place on screen.
+    static const float GAMES_LEFT = 335.0f, GAMES_RIGHT = 75.0f;
+    // A build whose room lines are a column (Cobalt, vBrawl: the grid reaches the cards, and the
+    // line squeezed into that column could not be read) lists the games there instead, one a
+    // line under "Unranked:", from where the room's host stands (no room on this CSS).
+    // A name is fitted short of the column's x2: vBrawl's ends where its grid's shadow starts.
+    static const float GAMES_COLUMN_SCALE = 0.6f, GAMES_COLUMN_LINES = 25.0f, GAMES_COLUMN_HALF = 12.0f;
+    static const float GAMES_COLUMN_MARGIN = 30.0f;
+    static float s_gamesLineLook[2] = {0.0f, 0.0f};
+    static bool roomPlayColumn();
+    static u8 roomTextColour(int i);
+    static float gamesLineDown() { return g_cssTextButtons[0][1] != 0.0f ? g_gamesLook[4] : g_gamesLook[2]; }
+
+    // The widest of `text`'s lines in font units at scale 1 (a window unit each: STATUS_FIT).
+    static int widestLine(const char* text)
+    {
+        int widest = 0;
+        while (*text) {
+            int n = 0;
+            while (text[n] && text[n] != '\n') n++;
+            int w = statusWidths(text, n, NULL);
+            if (w > widest) widest = w;
+            text += n;
+            if (*text) text++;
+        }
+        return widest;
+    }
+
+    // The window's place, size and colour for `line` (`lines` lines). Smaller, not squeezed, when
+    // the widest line is wider than the window (MuMsg narrows it to fit, which a list of five
+    // games read badly at).
+    static void placeGamesLine(MuMsg* m, const char* line, int lines)
+    {
+        const int widest = widestLine(line);
+        WindowSetting* wp = (WindowSetting*)(*(u32*)((u8*)m + 0xC) + 0x48 * GAMES_WINDOW);
+        const float* place = cssPlace();
+        const float k = place[13];
+        float mid = (s.windowY1 + s.windowY2) * 0.5f;
+        if (roomPlayColumn()) {
+            float scale = g_cssText[4] > 0.0f ? g_cssText[4] : GAMES_COLUMN_SCALE;
+            mid += place[9];
+            wp->x1 = place[10];
+            wp->x2 = place[11];
+            const float fit = wp->x2 - wp->x1 - GAMES_COLUMN_MARGIN;
+            if (widest > 0 && widest * scale * k > fit) scale = fit / (widest * k);
+            float space = GAMES_COLUMN_LINES * k * scale / GAMES_COLUMN_SCALE;
+            wp->y1 = mid + GAMES_COLUMN_HALF * k + space * (float)(lines > 1 ? lines - 1 : 0);   // (y grows down)
+            wp->y2 = mid - GAMES_COLUMN_HALF * k;
+            wp->lineSpace = space;
+            wp->scaleX = wp->scaleY = scale * k;
+            m->setAlignMode(GAMES_WINDOW, MuMsg::Align_Left);
+        } else {
+            mid += place[12] + gamesLineDown();
+            wp->x1 = place[10] + GAMES_LEFT;
+            wp->x2 = place[11] - GAMES_RIGHT;
+            wp->y1 = mid + GAMES_HALF * k;
+            wp->y2 = mid - GAMES_HALF * k;
+            float scale = g_gamesLook[3];
+            if (widest > 0 && widest * scale * k > wp->x2 - wp->x1) scale = (wp->x2 - wp->x1) / (widest * k);
+            wp->scaleX = wp->scaleY = scale * k;
+            m->setAlignMode(GAMES_WINDOW, MuMsg::Align_Center);
+        }
+        m->setFontColor(GAMES_WINDOW, roomTextColour(0), roomTextColour(1), roomTextColour(2), 0xFF);
+    }
+
+    static void showGamesLine()
+    {
+        MuMsg* m = s.cssMsg;
+        if (!m || !s.haveWindow) return;
+        char line[sizeof(s.gamesNames) + 32];
+        line[0] = 0;
+        int lines = 1;
+        // One game (this game only): no line, as the waiting room's banner names none.
+        if (severalGames() && !searchMatched()) {
+            const char* mode = s.mode == PPOM::MODE_RANKED ? "Ranked" : "Unranked";
+            sprintf(line, "%s: %s", mode, s.gamesNames);
+            if (roomPlayColumn()) {
+                // "Unranked:\nProject+\nCobalt X": every ", " (and the mode's ": ") a line break.
+                int n = 0;
+                for (const char* q = line; *q; q++) {
+                    if ((*q == ',' || (*q == ':' && n < 9)) && q[1] == ' ') {
+                        if (*q == ':') line[n++] = ':';
+                        line[n++] = '\n';
+                        lines++;
+                        q++;
+                    } else {
+                        line[n++] = *q;
+                    }
+                }
+                line[n] = 0;
+            }
+        }
+        if (!s.gamesShown) {
+            if (!line[0]) return;
+            u8* task = cssTask();
+            u32 obj = (u32)Build::cssModel(task, RULE_MODEL);
+            u32 mdl = isPtr(obj) ? *(u32*)(obj + 0x10) : 0;
+            u8* message = (u8*)m->m_message;
+            u32 bufs = isPtr((u32)message) ? *(u32*)(message + 0x1D8) : 0;
+            if (!isPtr(mdl) || !isPtr(bufs) || *(u32*)((u8*)m + 0x10) <= GAMES_WINDOW) return;
+            float size = *(float*)(*(u32*)bufs + 0x28);
+            typedef void (*AttachFn)(MuMsg*, u32, u32 scnMdl, u32 node, float size);
+            ((AttachFn)0x800B8C90)(m, GAMES_WINDOW, mdl, 0, size);
+            s_gamesLineLook[0] = s_gamesLineLook[1] = -1.0f;
+            s.gamesPrinted[0] = 1;   // not printed yet
+            s.gamesShown = true;
+        }
+        bool moved = false;
+        const float down = gamesLineDown();
+        if (down != s_gamesLineLook[0] || g_gamesLook[3] != s_gamesLineLook[1]) {
+            s_gamesLineLook[0] = down;
+            s_gamesLineLook[1] = g_gamesLook[3];
+            moved = true;
+        }
+        if (!moved && strcmp(line, s.gamesPrinted) == 0) return;
+        // (again with each text: a column grows down with its lines)
+        placeGamesLine(m, line, lines);
+        m->printf(GAMES_WINDOW, "%s", line);
+        strncpy(s.gamesPrinted, line, sizeof(s.gamesPrinted) - 1);
+        PPOM::g_block.debug.scratch[12] |= 0x40000000u;   // tests: the games line was printed
+    }
+
+    static void tickGames()
+    {
+        const bool queue = queueCss();
+        if (queue) {
+            if (s.gamesFrames > 0) {
+                s.gamesFrames--;
+            } else {
+                u8 ask = PPOM::SG_ASK;
+                PPOM::post(PPOM::CMD_SEARCH_GAMES, &ask, 1);
+                s.gamesFrames = 60;
+            }
+        }
+        const bool show = gamesButtonShown();
+        // Not while a search runs: it plays the games it started with.
+        GamesButton::tick(show, s.phase == PH_IDLE, s.gamesCount, s.gamesOnly != 0, s.gamesOwn);
+        if (GamesButton::pressed() && show && s.phase == PH_IDLE) {
+            s.gamesOnly = s.gamesOnly ? 0 : 1;   // (shown at once; Dolphin's answer follows)
+            u8 action = s.gamesOnly ? PPOM::SG_THIS_ONLY : PPOM::SG_LIST;
+            PPOM::post(PPOM::CMD_SEARCH_GAMES, &action, 1);
+            s.gamesFrames = 30;
+            playSE(SE_DECIDE_CSS);
+        }
+        showGamesLine();
+    }
+
     // Ranked: GET_RANK once a second on the CSS, so the rating appears as soon as Dolphin has it
     // and the change shows up once the server has rated a finished set.
     static void pollRank()
@@ -2725,6 +3100,20 @@ namespace OnlineMenu {
         // Responses to different commands share the one slot: route them by command.
         if (r->cmd == PPOM::CMD_FETCH_CODE_SUGGESTION) {
             CodeEntry::onSuggestion(*r);
+            return;
+        }
+        if (r->cmd == PPOM::CMD_SEARCH_GAMES) {
+            const PPOM::SearchGamesInfo& g = *(const PPOM::SearchGamesInfo*)r->payload;
+            if (r->status != 0) {
+                s.gamesCount = 0;   // (a Dolphin before it: no list)
+                return;
+            }
+            s.gamesCount = g.count;
+            s.gamesOnly = g.only;
+            memcpy(s.gamesOwn, g.own, sizeof(s.gamesOwn));
+            s.gamesOwn[sizeof(s.gamesOwn) - 1] = 0;
+            memcpy(s.gamesNames, g.names, sizeof(s.gamesNames));
+            s.gamesNames[sizeof(s.gamesNames) - 1] = 0;
             return;
         }
         if (r->cmd == PPOM::CMD_GET_RANK) {
@@ -2783,6 +3172,10 @@ namespace OnlineMenu {
         }
         if (r->cmd == PPOM::CMD_SPECIAL_ASSETS) {
             SpecialBox::onAssets(*r);
+            return;
+        }
+        if (r->cmd == PPOM::CMD_MENU_ARCHIVE) {
+            RulesRebuild::onMenuArchive(*r);
             return;
         }
         if (r->cmd == PPOM::CMD_GET_MATCH_STATE) {
@@ -3121,14 +3514,10 @@ namespace OnlineMenu {
         out[o] = 0;
     }
 
-    // The CSS id of a gmCharacterKind (the inverse of charKindOf over the CSS's ids).
+    // The CSS id of a gmCharacterKind (the inverse of charKindOf over the build's slots).
     static int cssOfKind(int kind)
     {
-        for (int css = 0; css < 0x40; css++) {
-            if (css == 0x28 || css == 0x29) continue;
-            if (charKindOf(css) == kind) return css;
-        }
-        return -1;
+        return Build::cssOfKind(kind);
     }
 
     // The other three areas' panels (areas 1-3): each shows the room slot it stands at
@@ -3371,13 +3760,13 @@ namespace OnlineMenu {
     // (window 2 of the rule line's MuMsg, attached as the own-code window). Window units are 1.3
     // screen pixels (2000 wide) from x = 1265 px (found live).
     static const u32 ROOM_HOST_WINDOW = 2;
-    static const float ROOM_HOST_X1 = -905.0f, ROOM_HOST_X2 = -690.0f;
-    static const float ROOM_HOST_Y = 95.0f, ROOM_HOST_HALF = 40.0f, ROOM_HOST_SCALE = 0.72f;
+    // (x1, x2 and y: cssPlace() [7..9])
+    static const float ROOM_HOST_HALF = 40.0f, ROOM_HOST_SCALE = 0.72f;
     // The room's ruleset and set (room_play.cpp cssLine), centred on the gap between the character
     // grid and the panels: window 3 (unused by the CSS), attached as window 2.
     static const u32 ROOM_PLAY_WINDOW = 3;
-    static const float ROOM_PLAY_X1 = -817.0f, ROOM_PLAY_X2 = 260.0f;
-    static const float ROOM_PLAY_Y = 348.0f, ROOM_PLAY_HALF = 20.0f, ROOM_PLAY_SCALE = 0.6f;
+    // (x1, x2 and y: cssPlace() [10..12])
+    static const float ROOM_PLAY_HALF = 20.0f, ROOM_PLAY_SCALE = 0.6f;
     // Staging feedback 2026-10-12: a long ruleset name with the score did not fit and was cut. One
     // line while it fits (ROOM_PLAY_FIT: font units at scale 1, as statusWidths measures, about
     // 1.5 px each at 2000 wide, for the window's 1400 px), else the ruleset and the set on two
@@ -3385,6 +3774,19 @@ namespace OnlineMenu {
     static const int ROOM_PLAY_FIT = 900;
     static const float ROOM_PLAY_SCALE2 = 0.5f, ROOM_PLAY_LINES = 17.0f;
     static char s_playPrinted[200];
+    // A build whose character grid reaches down to that line (Cobalt's, vBrawl's: board card,
+    // 2026-12-08) has it as a column under the host's lines instead (g_cssText [3]): "Ruleset:",
+    // the ruleset's name, "Bo3:" and the set's score, or the stage choice, each a line of its own,
+    // left-aligned from cssPlace() [10] .. [11], its first line at [12]. A line wider than the
+    // column is narrowed by the window to fit.
+    static const float ROOM_COLUMN_SCALE = 0.6f, ROOM_COLUMN_LINES = 25.0f, ROOM_COLUMN_HALF = 12.0f;
+    static bool roomPlayColumn() { return g_cssText[3] != 0.0f; }
+    // The room's lines' colour (g_cssText [0..2]: P+'s white; a build with light art has a dark one).
+    static u8 roomTextColour(int i)
+    {
+        float v = g_cssText[i];
+        return v <= 0.0f ? 0 : v >= 255.0f ? 0xFF : (u8)v;
+    }
 
     // The room's Teams setting as ROOM_TEAMS takes it: 0 off, 1 the rainbow team battle, 2 the
     // teams' costumes, 3 RANDOM (the rainbow one with teams mm deals), 4 RANDOM in the teams'
@@ -3413,11 +3815,13 @@ namespace OnlineMenu {
     {
         const PPOM::Session& se = PPOM::g_block.session;
         RoomCss::headerButtons(in ? roomVisibility(se) : 0, in ? roomTeamsKind(se) : 0);
+        WordButtons::header(in, in ? roomVisibility(se) : 0, in ? roomTeamsKind(se) : 0);   // (a CSS without the art)
+        ButtonArt::header(in);
         MuMsg* m = s.cssMsg;
         if (!m || !s.haveWindow) return;
         if (!s.roomBtnsShown) {
             u8* task = cssTask();
-            u32 obj = task ? *(u32*)(task + 0x150) : 0;   // MenSelchrRule
+            u32 obj = (u32)Build::cssModel(task, RULE_MODEL);
             u32 mdl = isPtr(obj) ? *(u32*)(obj + 0x10) : 0;
             u8* message = (u8*)m->m_message;
             u32 bufs = isPtr((u32)message) ? *(u32*)(message + 0x1D8) : 0;
@@ -3426,26 +3830,27 @@ namespace OnlineMenu {
             typedef void (*AttachFn)(MuMsg*, u32, u32 scnMdl, u32 node, float size);
             ((AttachFn)0x800B8C90)(m, ROOM_HOST_WINDOW, mdl, 0, size);
             WindowSetting* ws = (WindowSetting*)(*(u32*)((u8*)m + 0xC) + 0x48 * ROOM_HOST_WINDOW);
-            ws->x1 = ROOM_HOST_X1;
-            ws->x2 = ROOM_HOST_X2;
+            const float* place = cssPlace();
+            ws->x1 = place[7];
+            ws->x2 = place[8];
             // the bar's own vertical place (the status window's), lower (window y grows down)
             float mid = (s.windowY1 + s.windowY2) * 0.5f;
-            ws->y1 = mid + ROOM_HOST_HALF + ROOM_HOST_Y;
-            ws->y2 = mid - ROOM_HOST_HALF + ROOM_HOST_Y;
-            ws->scaleX = ws->scaleY = ROOM_HOST_SCALE;
-            ws->lineSpace = 30.0f;
+            ws->y1 = mid + ROOM_HOST_HALF * place[13] + place[9];
+            ws->y2 = mid - ROOM_HOST_HALF * place[13] + place[9];
+            ws->scaleX = ws->scaleY = ROOM_HOST_SCALE * place[13];
+            ws->lineSpace = 30.0f * place[13];
             m->setAlignMode(ROOM_HOST_WINDOW, MuMsg::Align_Left);
-            m->setFontColor(ROOM_HOST_WINDOW, 0xFF, 0xFF, 0xFF, 0xFF);
+            m->setFontColor(ROOM_HOST_WINDOW, roomTextColour(0), roomTextColour(1), roomTextColour(2), 0xFF);
             s.roomBtnPrinted[0][0] = 1;   // not printed yet
             ((AttachFn)0x800B8C90)(m, ROOM_PLAY_WINDOW, mdl, 0, size);
             WindowSetting* wp = (WindowSetting*)(*(u32*)((u8*)m + 0xC) + 0x48 * ROOM_PLAY_WINDOW);
-            wp->x1 = ROOM_PLAY_X1;
-            wp->x2 = ROOM_PLAY_X2;
-            wp->y1 = mid + ROOM_PLAY_HALF + ROOM_PLAY_Y;
-            wp->y2 = mid - ROOM_PLAY_HALF + ROOM_PLAY_Y;
-            wp->scaleX = wp->scaleY = ROOM_PLAY_SCALE;
-            m->setAlignMode(ROOM_PLAY_WINDOW, MuMsg::Align_Center);
-            m->setFontColor(ROOM_PLAY_WINDOW, 0xFF, 0xFF, 0xFF, 0xFF);
+            wp->x1 = place[10];
+            wp->x2 = place[11];
+            wp->y1 = mid + ROOM_PLAY_HALF * place[13] + place[12];
+            wp->y2 = mid - ROOM_PLAY_HALF * place[13] + place[12];
+            wp->scaleX = wp->scaleY = ROOM_PLAY_SCALE * place[13];
+            m->setAlignMode(ROOM_PLAY_WINDOW, roomPlayColumn() ? MuMsg::Align_Left : MuMsg::Align_Center);
+            m->setFontColor(ROOM_PLAY_WINDOW, roomTextColour(0), roomTextColour(1), roomTextColour(2), 0xFF);
             s_playPrinted[0] = 1;
             s.roomBtnsShown = true;
         }
@@ -3468,7 +3873,27 @@ namespace OnlineMenu {
         char line[200];
         float scale = ROOM_PLAY_SCALE;
         bool two = false;
-        if (nl) {
+        int columnLines = 0;
+        if (roomPlayColumn()) {
+            // The column: a break after "Ruleset:" and after the set's "BoN:" (cssLine's two lines).
+            int n = 0;
+            columnLines = play[0] ? 1 : 0;
+            for (const char* q = play; *q && n < (int)sizeof(line) - 2; q++) {
+                line[n++] = *q;
+                bool label = *q == ':' && q[1] == ' ' &&
+                             ((q - play == 7 && play[0] == 'R') ||   // ("Ruleset: ", cssLine's start)
+                              (nl && q > nl && q - nl <= 4 && nl[1] == 'B' && nl[2] == 'o'));
+                if (label) {
+                    line[n++] = '\n';
+                    q++;   // (the space after it)
+                    columnLines++;
+                } else if (*q == '\n') {
+                    columnLines++;
+                }
+            }
+            line[n] = 0;
+            scale = g_cssText[4] > 0.0f ? g_cssText[4] : ROOM_COLUMN_SCALE;
+        } else if (nl) {
             int a = (int)(nl - play);
             memcpy(line, play, a);
             strcpy(line + a, "   ");
@@ -3487,12 +3912,21 @@ namespace OnlineMenu {
         }
         if (strcmp(line, s_playPrinted) != 0) {
             WindowSetting* wp = (WindowSetting*)(*(u32*)((u8*)m + 0xC) + 0x48 * ROOM_PLAY_WINDOW);
-            float mid = (s.windowY1 + s.windowY2) * 0.5f + ROOM_PLAY_Y;
-            float half = two ? ROOM_PLAY_HALF * 2.0f : ROOM_PLAY_HALF;
-            wp->y1 = mid + half;
-            wp->y2 = mid - half;
-            wp->scaleX = wp->scaleY = scale;
-            if (two) wp->lineSpace = ROOM_PLAY_LINES;
+            const float k = cssPlace()[13];   // (the build's text size in these windows)
+            float mid = (s.windowY1 + s.windowY2) * 0.5f + cssPlace()[12];
+            float half = (two ? ROOM_PLAY_HALF * 2.0f : ROOM_PLAY_HALF) * k;
+            if (columnLines) {
+                // (the first line stays where it is as lines come and go: the window grows down)
+                float space = ROOM_COLUMN_LINES * k * scale / ROOM_COLUMN_SCALE;
+                wp->y1 = mid + ROOM_COLUMN_HALF * k + space * (float)(columnLines - 1);   // (y grows down)
+                wp->y2 = mid - ROOM_COLUMN_HALF * k;
+                wp->lineSpace = space;
+            } else {
+                wp->y1 = mid + half;
+                wp->y2 = mid - half;
+            }
+            wp->scaleX = wp->scaleY = scale * k;
+            if (two) wp->lineSpace = ROOM_PLAY_LINES * k;
             m->printf(ROOM_PLAY_WINDOW, "%s", line);
             strcpy(s_playPrinted, line);
         }
@@ -3531,9 +3965,8 @@ namespace OnlineMenu {
         PPOM::writeLockIn(false, (u8)coin, kind, (u8)selectedCostume(), 0xFFFF, 0, (u8)roomGame(), NULL, s.startPad);
     }
 
-    // A 2v2 session's CSS (Sarah's board, 2026-11-03: "like in ranked, when you match up with
-    // someone, you're taken back to the css, where you can see this window-- usernames, teams, and
-    // everyone can pick their character and see what everyone else picked"): the four players'
+    // A 2v2 session's CSS (2026-11-03: as in Ranked, the match goes back to the CSS, where everyone
+    // sees the names and teams, picks a character and sees everyone else's): the four players'
     // panels as a room's, from SESSION's room fields (Dolphin's PutTwosLobby, RF_TWOS without
     // RF_IN): each player's name, the character they locked in or have placed, READY, and the team
     // colour of the next game. The teams are shown only: nothing here changes them (the CSS's
@@ -3601,6 +4034,7 @@ namespace OnlineMenu {
         const PPOM::Session& se = PPOM::g_block.session;
         const u32 BTN_A = 0x100;
         (void)held;
+        WordButtons::bar(s.cssMsg, s.haveWindow, s.windowY1, s.windowY2);
         RulesButton::tick(false, false);
         SitOutButton::tick(false, false, false);
         const int me = roomMe();
@@ -3692,6 +4126,7 @@ namespace OnlineMenu {
         bool rulesOpen = RoomRules::tick(in, host, waiting, setBetween);
         // RULES next to PUBLIC / FFA (rules_button.cpp); greyed while the menu would not open
         // (a game starting, no room rules), and passed over by the hand under the open menu.
+        WordButtons::bar(s.cssMsg, s.haveWindow, s.windowY1, s.windowY2);   // (where its words go, on a CSS without the art)
         RulesButton::tick(in, (waiting || setBetween) && se.rules.valid);
         // SIT OUT / PLAY under it (the user's, 2026-10-18): greyed in this player's own game and
         // while a set is on (its sides play it to the end; mm refuses it then).
@@ -3715,7 +4150,7 @@ namespace OnlineMenu {
             unlock();
         s_teamsKindSeen = teamsKind;
         // All-Star: the first coin placed after a match starts a new roster.
-        if (in && specialRowIs(PPOM::SR_OTHER, 2) && !roomLocked()) allStarFreshStart();
+        if (in && allStarOn(se) && !roomLocked()) allStarFreshStart();
         if (rulesOpen) {
             s_headerPress = 0;
             s.roomKickPort = -1;
@@ -3924,7 +4359,7 @@ namespace OnlineMenu {
             u8* myArea = teamColours && me >= 0 && !g_onlineCssLock ? playerArea() : NULL;
             if (myArea && se.players[me].roomTeam < PPOM::TEAM_COUNT) {
                 int css = *(int*)(myArea + 0x1B8), cur = *(int*)(myArea + 0x1BC);
-                if (css >= 0 && css < 0x40 && css != 0x28 && css != 0x29 && cur >= 0 && cur < 0x20) {
+                if (css >= 0 && css < Build::CSS_IDS && css != Build::CSS_NONE && css != Build::CSS_RANDOM && cur >= 0 && cur < 0x20) {
                     u8 kind = charKindOf(css), team = se.players[me].roomTeam;
                     int shade = OnlineMatch::teamShadeOf(kind, team, (u8)cur);
                     if (shade >= 0) s_teamShade = shade;
@@ -4176,17 +4611,39 @@ namespace OnlineMenu {
     // The launcher's Play unranked / Play ranked: LOCAL.directJoin bumped with a zero prefix and
     // directNumber 1 / 2 (docs/rooms-game-interface.md). That mode, else -1 (a Direct invite).
     static const int QUEUE_PLAYBACK = 100;   // launcherQueue: a replay (PPOM v8)
-    static int launcherQueue()
+    static bool launcherInviteNoPrefix()
     {
         const PPOM::Local& l = PPOM::g_block.local;
         for (int k = 0; k < 4; k++) {
-            if (l.directPrefix[k]) return -1;
+            if (l.directPrefix[k]) return false;
         }
-        if (l.directNumber == PPOM::QUEUE_PLAYBACK) return QUEUE_PLAYBACK;
-        return l.directNumber == PPOM::QUEUE_UNRANKED ? PPOM::MODE_UNRANKED :
-               l.directNumber == PPOM::QUEUE_RANKED   ? PPOM::MODE_RANKED :
-               l.directNumber == PPOM::QUEUE_TWOS     ? PPOM::MODE_TWOS :
-                                                        -1;
+        return true;
+    }
+    static int launcherQueue()
+    {
+        if (!launcherInviteNoPrefix()) return -1;
+        const u16 n = PPOM::g_block.local.directNumber;
+        if (n == PPOM::QUEUE_PLAYBACK) return QUEUE_PLAYBACK;
+        // (the high byte: a game switch's character, launcherKind)
+        const u16 q = n & 0xFF & ~(u16)PPOM::QUEUE_PAIRED;
+        if ((n & PPOM::QUEUE_PAIRED) && q != PPOM::QUEUE_UNRANKED && q != PPOM::QUEUE_RANKED) return -1;
+        return q == PPOM::QUEUE_UNRANKED ? PPOM::MODE_UNRANKED :
+               q == PPOM::QUEUE_RANKED   ? PPOM::MODE_RANKED :
+               q == PPOM::QUEUE_TWOS     ? PPOM::MODE_TWOS :
+                                           -1;
+    }
+    // The launcher's Play was a launcher search's match (QUEUE_PAIRED): see s.paired.
+    static bool launcherPaired()
+    {
+        return launcherInviteNoPrefix() && (PPOM::g_block.local.directNumber & PPOM::QUEUE_PAIRED);
+    }
+    // A game switch's paired Play (Dolphin's Rooms::QueueSelf, docs/design/game-switch.md §4.3):
+    // the character the player last locked in, in the game before the switch (gmCharacterKind),
+    // in directNumber's high byte + 1; -1 none.
+    static int launcherKind()
+    {
+        if (!launcherPaired()) return -1;
+        return (int)(PPOM::g_block.local.directNumber >> 8) - 1;
     }
 
     // A replay: the CSS of the mode it was played in (SESSION's), which then starts its match.
@@ -4255,6 +4712,9 @@ namespace OnlineMenu {
         if (onJumpPage(scene)) {
             if (!decideOnlineCss()) return;
             enterLauncherMode(mode);
+            s.paired = queue >= 0 && launcherPaired();
+            pairedChime();
+            s_switchKind = queue >= 0 ? launcherKind() : -1;
             s_directSeen = j;
             s_jumpPage = NULL;
             PPOM::g_block.debug.scratch[9] += 0x1000000;   // tests: launcher Direct invites / Plays taken
@@ -4268,10 +4728,16 @@ namespace OnlineMenu {
             if (mode == PPOM::MODE_TWOS && twosParty()) return;   // already on the 2V2 CSS
             if (s.mode == mode && !room && mode != PPOM::MODE_TWOS) {
                 if (mode == PPOM::MODE_DIRECT) presetCode();   // already on Direct's CSS: only the code changes
+                s.paired = queue >= 0 && launcherPaired();
+                pairedChime();
+                s_switchKind = queue >= 0 ? launcherKind() : -1;
                 return;
             }
             // A room's CSS: Dolphin has left the room; its panels go with the CSS built again.
             enterLauncherMode(mode);
+            s.paired = queue >= 0 && launcherPaired();
+            pairedChime();
+            s_switchKind = queue >= 0 ? launcherKind() : -1;
             if (room && mode != PPOM::MODE_TWOS) RoomCss::releaseRecords();
             if (mode == PPOM::MODE_TWOS) s.roomReload = true;   // the party's panels
             leaveCss(1);   // OnlineMatch: no match armed -> back to the CSS (restoreCss)
@@ -4330,13 +4796,20 @@ namespace OnlineMenu {
         s.roomHoldStart = (startHeld && s.roomStartUp) ? s.roomHoldStart + 1 : 0;
         if (s.pingNoticeFrames) --s.pingNoticeFrames;
         updateStatus();
-        // The banner names the mode searched for (Sarah's board, 2026-11-02: "UNRANKED - Searching
-        // for opponent - Hold START to cancel", same with RANKED).
+        // The banner names the mode searched for (2026-11-02: "UNRANKED - Searching for opponent -
+        // Hold START to cancel", the same with RANKED).
         {
             const char* mode = s.mode == PPOM::MODE_RANKED ? "RANKED" :
                                s.mode == PPOM::MODE_TWOS   ? "2V2" :
                                                              "UNRANKED";
-            char banner[sizeof(s.status) + 48];
+            // A search of several games names them too (docs/design/game-switch.md §4.1):
+            // "RANKED (Project+, Cobalt X) - Searching for opponent - Hold START to cancel".
+            char modeGames[sizeof(s.gamesNames) + 16];
+            if (severalGames()) {
+                sprintf(modeGames, "%s (%s)", mode, s.gamesNames);
+                mode = modeGames;
+            }
+            char banner[sizeof(s.status) + sizeof(modeGames) + 48];
             if (s.phase == PH_SEARCHING || s.phase == PH_CONNECTING)
                 sprintf(banner, "%s - %s - Hold START to cancel", mode, s.status);
             else
@@ -4880,6 +5353,13 @@ namespace OnlineMenu {
                 g_pingPopup.requeues++;
             }
         }
+        // A launcher search's match (s.paired): Ranked searches as soon as a character is placed,
+        // with no START: its lock-in is for no game, and game 1's character step comes on this CSS
+        // once the opponent shows, so the player picks once (board card, 2026-12-08).
+        if (s.mode == PPOM::MODE_RANKED && s.paired && s.phase == PH_IDLE && !CodeEntry::active() &&
+            selectedChar() >= 0) {
+            startSearch();
+        }
         // 2v2: the group ended on the plain CSS: search again (once SESSION has the party's code
         // back), or back to the party's CSS (built again, as for a launcher join).
         if (s.mode == PPOM::MODE_TWOS && !twosParty() && s.phase == PH_IDLE && !CodeEntry::active()) {
@@ -4902,6 +5382,7 @@ namespace OnlineMenu {
             leaveCss(1);
             PPOM::g_block.debug.scratch[5] |= 0x200000;   // tests: the CSS built again for the four
         }
+        tickGames();
         if (CodeEntry::active()) {
             CodeEntry::tick(pressed & BTN_START);
         } else if (roomCss()) {
@@ -4972,14 +5453,17 @@ namespace OnlineMenu {
     {
         if (s.mode < 0 || !g_onlineCss) return NULL;
         if (caller < SEL_CHAR_TEXT || caller >= SEL_CHAR_TEXT_END) return NULL;
-        // The rule line: "-minute KO fest!" / "-stock Smash!" / ... / "-score KO fest!"
+        // The rule line: "-minute KO fest!" / "-stock Smash!" / ... / "-score KO fest!"; vanilla Brawl's
+        // stock line (vBrawl's CSS) is "-man survival test!", which P+ changed (docs/design/every-game.md).
         if (!(Online::msbinLineContains(msbin, (int)line, "fest!") ||
+              Online::msbinLineContains(msbin, (int)line, "survival test!") ||
               Online::msbinLineContains(msbin, (int)line, "Smash!") ||
               Online::msbinLineContains(msbin, (int)line, "'til you drop") ||
               Online::msbinLineContains(msbin, (int)line, "beat 'em up"))) {
             return NULL;
         }
-        if (msg != s.cssMsg || window != s.cssWindow) s.haveWindow = s.ownShown = s.roomBtnsShown = false;   // a new CSS
+        if (msg != s.cssMsg || window != s.cssWindow)
+            s.haveWindow = s.ownShown = s.roomBtnsShown = s.gamesShown = false;   // a new CSS
         s.cssMsg = msg;
         s.cssWindow = window;
         s.statusDirty = true;   // re-printed by the next tick with our colour
@@ -5017,9 +5501,12 @@ namespace Text {
         {"muMenuMain", "registered as Friends", "Play a specific person."},
         {"muMenuMain", "Play against random people", "Compete against online opponents."},
         // WITH FRIENDS page (Brawl's WITH ANYONE page): Create Room (its SPECTATOR button),
-        // Direct 1v1 (BASIC VERSUS), Join Room (TEAM BATTLE); labels drawn by netmenu.cpp
-        {"muMenuMain", "Watch someone else fight", "Make a room for 2 to 4 players."},
+        // Direct 1v1 (BASIC VERSUS), Join Room (TEAM BATTLE); labels drawn by netmenu.cpp.
+        // Vanilla Brawl's lines (vBrawl): "Enjoy watching someone else fight!", "...quick brawl
+        // with someone, somewhere", "Form a team with someone, somewhere ...".
+        {"muMenuMain", "someone else fight", "Make a room for 2 to 4 players."},
         {"muMenuMain", "quick fight with someone", "Play a specific person."},
+        {"muMenuMain", "quick brawl with someone", "Play a specific person."},
         {"muMenuMain", "Form a team with someone", "Join a room with its code."},
     };
 
@@ -5041,7 +5528,10 @@ namespace Text {
         for (u32 i = 0; i < sizeof(RELABELS) / sizeof(RELABELS[0]); i++) {
             const Relabel& r = RELABELS[i];
             if (strcmp(scene, r.scene) != 0) continue;
-            if (Online::msbinLineContains(msbin, (int)line, r.match)) return r.text;
+            if (!Online::msbinLineContains(msbin, (int)line, r.match)) continue;
+            // The ONLINE page's two buttons on a build that cannot play (Build::conforms): why.
+            if ((i == 1 || i == 2) && !Build::conforms()) return Build::NOT_ONLINE;
+            return r.text;
         }
         return NULL;
     }

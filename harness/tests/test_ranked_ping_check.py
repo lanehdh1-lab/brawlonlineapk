@@ -6,7 +6,7 @@ Ranked's match quality aborts a game at a round trip of 180 ms or more, and pair
 sets were voided about 20 s into game 1, 21 of 28 in a week, often against the same opponent again
 and again. Now both machines measure the round trip before game 1's characters and, at one the
 match quality would abort for, both players are asked in a popup over the CSS: "High ping: N ms /
-Play anyway?" (Sarah's board, 2026-11-05: "a popup would be nice ... just 'Play anyway?'").
+Play anyway?" (2026-11-05).
 
 - Both PLAY (``test_both_play_at_a_high_ping``): the set goes on, and its match quality no longer
   counts the round trip. The two games' P2P traffic crosses netsim at 100 ms each way (a game round
@@ -30,6 +30,7 @@ from typing import Any, Callable
 import pytest
 
 from ppharness import crossplay
+from ppharness import paths as ppharness_paths
 from ppharness.backend import OnlineBackend
 from ppharness.instance import DolphinInstance
 from ppharness.netsim import LinkProfile
@@ -39,7 +40,7 @@ from test_online_game import (PLUGIN, Game, _boot, _both, _p2p_through_netsim, _
 from test_online_ranked import (SSS, STARTERS, _both_on, _search_ranked, _strike, _view, _wait,
                                 _wait_view, backend)  # noqa: F401
 
-pytestmark = [pytest.mark.dolphin, pytest.mark.server, pytest.mark.gpu]
+pytestmark = [pytest.mark.dolphin, pytest.mark.server, pytest.mark.gpu, pytest.mark.pplus_only("Ranked")]
 
 TEST = "ranked-ping-check"
 STEP_PING, STEP_CHAR = 6, 3
@@ -62,7 +63,7 @@ def _sym(g: Game, name: str) -> int:
         m = nxt
     assert addrs, "the plugin is not loaded"
     cur = None
-    for line in (PLUGIN.parent / "PPOnlineMain.map").read_text().splitlines():
+    for line in ppharness_paths.plugin_map(PLUGIN).read_text().splitlines():
         parts = line.split()
         if len(parts) == 5 and parts[4].startswith("."):
             cur = parts[4]

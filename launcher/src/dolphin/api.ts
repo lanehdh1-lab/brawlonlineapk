@@ -7,14 +7,17 @@ import {
   ipc_cancelRender,
   ipc_cancelRoomLaunch,
   ipc_checkPlayKeyExists,
+  ipc_closeNetplayForSwitch,
   ipc_closeNetplayIfIdle,
   ipc_configureDolphin,
   ipc_dolphinEvent,
   ipc_downloadDolphin,
   ipc_findMissingDlls,
+  ipc_gameSwitchRequest,
   ipc_getChatKey,
   ipc_getDolphinPaths,
   ipc_getPPlusVersions,
+  ipc_getProjectPlus,
   ipc_getRenderJobs,
   ipc_hardResetDolphin,
   ipc_installRosetta,
@@ -25,8 +28,10 @@ import {
   ipc_playHighlights,
   ipc_preparePPlusRelease,
   ipc_prepareRoomLaunch,
+  ipc_prepareSearchGames,
   ipc_removePlayKeyFile,
   ipc_removePPlusRelease,
+  ipc_removeProjectPlus,
   ipc_renderHighlights,
   ipc_replaceProjectPlusCard,
   ipc_setChatKey,
@@ -42,10 +47,12 @@ import type {
   DolphinService,
   PlaybackOverlayFile,
   PlayKey,
+  PPlusPrepareReason,
   RenderRequest,
   ReplayListPlay,
   ReplayPlayChoice,
   ReplayQueueItem,
+  SearchGameLook,
 } from "./types";
 
 const dolphinApi: DolphinService = {
@@ -127,12 +134,18 @@ const dolphinApi: DolphinService = {
     const { result } = await ipc_getPPlusVersions.renderer!.trigger({});
     return result;
   },
-  async preparePPlusRelease(release: string, importFrom?: string) {
-    const { result } = await ipc_preparePPlusRelease.renderer!.trigger({ release, importFrom });
+  async preparePPlusRelease(release: string, importFrom?: string, reason?: PPlusPrepareReason) {
+    const { result } = await ipc_preparePPlusRelease.renderer!.trigger({ release, importFrom, reason });
     return result;
   },
   async removePPlusRelease(release: string) {
     await ipc_removePPlusRelease.renderer!.trigger({ release });
+  },
+  async removeProjectPlus() {
+    await ipc_removeProjectPlus.renderer!.trigger({});
+  },
+  async getProjectPlus() {
+    await ipc_getProjectPlus.renderer!.trigger({});
   },
   async launchNetplayDolphin(opts?: { bootGame?: boolean }) {
     const { result } = await ipc_launchNetplayDolphin.renderer!.trigger({ bootGame: opts?.bootGame });
@@ -144,6 +157,20 @@ const dolphinApi: DolphinService = {
   async closeNetplayIfIdle() {
     const { result } = await ipc_closeNetplayIfIdle.renderer!.trigger({});
     return result.closed;
+  },
+  async prepareSearchGames(ids: readonly string[], looks?: Readonly<Record<string, SearchGameLook>>) {
+    const { result } = await ipc_prepareSearchGames.renderer!.trigger({
+      ids: [...ids],
+      ...(looks ? { looks: { ...looks } } : {}),
+    });
+    return result.names;
+  },
+  async gameSwitchRequest() {
+    const { result } = await ipc_gameSwitchRequest.renderer!.trigger({});
+    return result.request;
+  },
+  async closeNetplayForSwitch() {
+    await ipc_closeNetplayForSwitch.renderer!.trigger({});
   },
   async joinRoomInGame(code: string, ruleset?: string, isPrivate?: boolean) {
     const { result } = await ipc_joinRoomInGame.renderer!.trigger({ code, ruleset, isPrivate });

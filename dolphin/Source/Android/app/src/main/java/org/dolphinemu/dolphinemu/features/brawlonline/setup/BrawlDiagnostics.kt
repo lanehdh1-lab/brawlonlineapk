@@ -133,17 +133,58 @@ object BrawlDiagnostics {
             }.onFailure { line("could not read the log: $it") }
         }
         line("")
+        line("== How this app's last runs ended (Android's record: crashes, freezes, kills) ==")
+        runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                val am = context.getSystemService(android.app.ActivityManager::class.java)
+                val exits = am.getHistoricalProcessExitReasons(context.packageName, 0, 6)
+                if (exits.isEmpty()) line("(none recorded)")
+                exits.forEach { e ->
+                    line("${Instant.ofEpochMilli(e.timestamp)} pid ${e.pid} ${exitReason(e.reason)} " +
+                        "status ${e.status} importance ${e.importance}: ${e.description}")
+                    // A freeze (ANR) comes with the threads' stacks as text.
+                    if (e.reason == android.app.ApplicationExitInfo.REASON_ANR) {
+                        runCatching {
+                            e.traceInputStream?.bufferedReader()?.readLines()?.take(80)?.forEach { line("    " + it.take(200)) }
+                        }
+                    }
+                }
+            } else line("(needs Android 11)")
+        }.onFailure { line("could not read: $it") }
+        line("")
         line("== Android log of this app (warnings and errors, Dolphin and Brawl Online lines) ==")
         runCatching {
             // An app may read its own log: Dolphin's native messages, crashes and graphics errors land here.
             val proc = ProcessBuilder("logcat", "-d", "-v", "time", "-t", "4000").redirectErrorStream(true).start()
             val lines = proc.inputStream.bufferedReader().readLines()
             val keep = lines.filter {
-                it.contains(" W/") || it.contains(" E/") || it.contains(" F/") ||
-                    it.contains("olphin") || it.contains("rawl") || it.contains("Emulation")
-            }.takeLast(250)
+                (it.contains(" W/") || it.contains(" E/") || it.contains(" F/") ||
+                    it.contains("olphin") || it.contains("rawl") || it.contains("Emulation")) &&
+                    // Per-read SD card lines and window bookkeeping crowd out everything else.
+                    !it.contains("I[IOS_SD]: DMA") && !it.contains("/VRI[") && !it.contains("/BLASTBufferQueue") &&
+                    !it.contains("/InsetsController") && !it.contains("/InsetsSourceConsumer") &&
+                    !it.contains("/SurfaceView@") && !it.contains("Access denied finding property")
+            }.takeLast(400)
+            val sdReads = lines.count { it.contains("I[IOS_SD]: DMA") }
+            if (sdReads > 0) line("($sdReads SD card read lines left out; last: ${lines.last { it.contains("I[IOS_SD]: DMA") }.take(120)})")
             if (keep.isEmpty()) line("(nothing)") else keep.forEach { line(it.take(300)) }
         }.onFailure { line("could not read the Android log: $it") }
         return out.toString()
+    }
+
+    private fun exitReason(r: Int): String = when (r) {
+        android.app.ApplicationExitInfo.REASON_CRASH -> "CRASH (Java)"
+        android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH (native)"
+        android.app.ApplicationExitInfo.REASON_ANR -> "FROZE (ANR)"
+        android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "LOW MEMORY"
+        android.app.ApplicationExitInfo.REASON_EXIT_SELF -> "exited"
+        android.app.ApplicationExitInfo.REASON_SIGNALED -> "killed by signal"
+        android.app.ApplicationExitInfo.REASON_USER_REQUESTED -> "closed by user"
+        android.app.ApplicationExitInfo.REASON_OTHER -> "other"
+        android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "too much CPU/resources"
+        android.app.ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "permission change"
+        android.app.ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "dependency died"
+        android.app.ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "startup failed"
+        else -> "reason $r"
     }
 }

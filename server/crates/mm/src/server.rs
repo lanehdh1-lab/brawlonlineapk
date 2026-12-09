@@ -194,6 +194,8 @@ pub fn start_with_ipv6(
     let (lists_tx, lists_rx) = std_mpsc::channel::<RulesetListFetched>();
     let (accounts_tx, accounts_rx) = std_mpsc::channel::<Vec<db::MmUser>>();
     rt.spawn(watch_accounts(pool.clone(), accounts_tx));
+    let (pairs_tx, pairs_rx) = std_mpsc::channel::<Vec<db::SearchPair>>();
+    rt.spawn(watch_search_pairs(pool.clone(), pairs_tx));
     let (restored_tx, restored_rx) = std_mpsc::channel::<Vec<db::RecentMatch>>();
     rt.spawn(restore_matches(pool.clone(), engine_cfg.live.match_ttl, restored_tx));
     let (emissary_tx, emissary_rx) = std_mpsc::channel::<crate::versions::EmissaryRelease>();
@@ -237,6 +239,7 @@ pub fn start_with_ipv6(
             rulesets: rulesets_rx,
             ruleset_lists: lists_rx,
             accounts: accounts_rx,
+            search_pairs: pairs_rx,
             restored: restored_rx,
             saved_rooms: rooms_rx,
             emissary_release: emissary_rx,
@@ -380,7 +383,9 @@ fn queue_fetch(jobs: &tk_mpsc::Sender<FetchJob>, done: &std_mpsc::Sender<Fetched
 
 /// A room's ruleset: the code's (made the account's remembered one when `remember`), or with no
 /// code the account's remembered one (`remember`: forget it, P+'s default). Hidden rulesets play
-/// by their code (room-rules.md §2).
+/// by their code (room-rules.md §2). The remembered ruleset is one of the room's build of the game
+/// (`RulesetFetch::game`): another build's is not made it, not taken for the room, and not
+/// forgotten from a room of this build.
 async fn fetch_room_ruleset(
     pool: &PgPool,
     f: &crate::engine::RulesetFetch,
@@ -389,16 +394,21 @@ async fn fetch_room_ruleset(
         match &f.code {
             Some(code) => {
                 let found = db::fetch_ruleset(pool, code).await?;
-                if found.is_some() && f.remember {
+                if found.as_ref().is_some_and(|p| p.ruleset.game == f.game) && f.remember {
                     db::set_remembered_ruleset(pool, f.uid, Some(code)).await?;
                 }
                 Ok::<_, sqlx::Error>(found.map(|p| (p.code, p.ruleset)))
             }
-            None if f.remember => {
-                db::set_remembered_ruleset(pool, f.uid, None).await?;
-                Ok(None)
+            None => {
+                let remembered = db::remembered_ruleset(pool, f.uid).await?.filter(|p| p.ruleset.game == f.game);
+                if f.remember {
+                    if remembered.is_some() {
+                        db::set_remembered_ruleset(pool, f.uid, None).await?;
+                    }
+                    return Ok(None);
+                }
+                Ok(remembered.map(|p| (p.code, p.ruleset)))
             }
-            None => Ok(db::remembered_ruleset(pool, f.uid).await?.map(|p| (p.code, p.ruleset))),
         }
     };
     match tokio::time::timeout(Duration::from_secs(3), work).await {
@@ -459,6 +469,49 @@ async fn watch_accounts(pool: PgPool, changed: std_mpsc::Sender<Vec<db::MmUser>>
     }
 }
 
+/// The pairs of launcher searches accounts made (`migrations/0057_search_pairs.sql`), read every second
+/// ([`Input::SearchPairs`]): mm pairs the two players' searches of that game with each other first. Each pair is sent
+/// once as it holds, and once more if it ends early; a restarted mm reads only the pairs still in their hold (for
+/// what is left of it), never older ones.
+async fn watch_search_pairs(pool: PgPool, found: std_mpsc::Sender<Vec<db::SearchPair>>) {
+    // Each pair sent, and whether its end was.
+    let mut sent: HashMap<i64, bool> = HashMap::new();
+    let mut every = tokio::time::interval(Duration::from_secs(1));
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        every.tick().await;
+        match tokio::time::timeout(Duration::from_secs(10), db::search_pairs_holding(&pool)).await {
+            Ok(Ok(pairs)) => {
+                let news = news_of_search_pairs(&mut sent, pairs);
+                if !news.is_empty() && found.send(news).is_err() {
+                    return;
+                }
+            }
+            Ok(Err(e)) => tracing::warn!("reading search pairs failed: {e}"),
+            Err(_) => tracing::warn!("reading search pairs timed out"),
+        }
+    }
+}
+
+/// What a read of the holding pairs tells mm that it was not told yet: pairs it never had (ended ones only if it
+/// had them), and the ends of those it had. `sent` keeps only the pairs read now.
+fn news_of_search_pairs(sent: &mut HashMap<i64, bool>, pairs: Vec<db::SearchPair>) -> Vec<db::SearchPair> {
+    let mut news = Vec::new();
+    let mut now_sent = HashMap::new();
+    for p in pairs {
+        let new = match sent.get(&p.id) {
+            None => !p.ended,
+            Some(was_ended) => p.ended && !was_ended,
+        };
+        now_sent.insert(p.id, p.ended);
+        if new {
+            news.push(p);
+        }
+    }
+    *sent = now_sent;
+    news
+}
+
 /// Match records are not queued with the lookups: they need two verified, rate-limited accounts,
 /// and must not be lost when the lookup queue is full.
 async fn record_match(pool: PgPool, m: MatchRecord) {
@@ -470,7 +523,7 @@ async fn record_match(pool: PgPool, m: MatchRecord) {
         }
         return;
     }
-    if let Err(e) = db::insert_match(
+    if let Err(e) = db::insert_match_of(
         &pool,
         &m.match_id,
         m.mode.as_u8() as i16,
@@ -479,6 +532,8 @@ async fn record_match(pool: PgPool, m: MatchRecord) {
         &stages,
         &m.region,
         m.room.as_ref(),
+        &m.game,
+        &m.ladder,
     )
     .await
     {
@@ -804,6 +859,7 @@ struct LoopInputs {
     rulesets: std_mpsc::Receiver<RulesetFetched>,
     ruleset_lists: std_mpsc::Receiver<RulesetListFetched>,
     accounts: std_mpsc::Receiver<Vec<db::MmUser>>,
+    search_pairs: std_mpsc::Receiver<Vec<db::SearchPair>>,
     restored: std_mpsc::Receiver<Vec<db::RecentMatch>>,
     saved_rooms: std_mpsc::Receiver<Option<serde_json::Value>>,
     emissary_release: std_mpsc::Receiver<crate::versions::EmissaryRelease>,
@@ -893,7 +949,8 @@ fn event_loop(
     keep_rooms: Arc<AtomicBool>,
     status: SharedStatus,
 ) {
-    let LoopInputs { done, rulesets, ruleset_lists, accounts, restored, saved_rooms, emissary_release } = inputs;
+    let LoopInputs { done, rulesets, ruleset_lists, accounts, search_pairs, restored, saved_rooms, emissary_release } =
+        inputs;
     // The last mm's rooms first: their members' games join them again as soon as they connect.
     match saved_rooms.recv_timeout(SAVED_ROOMS_WAIT) {
         Ok(Some(rooms)) => {
@@ -959,6 +1016,10 @@ fn event_loop(
         while let Ok(users) = accounts.try_recv() {
             busy = true;
             lp.feed(Input::AccountsChanged(users));
+        }
+        while let Ok(pairs) = search_pairs.try_recv() {
+            busy = true;
+            lp.feed(Input::SearchPairs(pairs));
         }
         while let Ok(rows) = restored.try_recv() {
             busy = true;
@@ -1105,6 +1166,32 @@ impl Probe6 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each pair goes to the engine once as it holds and once as it ends; a pair first read already ended never.
+    #[test]
+    fn search_pairs_are_told_once_and_their_ends_once() {
+        let pair = |id: i64, ended: bool| db::SearchPair {
+            id,
+            uid_a: uuid::Uuid::nil(),
+            uid_b: uuid::Uuid::max(),
+            mode: "ranked".into(),
+            game: String::new(),
+            age_secs: 1.0,
+            ended,
+        };
+        let ids = |v: Vec<db::SearchPair>| v.iter().map(|p| (p.id, p.ended)).collect::<Vec<_>>();
+        let mut sent = HashMap::new();
+        assert_eq!(ids(news_of_search_pairs(&mut sent, vec![pair(1, false), pair(2, true)])), vec![(1, false)]);
+        assert!(news_of_search_pairs(&mut sent, vec![pair(1, false), pair(2, true)]).is_empty());
+        assert_eq!(
+            ids(news_of_search_pairs(&mut sent, vec![pair(1, true), pair(3, false)])),
+            vec![(1, true), (3, false)]
+        );
+        assert!(news_of_search_pairs(&mut sent, vec![pair(1, true), pair(3, false)]).is_empty());
+        // Out of the hold: forgotten.
+        assert!(news_of_search_pairs(&mut sent, vec![]).is_empty());
+        assert!(sent.is_empty());
+    }
 
     #[test]
     fn ipv6_probes_are_read_and_answered() {

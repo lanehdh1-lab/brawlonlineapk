@@ -12,14 +12,16 @@ import type {
   NetplayLaunchResult,
   PlaybackOverlayFile,
   PlayKey,
+  PPlusPrepareReason,
   PPlusPrepareResult,
-  PPlusVersionInfo,
+  PPlusVersionsInfo,
   RenderJobInfo,
   RenderRequest,
   RenderResult,
   ReplayPlayChoice,
   ReplayPlayResult,
   ReplayQueueItem,
+  SearchGameLook,
 } from "./types";
 
 // Handlers
@@ -125,17 +127,17 @@ export const ipc_playHighlights = makeEndpoint.main(
   <ReplayPlayResult>_,
 );
 
-export const ipc_getPPlusVersions = makeEndpoint.main(
-  "getPPlusVersions",
-  <EmptyPayload>_,
-  <{ current: string; states: PPlusVersionInfo[] }>_,
-);
+export const ipc_getPPlusVersions = makeEndpoint.main("getPPlusVersions", <EmptyPayload>_, <PPlusVersionsInfo>_);
 
 export const ipc_preparePPlusRelease = makeEndpoint.main(
   "preparePPlusRelease",
-  <{ release: string; importFrom?: string }>_,
+  <{ release: string; importFrom?: string; reason?: PPlusPrepareReason }>_,
   <PPlusPrepareResult>_,
 );
+
+export const ipc_removeProjectPlus = makeEndpoint.main("removeProjectPlus", <EmptyPayload>_, <SuccessPayload>_);
+
+export const ipc_getProjectPlus = makeEndpoint.main("getProjectPlus", <EmptyPayload>_, <SuccessPayload>_);
 
 export const ipc_removePPlusRelease = makeEndpoint.main(
   "removePPlusRelease",
@@ -159,6 +161,26 @@ export const ipc_replaceProjectPlusCard = makeEndpoint.main(
 
 /** Closes the netplay Dolphin if it is open without a game (quit_if_idle.ts); `closed`: none is open now. */
 export const ipc_closeNetplayIfIdle = makeEndpoint.main("closeNetplayIfIdle", <EmptyPayload>_, <{ closed: boolean }>_);
+
+/**
+ * The games a search from the game plays (docs/design/game-switch.md §4.6): `ids` mm's ids; empty clears it. `looks`:
+ * each one's picture and colour for a game switch's banner (§4.8), by id.
+ */
+export const ipc_prepareSearchGames = makeEndpoint.main(
+  "prepareSearchGames",
+  <{ ids: string[]; looks?: Record<string, SearchGameLook> }>_,
+  <{ names: string[] }>_,
+);
+
+/** A search's match in a game the running one could not switch to (docs/design/game-switch.md §4.3), or null. */
+export const ipc_gameSwitchRequest = makeEndpoint.main(
+  "gameSwitchRequest",
+  <EmptyPayload>_,
+  <{ request: { gameId: string; mode: "unranked" | "ranked"; at: string } | null }>_,
+);
+
+/** Closes the netplay game for that switch (as for a Brawlback match). */
+export const ipc_closeNetplayForSwitch = makeEndpoint.main("closeNetplayForSwitch", <EmptyPayload>_, <SuccessPayload>_);
 
 /** A room in the list was clicked while the game may be running (docs/rooms-protocol.md). */
 export const ipc_joinRoomInGame = makeEndpoint.main(

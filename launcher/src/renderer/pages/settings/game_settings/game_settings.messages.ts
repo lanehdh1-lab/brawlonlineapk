@@ -13,11 +13,20 @@ export const GameSettingsMessages = {
   beta: () => "BETA",
   emissarySetUp: () => "Set up",
   playProjectPlusWithDescription: () =>
-    'EmissaryRecomp is a recompiled version of SSBB for native compatibility. Experimental. "Other Games" still use Dolphin.',
+    'EmissaryRecomp is a recompiled version of SSBB for native compatibility. Experimental. "Games" still use Dolphin.',
   inputDelay: () => "Input Delay",
   inputDelayDescription: () =>
     "More input delay = less rollbacks. Increase this if your games are stuttering / teleporting around. " +
     "Automatic picks it from your ping at the start of each game. Takes effect right away, even in the middle of a game.",
+  // "How do you want to play?" and its two answers, Sarah's words (her board, 2026-12-05/06; docs/design/every-game.md §4).
+  howToPlay: () => "How do you want to play?",
+  howToPlayLowest: () => "Lowest input delay possible",
+  howToPlayOffline: () => "Match offline always",
+  howToPlayRecommended: () => "Recommended",
+  howToPlayLater: () => "You can change this later in Settings > Game",
+  howToPlayOk: () => "Ok",
+  inputDelayLowest: () => "Lowest Input Delay Possible",
+  inputDelayMatchOffline: () => "Match Offline",
   inputDelayAutomatic: () => "Automatic",
   inputDelayFixed: () => "Fixed",
   inputDelayAggressive: () => "Aggressive",

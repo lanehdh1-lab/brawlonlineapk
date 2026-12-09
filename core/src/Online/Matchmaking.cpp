@@ -26,6 +26,10 @@
 #include "Common/UPnP.h"
 #include "BrawlOnline/Config/OnlineSettings.h"
 #include "BrawlOnline/Engine.h"
+#include "BrawlOnline/Online/GameBuild.h"
+#include "BrawlOnline/Online/SearchGames.h"
+#include "BrawlOnline/Online/GameBridge.h"
+#include "BrawlOnline/Online/Rooms.h"
 #include "BrawlOnline/Online/Ipv6.h"
 #include "BrawlOnline/Online/Timeouts.h"
 #include "BrawlOnline/Online/User.h"
@@ -921,6 +925,20 @@ void Matchmaking::StartMatchmaking()
       search["after"] = picojson::value(m_search_settings.after);
     }
   }
+  // A search of several games (Online/SearchGames.h, docs/design/game-switch.md §4.2): the other
+  // games of the launcher's list, unless the player chose this game only on the character select.
+  if (m_search_settings.mode == Mode::Unranked || m_search_settings.mode == Mode::Ranked)
+  {
+    const std::vector<std::string> keys = SearchGames::TicketGames(GameBuild::Key());
+    if (!keys.empty())
+    {
+      picojson::array games;
+      for (const std::string& key : keys)
+        games.emplace_back(key);
+      search["games"] = picojson::value(std::move(games));
+      INFO_LOG_FMT(NETPLAY, "[Matchmaking] Searching {} more game(s): {}", keys.size(), fmt::join(keys, ", "));
+    }
+  }
   picojson::object request;
   request["type"] = picojson::value(CREATE_TICKET);
   request["user"] = picojson::value(std::move(user));
@@ -933,6 +951,9 @@ void Matchmaking::StartMatchmaking()
   request["engineVersion"] = picojson::value(engine.version);
   // Who this build can play (mm pairs only equal ones).
   request["netcode"] = picojson::value(static_cast<double>(BrawlOnline::NETCODE_VERSION));
+  // The build of the game (Online/GameBuild.h): mm pairs only players of one build.
+  if (const std::string game = GameBuild::Key(); !game.empty())
+    request["game"] = picojson::value(game);
   request["ipAddressLan"] = picojson::value(lan_addr);
   if (!m_ipv6_token.empty())
   {
@@ -1122,6 +1143,49 @@ void Matchmaking::HandleMatchmaking()
     ERROR_LOG_FMT(NETPLAY, "[Matchmaking] Received error from server for get ticket: {}", err);
     m_state = State::ErrorEncountered;
     SetError(ErrorSource::GetTicket, err);
+    return;
+  }
+
+  // A search of several games found its opponent in another game (docs/design/game-switch.md
+  // §4.2, §4.3): mm holds the two for each other there. The engine becomes that game from the
+  // snapshot it kept of it (its card and boot file from the launcher's list), and the new game goes
+  // to this mode's character select with its search paired, the character last locked in placed.
+  // No snapshot: the launcher starts that game (game-status `switchTo`).
+  if (const auto play_in = get_resp.find("playIn");
+      play_in != get_resp.end() && play_in->second.is<picojson::object>())
+  {
+    const auto& p = play_in->second.get<picojson::object>();
+    const std::string key = GetStr(p, "game");
+    const std::optional<SearchGames::Game> game = SearchGames::Find(key);
+    // The launcher's name for it, as the games line and the banner show it ("Cobalt"); mm's names
+    // the release ("Cobalt 1.34").
+    std::string name = game && !game->name.empty() ? game->name : GetStr(p, "name");
+    if (name.empty())
+      name = "another game";
+    const std::string mode = m_search_settings.mode == Mode::Ranked ? "ranked" : "unranked";
+    NOTICE_LOG_FMT(NETPLAY, "[Matchmaking] Opponent {} found in {} ({})", GetStr(p, "opponentCode"), name, key);
+    // The search ends first, so the game says its opponent was found while the switch runs (under
+    // the card). EmissaryRecomp's switch may wait for the game's threads to be where the snapshot's
+    // are: the waiting room's usually are, and the character select it goes back to is.
+    m_state = State::ErrorEncountered;
+    SetError(ErrorSource::GetTicket, fmt::format("Opponent found in {}", name));
+    const bool switched = game && !game->card.empty() && !game->boot.empty() &&
+                          BrawlOnline::GetEngine().SwitchGame(key, name, game->card, game->boot);
+    if (switched)
+    {
+      Rooms::QueueSelf(mode, GameBridge::LastLockKind());
+      return;
+    }
+    // No snapshot of it yet: the engine boots that game in its own window, under the card.
+    const u8 kind = GameBridge::LastLockKind();
+    if (game && !game->card.empty() && !game->boot.empty() &&
+        BrawlOnline::GetEngine().RebootGame(key, name, game->card, game->boot))
+    {
+      Rooms::QueueSelf(mode, kind);
+      return;
+    }
+    Rooms::AskLauncherSwitch(key, name, mode);
+    SetError(ErrorSource::GetTicket, fmt::format("Opponent found in {}.\nStarting it...", name));
     return;
   }
 

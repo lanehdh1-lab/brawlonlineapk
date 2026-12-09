@@ -11,6 +11,7 @@ import {
   type ProbeFn,
   compareTags,
   EMISSARY_API,
+  EMISSARY_LATEST_PAGE,
   EmissaryCancelled,
   EmissaryRecomp,
   engineRelativePath,
@@ -20,6 +21,7 @@ import {
   parseManifest,
   parseRelease,
   releaseFeatures,
+  releaseFromManifest,
   systemTar,
   unpackArchive,
 } from "./emissary";
@@ -65,11 +67,14 @@ const releaseZip = (marker: string, online = true) =>
 // A release from EmissaryRecomp's CI: WiiCompiled.exe with Brawl Online's core, its DLLs, Sys/,
 // wii_bootstrap/ and a portable.txt + UserData of its own, in one top folder. `split`: a release
 // since the older CPUs' engine has a download of its own (its loader answers --engine).
-const ciZip = (marker: string, { core = true, playback = true, split = false, images = false } = {}) =>
+const ciZip = (
+  marker: string,
+  { core = true, playback = true, split = false, images = false, plusFamily = false } = {},
+) =>
   zipOf({
     "EmissaryRecomp/WiiCompiled.exe": `exe ${marker} BRAWL_SD_VOLATILE_WRITES${core ? " BRAWL_ONLINE_CORE" : ""}${
       core && playback ? " BRAWL_ONLINE_REPLAY_COMM" : ""
-    }${split ? " --engine" : ""}${images ? " --probe-disc" : ""}`,
+    }${core && plusFamily ? " BRAWL_ONLINE_BOOT_FILE" : ""}${split ? " --engine" : ""}${images ? " --probe-disc" : ""}`,
     ...(split ? { "EmissaryRecomp/engine_usa.dll": `v3 ${marker}` } : {}),
     "EmissaryRecomp/SDL3.dll": "sdl",
     "EmissaryRecomp/Sys/files.txt": "sys",
@@ -143,6 +148,74 @@ describe("parseRelease", () => {
     const r = githubRelease("v0.6.0", zip);
     r.assets[1].browser_download_url = "https://example.com/evil.zip";
     expect(() => parseRelease(r, "win32")).toThrow(/no download for this computer/);
+  });
+});
+
+// A release's manifest.json as EmissaryRecomp's tools/release.py writes it (v0.7.13's, shortened).
+function ciManifest(tag: string, win: Buffer, oldCpu?: Buffer, brawlOnline = "0.2.34") {
+  return {
+    version: tag,
+    commit: "760aeb10da1257aa21de57dec6811f8ccf7de9a1",
+    brawlOnline,
+    protocol: EMISSARY_PROTOCOL,
+    platforms: {
+      windows: {
+        asset: `EmissaryRecomp-${tag}-Windows.zip`,
+        size: win.length,
+        sha256: sha256(win),
+        program: "EmissaryRecomp/WiiCompiled.exe",
+      },
+      ...(oldCpu
+        ? {
+            "windows-oldcpu": {
+              asset: `EmissaryRecomp-${tag}-Windows-OldCPU.zip`,
+              size: oldCpu.length,
+              sha256: sha256(oldCpu),
+              file: "EmissaryRecomp/engine_usa_v2.dll",
+            },
+          }
+        : {}),
+      linux: { asset: `EmissaryRecomp-${tag}-Linux.tar.gz`, size: 70680350, sha256: "5f".repeat(32) },
+      macos: { asset: `EmissaryRecomp-${tag}-macOS.tar.gz`, size: 64500330, sha256: "3a".repeat(32) },
+    },
+  };
+}
+
+describe("releaseFromManifest", () => {
+  const zip = Buffer.from("zip");
+  const v2 = Buffer.from("v2 zip");
+
+  it("lists the downloads manifest.json names, as GitHub's API would", () => {
+    const m = ciManifest("v0.7.13", zip, v2);
+    expect(parseRelease(releaseFromManifest("v0.7.13", m), "win32")).toMatchObject({
+      version: "v0.7.13",
+      assetName: "EmissaryRecomp-v0.7.13-Windows.zip",
+      url: `${DL}v0.7.13/EmissaryRecomp-v0.7.13-Windows.zip`,
+      size: zip.length,
+      sha256: sha256(zip),
+      oldCpu: {
+        assetName: "EmissaryRecomp-v0.7.13-Windows-OldCPU.zip",
+        url: `${DL}v0.7.13/EmissaryRecomp-v0.7.13-Windows-OldCPU.zip`,
+        size: v2.length,
+        sha256: sha256(v2),
+      },
+      manifestUrl: `${DL}v0.7.13/manifest.json`,
+    });
+    expect(parseRelease(releaseFromManifest("v0.7.13", m), "linux")).toMatchObject({
+      assetName: "EmissaryRecomp-v0.7.13-Linux.tar.gz",
+      size: 70680350,
+      oldCpu: null,
+    });
+    expect(parseRelease(releaseFromManifest("v0.7.13", m), "darwin", "arm64").assetName).toBe(
+      "EmissaryRecomp-v0.7.13-macOS.tar.gz",
+    );
+  });
+
+  it("downloads only from the release itself", () => {
+    const m = ciManifest("v0.7.13", zip);
+    m.platforms.windows.asset = "../../evil/x-Windows.zip";
+    expect(() => parseRelease(releaseFromManifest("v0.7.13", m), "win32")).toThrow(/no download for this computer/);
+    expect(() => releaseFromManifest("v0.7.13", { version: "v0.7.13" })).toThrow(/lists no downloads/);
   });
 });
 
@@ -257,9 +330,29 @@ describe("EmissaryRecomp", () => {
   /** --probe-disc's double: its exit code, and the images it was asked about. */
   let probeCode: number;
   let probed: string[];
+  /** GitHub's API answers 403 (its hourly limit for the address), its pages still answer. */
+  let rateLimited: boolean;
+  let pageReads: number;
 
   const published = (tag: string) => (tag === latest.tag ? latest : older[tag]);
-  const fetchImpl = async (url: string) => {
+  const fetchImpl = async (url: string, init?: { method?: string; redirect?: RequestRedirect }) => {
+    if (url.startsWith(EMISSARY_API) && rateLimited) {
+      return new Response('{"message":"API rate limit exceeded"}', { status: 403 });
+    }
+    if (url === EMISSARY_LATEST_PAGE) {
+      pageReads++;
+      expect(init).toMatchObject({ method: "HEAD", redirect: "manual" });
+      return new Response(null, {
+        status: 302,
+        headers: { location: `https://github.com/kalomaze/EmissaryRecomp/releases/tag/${latest.tag}` },
+      });
+    }
+    if (rateLimited && url.endsWith("/manifest.json")) {
+      const r = published(url.slice(DL.length).split("/")[0]);
+      return r
+        ? new Response(JSON.stringify(ciManifest(r.tag, r.zip, r.oldCpu)), { status: 200 })
+        : new Response("Not Found", { status: 404 });
+    }
     if (url === `${EMISSARY_API}/latest`) {
       return new Response(
         JSON.stringify(githubRelease(latest.tag, latest.zip, true, latest.manifest != null, latest.oldCpu)),
@@ -340,6 +433,8 @@ describe("EmissaryRecomp", () => {
     isoValid = true;
     probeCode = 0;
     probed = [];
+    rateLimited = false;
+    pageReads = 0;
   });
 
   afterEach(async () => {
@@ -591,7 +686,12 @@ describe("EmissaryRecomp", () => {
     latest = { tag: "v0.7.0", zip: await ciZip("0.7.0"), manifest };
     const em = make();
     const s = await em.install();
-    expect(s.installed).toMatchObject({ version: "v0.7.0", playsOnline: true, brawlOnline: "0.2.6" });
+    expect(s.installed).toMatchObject({
+      version: "v0.7.0",
+      playsOnline: true,
+      brawlOnline: "0.2.6",
+      switchesGames: false,
+    });
     const version = path.join(em.root, "versions", "v0.7.0");
     expect(await em.engineForPlay()).toBe(path.join(version, "WiiCompiled.exe"));
     expect(fs.existsSync(path.join(version, "Sys", "files.txt"))).toBe(true);
@@ -614,6 +714,19 @@ describe("EmissaryRecomp", () => {
     const s = await em.install();
     expect(s.installed).toMatchObject({ version: "v0.8.0", playsOnline: false });
     await expect(em.engineForPlay()).rejects.toThrow(/can't play online yet/);
+  });
+
+  it("plays a mod of Project+ only on a release whose core names its build", async () => {
+    latest = { tag: "v0.7.0", zip: await ciZip("0.7.0") };
+    const em = make();
+    await em.install();
+    expect(await em.prepareForPlay()).toMatchObject({ version: "v0.7.0" });
+    expect(await em.prepareForPlay(undefined, { plusFamily: true })).toEqual({ fallback: { reason: "noMods" } });
+
+    latest = { tag: "v0.7.1", zip: await ciZip("0.7.1", { plusFamily: true }) };
+    await em.remove();
+    await em.install();
+    expect(await em.prepareForPlay(undefined, { plusFamily: true })).toMatchObject({ version: "v0.7.1" });
   });
 
   it("keeps the release that plays when the latest is for another launcher protocol", async () => {
@@ -678,6 +791,44 @@ describe("EmissaryRecomp", () => {
     offline = true;
     (em as unknown as { releaseAt: number }).releaseAt = 0;
     expect(await em.prepareForPlay()).toMatchObject({ version: "v0.7.0" });
+  });
+
+  it("updates from the release's manifest.json when GitHub's API refuses (bug report #500)", async () => {
+    engineAnswer = "engine_usa_v2.dll";
+    latest = { tag: "v0.7.12", zip: await ciZip("v0.7.12", { split: true }), oldCpu: await oldCpuZip("v0.7.12") };
+    const em = make();
+    await em.install();
+    rateLimited = true;
+    latest = { tag: "v0.7.13", zip: await ciZip("v0.7.13", { split: true }), oldCpu: await oldCpuZip("v0.7.13") };
+    (em as unknown as { releaseAt: number }).releaseAt = 0;
+    expect(await em.prepareForPlay()).toMatchObject({ version: "v0.7.13" });
+    expect(pageReads).toBeGreaterThan(0);
+    const s = await em.state();
+    expect(s.installed).toMatchObject({ version: "v0.7.13", brawlOnline: "0.2.34" });
+    expect(s.latestError).toBeNull();
+    expect(await fs.promises.readFile(path.join(em.root, "versions", "v0.7.13", "engine_usa_v2.dll"), "utf8")).toBe(
+      "v2 v0.7.13",
+    );
+
+    // A damaged download is still refused: the manifest's sha256 is checked as the API's digest.
+    latest = { tag: "v0.7.14", zip: await ciZip("v0.7.14", { split: true }), oldCpu: await oldCpuZip("v0.7.14") };
+    damageEngineDownloads = true;
+    (em as unknown as { releaseAt: number }).releaseAt = 0;
+    expect(await em.prepareForPlay()).toMatchObject({ fallback: { reason: "updateFailed" } });
+    expect((await em.state()).installed?.version).toBe("v0.7.13");
+  });
+
+  it("says why both refused when GitHub's pages don't answer either", async () => {
+    latest = { tag: "v0.7.0", zip: await ciZip("v0.7.0") };
+    rateLimited = true;
+    const em = make();
+    const fetchOf = em as unknown as { fetchImpl: (url: string, init?: object) => Promise<Response> };
+    const real = fetchOf.fetchImpl;
+    fetchOf.fetchImpl = (url, init) =>
+      url === EMISSARY_LATEST_PAGE ? Promise.resolve(new Response("", { status: 429 })) : real(url, init);
+    const s = await em.state({ refresh: true });
+    expect(s.latest).toBeNull();
+    expect(s.latestError).toBe("GitHub answered HTTP 403; the release page: HTTP 429, to no release");
   });
 
   it("says why Dolphin plays when it is not ready", async () => {
@@ -810,6 +961,12 @@ describe("EmissaryRecomp", () => {
     latest = { tag: "v0.7.1", zip: await ciZip("0.7.1", { core: false }) };
     await em.install();
     expect(await em.prepareForPlayback()).toEqual({ why: "v0.7.1 can't play online" });
+    latest = { tag: "v0.7.2", zip: await ciZip("0.7.2") };
+    await em.install();
+    expect(await em.prepareForPlayback({ plusFamily: true })).toEqual({ why: "v0.7.2 can't play mods of Project+" });
+    latest = { tag: "v0.7.3", zip: await ciZip("0.7.3", { plusFamily: true }) };
+    await em.install();
+    expect(await em.prepareForPlayback({ plusFamily: true })).toMatchObject({ version: "v0.7.3" });
   });
 
   it("reads whether a release plays replays when its record is from before", async () => {
@@ -1056,6 +1213,9 @@ describe("release manifest and features", () => {
         core: true,
         playback: false,
         discImages: false,
+        plusFamily: false,
+        gameSwitch: false,
+        snapshotMaker: false,
       });
       await fs.promises.writeFile(path.join(dir, "WiiCompiled.exe"), "BRAWL_ONLINE_IPC BRAWL_SD_VOLATILE_WRITES");
       expect(await releaseFeatures(dir)).toEqual({
@@ -1063,13 +1223,44 @@ describe("release manifest and features", () => {
         core: false,
         playback: false,
         discImages: false,
+        plusFamily: false,
+        gameSwitch: false,
+        snapshotMaker: false,
       });
       // The switch may be in a DLL (CI's engine_usa.dll has the core).
       await fs.promises.writeFile(
         path.join(dir, "engine_usa.dll"),
         "BRAWL_ONLINE_CORE BRAWL_ONLINE_REPLAY_COMM --probe-disc",
       );
-      expect(await releaseFeatures(dir)).toEqual({ readOnlyCard: true, core: true, playback: true, discImages: true });
+      expect(await releaseFeatures(dir)).toEqual({
+        readOnlyCard: true,
+        core: true,
+        playback: true,
+        discImages: true,
+        plusFamily: false,
+        gameSwitch: false,
+        snapshotMaker: false,
+      });
+      // A core that names a mod's build (BRAWL_ONLINE_BOOT_FILE) plays mods of Project+.
+      await fs.promises.writeFile(path.join(dir, "engine_usa.dll"), "BRAWL_ONLINE_CORE BRAWL_ONLINE_BOOT_FILE");
+      expect(await releaseFeatures(dir)).toEqual({
+        readOnlyCard: true,
+        core: true,
+        playback: false,
+        discImages: false,
+        plusFamily: true,
+        gameSwitch: false,
+        snapshotMaker: false,
+      });
+      // A recomp whose engine keeps game switch snapshots (its log line) plays a search of several games itself.
+      await fs.promises.writeFile(
+        path.join(dir, "engine_usa.dll"),
+        "BRAWL_ONLINE_CORE game switch: kept a snapshot of {} at its menus ({})",
+      );
+      expect((await releaseFeatures(dir)).gameSwitch).toBe(true);
+      // One whose window can be kept hidden (AURORA_HIDDEN_WINDOW) makes the snapshots unseen, ahead.
+      await fs.promises.writeFile(path.join(dir, "WiiCompiled.exe"), "BRAWL_SD_VOLATILE_WRITES AURORA_HIDDEN_WINDOW");
+      expect((await releaseFeatures(dir)).snapshotMaker).toBe(true);
       // macOS: Emissary.app/Contents/MacOS/Emissary.
       const macos = path.join(dir, "MacOS");
       await fs.promises.mkdir(macos);
@@ -1079,6 +1270,9 @@ describe("release manifest and features", () => {
         core: true,
         playback: false,
         discImages: false,
+        plusFamily: false,
+        gameSwitch: false,
+        snapshotMaker: false,
       });
     } finally {
       await fs.promises.rm(dir, { recursive: true, force: true });

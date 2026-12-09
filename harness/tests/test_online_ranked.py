@@ -46,17 +46,25 @@ from ppharness import flows as F
 from ppharness.backend import OnlineBackend
 from ppharness.instance import DolphinInstance
 
+import mod_adapt
 from test_online import _make_backend, _wait
 from test_online_game import (Game, _boot, _both, _find_logged, _p1_damage_addr, _peer_shown, online_set,
                               ppom)
 
-pytestmark = [pytest.mark.dolphin, pytest.mark.server, pytest.mark.gpu]
+# A mod whose entry of mm's games table lists Ranked (Cobalt, REX: docs/design/pplus-mods.md section 8)
+# plays these too; another mod has no Ranked.
+MOD_RANKED = mod_adapt.active() and "ranked" in mod_adapt.game_modes()
+pytestmark = [pytest.mark.dolphin, pytest.mark.server, pytest.mark.gpu,
+              *([] if MOD_RANKED else [pytest.mark.pplus_only("Ranked")])]
 
 DEFAULT_RATING = 1400.0   # common::ranked::DEFAULT_RATING
 FIRST_SET_SWING = 100.0   # K_START / 2: a first set between two players at the same rating
 # server/config/rulesets.json ranked.starters: Battlefield, Luigi's Mansion, Temple of Time,
-# Smashville, PS2.
+# Smashville, PS2 (on a mod too: the harness's mm plays every build by the shared rules,
+# ppharness/backend.py).
 STARTERS = [0x01, 0x04, 0x09, 0x21, 0x2E]
+# `/user/{uid}?game=`: the rating of the build's own Ranked (P+'s without it).
+RANK_GAME = f"&game={mod_adapt.game_id()}" if MOD_RANKED else ""
 SSS = "scSelStage"
 
 
@@ -316,7 +324,7 @@ def test_ranked_set_is_rated(backend: OnlineBackend, dolphin: Callable[..., Dolp
     res = backend._http("GET", f"/v1/ranked/result?matchId={match_id}&uid={winner_user.uid}")
     assert res["status"] == "COMPLETE" and res["winner"] == winner_user.uid, res
     for u, want in ((winner_user, DEFAULT_RATING + FIRST_SET_SWING), (loser_user, DEFAULT_RATING - FIRST_SET_SWING)):
-        pub = backend._http("GET", f"/user/{u.uid}?additionalFields=chatMessages,rank")
+        pub = backend._http("GET", f"/user/{u.uid}?additionalFields=chatMessages,rank{RANK_GAME}")
         assert abs(pub["rank"]["ratingOrdinal"] - want) < 0.01 and pub["rank"]["ratingUpdateCount"] == 1, pub
     log = backend.log_text("accounts")
     assert log.count(" game reported") == 2 * len(games), log[-3000:]
@@ -646,9 +654,7 @@ def test_ranked_desync_restarts_the_game(backend: OnlineBackend, dolphin: Callab
 @pytest.mark.slow
 def test_ranked_third_desync_cancels_the_set(backend: OnlineBackend, dolphin: Callable[..., DolphinInstance],
                                              gpu_backend: str) -> None:
-    """A Ranked set is cancelled at its third desync (Sarah's board, card 1012, 2026-11-29: "for
-    ranked, after anyone desyncs 3 times, the game is cancelled. the first time, it's just voided.
-    'Game cancelled' text at the top in-game and the match is cancelled"). Game 1 on Smashville: A's
+    """A Ranked set is cancelled at its third desync (card 1012, 2026-11-29). Game 1 on Smashville: A's
     P1 damage is changed on A only, three times. The first two desyncs play the game again from the
     agreed state (both ready up with START); the third shows "Game cancelled" in red at the top of
     both games instead of DESYNC DETECTED, nothing plays it again, both games report the set
@@ -1122,8 +1128,8 @@ def test_ranked_pc_slowing_down_mid_set_loses_it(backend: OnlineBackend,
                                                  dolphin: Callable[..., DolphinInstance],
                                                  gpu_backend: str) -> None:
     """A player whose own PC slows down after the set's first seconds loses the set, instead of
-    getting it voided (the user's, 2026-10-29: "if the game starts fast and then they decide to
-    manually slow it down, it should be aborted as a loss for them"). A's game counts every 2.5 s
+    getting it voided (2026-10-29: a game that starts fast and is slowed down on purpose is that
+    player's loss). A's game counts every 2.5 s
     from frame 1200 of each match as severe and as its own PC's
     (PPR_GPRB_TEST_POOR_QUALITY_AFTER): game 1 runs normally for 20 s, then A aborts it. A's game
     reports the abort with cause "self", not early; B's with its own view. The server makes it

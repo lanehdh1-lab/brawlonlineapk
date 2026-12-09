@@ -1,0 +1,33 @@
+// The places of the plugin's own things on a build's screens (layout.h): P+'s here, a build's own
+// from its entry of mm's games table through Dolphin, which writes them over these in PPOM's
+// LAYOUT (the groups the entry has; the others stay P+'s).
+#include <string.h>
+
+#include "layout.h"
+
+namespace Layout {
+    // P+'s own (the constants each screen had), in LAYOUT's order: the turn line in the stage
+    // select's header strip, on the "STAGE SELECT" line; P+'s card, the pencil in a strip left of
+    // the plate; P+'s bar (online_menu.cpp, "Where the rule line's windows go"). P+'s character
+    // select has Brawl's online art: no word buttons (LAYOUT's cssButtons stay 0). Ranked's stage
+    // select cards left and right of P+'s stage preview.
+    static const float PPLUS[22] = {237.0f, -347.0f, 537.0f, -387.0f, 0.8f,
+                                    -21.5f, 16.0f, 6.0f,
+                                    -318.0f, 330.0f, 158.0f, 378.0f, -640.0f, -395.0f, 0.0f,
+                                    -905.0f, -690.0f, 95.0f, -817.0f, 260.0f, 348.0f, 1.0f};
+    static const float PPLUS_SSS_CARDS[5] = {-29.4f, 0.0f, 30.0f, 0.0f, 0.92f};
+    // The room's lines on the character select: white, the ruleset line one line across.
+    static const float PPLUS_CSS_TEXT[5] = {255.0f, 255.0f, 255.0f, 0.0f, 0.0f};
+    // Into LAYOUT when the plugin is loaded, long before Dolphin writes a build's own there (on
+    // the menus, once mm has answered).
+    struct Init {
+        Init()
+        {
+            memcpy(PPOM::g_block.layout.sssLine, PPLUS, sizeof(PPLUS));
+            memcpy(PPOM::g_block.layout.sssCards, PPLUS_SSS_CARDS, sizeof(PPLUS_SSS_CARDS));
+            memcpy(PPOM::g_block.layout.cssText, PPLUS_CSS_TEXT, sizeof(PPLUS_CSS_TEXT));
+            PPOM::g_block.layout.hazards[0] = 0.0f;   // P+'s: per stage
+        }
+    };
+    static Init s_init;
+}

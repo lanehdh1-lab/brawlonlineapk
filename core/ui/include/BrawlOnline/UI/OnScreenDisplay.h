@@ -11,6 +11,8 @@
 
 #include "Common/CommonTypes.h"
 
+struct ImFont;
+
 namespace OSD
 {
 enum class MessageType
@@ -30,7 +32,8 @@ enum class MessageType
   CompilingShaders,
   // A room session's notice while the chat window doesn't show it (Rollback/MachineSession.cpp).
   MachineNotice,
-  // A room's joiner waiting for a link to a member, with the seconds left (MachineSession.cpp).
+  // A room's joiner waiting for a link to a member, or a starter at its first frame waiting for the
+  // others, with the seconds left (MachineSession.cpp JoinNoLinkStep, ShowStartWait).
   MachineJoinWait,
   // A room's players standing still while a joiner gets the game state, with its progress
   // (MachineSession.cpp ShowJoinProgress).
@@ -68,6 +71,14 @@ void AddTypedMessage(MessageType type, std::string message, u32 ms = Duration::S
 // The messages start below min_top, the bottom edge of the top-left FPS box (0 for none).
 void DrawMessages(float min_top = 0.0f);
 void ClearMessages();
+// A game switch's card (Online/GameSwitchKept.h; docs/design/game-switch.md §4.8): a banner in the
+// game's colour with its picture and name swipes in from the left over a dark screen and waits;
+// when the new game is up the picture slams, and the banner swipes out to the right. Both engines,
+// after their other overlays.
+void DrawGameSwitchCard();
+// The card's lettering (UI::AddFonts: Barlow Condensed Black Italic, where the engine's resources
+// have it); null: the current font.
+void SetCardFont(ImFont* font);
 // The texts of the messages still up (not run out or replaced), for the harness (`osd_messages`):
 // its screenshots don't show them.
 std::vector<std::string> GetMessageTexts();

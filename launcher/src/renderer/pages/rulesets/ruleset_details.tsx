@@ -1,3 +1,5 @@
+import { pplusSpecial } from "@common/game_special";
+import { gameHazards, HAZARDS_NONE, HAZARDS_PER_STAGE } from "@common/game_stages";
 import type { Ruleset } from "@common/rulesets";
 import { picksUsed, SPECIAL_ROWS, specialOn, stageName } from "@common/rulesets";
 import Typography from "@mui/material/Typography";
@@ -44,7 +46,7 @@ function ruleRows(r: Ruleset): [string, string][] {
     rows.push([Messages.stocks(), String(m.stocks)]);
   }
   // (as the game plays it: stock matches, or any style with regen's frame control; not with stamina)
-  const regen = m.special?.attack === "regen";
+  const regen = m.special?.attack === "regen" && pplusSpecial(r.game);
   if (m.stockControl && (m.style === "stock" || regen) && m.special?.stamina !== "stamina") {
     rows.push([regen ? Messages.frameControl() : Messages.stockControl(), Messages.stockControlOn()]);
   }
@@ -53,15 +55,18 @@ function ruleRows(r: Ruleset): [string, string][] {
     [Messages.damageRatio(), m.damageRatio.toFixed(1)],
     [Messages.teamAttack(), onOff(m.teamAttack)],
     [Messages.pause(), m.pause === "hold" ? Messages.holdStart() : Messages.on()],
-    [
-      Messages.hazards(),
-      m.hazardStages?.length
-        ? Messages.hazardsExcept(m.hazards, m.hazardStages.map(stageName).join(", "))
-        : onOff(m.hazards),
-    ],
-    [Messages.autoLCancel(), onOff(m.autoLCancel)],
-    [Messages.inputAssist(), onOff(m.inputAssist)],
   );
+  // (as the game plays them: game_stages.ts gameHazards; none where its stages always play theirs)
+  const hazardKind = gameHazards(r.game);
+  if (hazardKind !== HAZARDS_NONE) {
+    rows.push([
+      Messages.hazards(),
+      hazardKind === HAZARDS_PER_STAGE && m.hazardStages?.length
+        ? Messages.hazardsExcept(m.hazards, m.hazardStages.map((id) => stageName(id, r.game)).join(", "))
+        : onOff(m.hazards),
+    ]);
+  }
+  rows.push([Messages.autoLCancel(), onOff(m.autoLCancel)], [Messages.inputAssist(), onOff(m.inputAssist)]);
   return rows;
 }
 
@@ -69,10 +74,10 @@ function ruleRows(r: Ruleset): [string, string][] {
 function specialRows(r: Ruleset): [string, string][] {
   const on = specialOn(r.rules.special);
   const rows: [string, string][] = SPECIAL_ROWS.filter((row) => on[row.key]).map((row) => [
-    SpecialMessages.row(row.key),
-    SpecialMessages.value(on[row.key] ?? ""),
+    SpecialMessages.row(row.key, r.game),
+    SpecialMessages.value(on[row.key] ?? "", r.game),
   ]);
-  if (on.stamina === "stamina") {
+  if (on.stamina === "stamina" && pplusSpecial(r.game)) {
     const type = r.rules.staminaType ?? 1;
     rows.push([Messages.staminaType(), `${type}: ${SpecialMessages.staminaTypeHelp(type)}`]);
   }
@@ -97,7 +102,7 @@ const Table = ({ title, rows }: { title?: string; rows: [string, string][] }) =>
   </section>
 );
 
-const Stages = ({ title, ids }: { title: string; ids: number[] }) => (
+const Stages = ({ title, ids, game }: { title: string; ids: number[]; game?: string }) => (
   <section className={styles.section}>
     <Typography variant="subtitle2" className={styles.sectionTitle}>
       {title} ({ids.length})
@@ -106,7 +111,7 @@ const Stages = ({ title, ids }: { title: string; ids: number[] }) => (
       {ids.length === 0 ? <span className={styles.itemMeta}>{Messages.none()}</span> : null}
       {ids.map((id) => (
         <span key={id} className={styles.stageChip}>
-          {stageName(id)}
+          {stageName(id, game)}
         </span>
       ))}
     </div>
@@ -125,9 +130,10 @@ export const RulesetDetails = ({ ruleset }: { ruleset: Ruleset }) => {
       <Stages
         title={r.bestOf > 0 || r.stageChoice === "strike" ? Messages.starters() : Messages.stageList()}
         ids={r.stages.starters}
+        game={r.game}
       />
       {(r.stages.counterpicks.length > 0 || r.bestOf > 0) && (
-        <Stages title={Messages.counterpicks()} ids={r.stages.counterpicks} />
+        <Stages title={Messages.counterpicks()} ids={r.stages.counterpicks} game={r.game} />
       )}
     </div>
   );

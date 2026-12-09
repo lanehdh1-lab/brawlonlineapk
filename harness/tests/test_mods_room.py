@@ -347,7 +347,7 @@ def test_a_join_goes_on_when_the_player_sending_the_game_leaves(backend: OnlineB
     (PPR_MACHINE_IMAGE_KBPS), and leaves partway: by quitting, or by its process dying (its links
     then time out). The player decides the join in its place, sends the image again, and both
     play on. While the game stands still the players see "Sending <joiner> the game state... N%"
-    at the top left (Sarah's board, 2026-11-14: "not in the chat, but in a toast"), and the chat
+    at the top left (a toast, not a chat line), and the chat
     window has no such lines."""
     tag = "Q" if how == "quits" else "K"
     host_user = backend.create_user("hostt" + tag.lower(), "HT" + tag)
@@ -716,6 +716,192 @@ def test_a_lobby_boots_its_players_together(backend: OnlineBackend,
     assert host.client.call("mods_status")["room"]["start"] == [1, 2]
 
 
+def _lobby_start(backend: OnlineBackend, dolphin: Callable[..., DolphinInstance], tag: str,
+                 host_kw: dict[str, Any], join_kw: dict[str, Any]) -> tuple[DolphinInstance, DolphinInstance]:
+    """A lobby of two starters (users <tag>h and <tag>j; a 3-letter tag), started by its host."""
+    host_user = backend.create_user(f"{tag}h", f"{tag.upper()}H")
+    join_user = backend.create_user(f"{tag}j", f"{tag.upper()}J")
+    host = _boot(dolphin, backend, f"mods-{tag}-host", host_user,
+                 {"host": True, "lobby": True, "build": BUILD, "public": False, "controller": "gc"},
+                 **{k: v(join_user) if callable(v) else v for k, v in host_kw.items()})
+    code = _wait(lambda: (host.client.call("mods_status").get("room") or {}).get("code"), 60, "the lobby's code")
+    joiner = _boot(dolphin, backend, f"mods-{tag}-join", join_user,
+                   {"join": code, "build": BUILD, "controller": "gc", "sd_sync": "yes", "starter": True},
+                   **{k: v(host_user) if callable(v) else v for k, v in join_kw.items()})
+    _wait(lambda: ((host.client.call("mods_status").get("room") or {}).get("slots") or [{}, {}])[1].get("starter"), 60,
+          "the starter in the lobby")
+    host.client.call("mods_request", op="start")
+    return host, joiner
+
+
+def test_lobby_starters_say_who_they_cannot_reach(backend: OnlineBackend,
+                                                  dolphin: Callable[..., DolphinInstance]) -> None:
+    """Bug report #525 (and #527): a lobby's starters each wait at the game's first frame (Brawl's
+    scBoot) for a link to the others; one whose link never came (or dropped during the boot) stood
+    still on the boot's last frame, black, saying nothing until "Session ended: Could not connect
+    to the players" 60 s later. Here the two drop each other's packets (PPR_TEST_P2P_BLOCK). Each
+    names the other on screen from a second into the wait, with the seconds left, as a joiner does
+    (test_joiner_says_who_it_cannot_reach). Then, as before, the first to reach its limit ends its
+    session and leaves the room, and the other starts without it."""
+    host, joiner = _lobby_start(backend, dolphin, "nlk", {"block": lambda u: u.connect_code},
+                                {"block": lambda u: u.connect_code})
+    seen: dict[str, dict[str, float]] = {"host": {}, "join": {}}
+    for inst in (host, joiner):
+        _wait(lambda: "first boundary" in _log(inst), 120, f"{inst.name} at its first frame", interval=1)
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 90 and not (
+            any(k.startswith("osd: Session ended") for s in seen.values() for k in s)
+            and any("machine: running" in _log(inst) for inst in (host, joiner))):
+        _watch(host, seen["host"], t0)
+        _watch(joiner, seen["join"], t0)
+        time.sleep(0.5)
+    print({who: {k: round(v, 1) for k, v in s.items()} for who, s in seen.items()})
+    for who, other in (("host", "nlkj"), ("join", "nlkh")):
+        s = seen[who]
+        countdown = {k: v for k, v in s.items() if k.startswith(f"osd: Can't connect to {other} yet: ")}
+        assert len(countdown) >= 30, s
+        assert min(countdown.values()) <= 5, s
+        assert any(f"yet: {n} s left." in k for k in countdown for n in range(50, 59)), s
+        assert any(f"yet: {n} s left." in k for k in countdown for n in range(1, 10)), s
+        assert not any(k.startswith("osd: Waiting for") for k in s), s
+    assert any("osd: Session ended: Could not connect to the players" in s for s in seen.values()), seen
+    assert any("left before its game connected; starting without it" in _log(inst) for inst in (host, joiner))
+
+
+def test_a_lobby_starter_says_who_still_loads(backend: OnlineBackend,
+                                              dolphin: Callable[..., DolphinInstance]) -> None:
+    """Bug report #525: a lobby's starters linked, and one waited at its first frame for the
+    other's game, still loading, to come to the handshake (32 s, until the player closed it). Here
+    the starter's emulation is paused once the two have linked, until the host has waited 10 s at
+    its first frame. The host names it on screen while it waits ("Waiting for <name> (N)", N
+    counting down to the limit), and the session then starts."""
+    host, joiner = _lobby_start(backend, dolphin, "slw", {}, {})
+    _wait(lambda: "peer 0 connected" in _log(joiner), 60, "the starter linked", interval=0.2)
+
+    def paused() -> bool:
+        try:
+            joiner.client.call("pause")
+            return True
+        except Exception:  # noqa: BLE001  (its emulation has not started yet)
+            return False
+    _wait(paused, 60, "the starter's emulation paused", interval=0.2)
+    _wait(lambda: "first boundary" in _log(host), 120, "the host at its first frame", interval=0.5)
+    seen: dict[str, float] = {}
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 10:
+        _watch(host, seen, t0)
+        time.sleep(0.5)
+    assert "first boundary" not in _log(joiner)
+    joiner.client.call("resume")
+    while time.monotonic() - t0 < 90 and "machine: running" not in _log(host):
+        _watch(host, seen, t0)
+        time.sleep(0.5)
+    print({k: round(v, 1) for k, v in seen.items()})
+    waiting = {k: v for k, v in seen.items() if k.startswith("osd: Waiting for slwj (")}
+    assert len(waiting) >= 5, seen
+    assert any(f"slwj ({n})" in k for k in waiting for n in range(50, 59)), seen
+    assert not any(k.startswith("osd: Can't connect") for k in seen), seen
+    _wait(lambda: "machine: running" in _log(joiner), 60, "the starter's session running", interval=1)
+
+
+def _sram(flash_id_a: bytes) -> bytes:
+    """A GC/SRAM.raw (Core/HW/Sram.h, 0x44 bytes): Dolphin's own template with this slot A memory
+    card flash ID and its checksum, as SetCardFlashID leaves them after a boot with a card in slot
+    A (Dolphin's default GCI folder: the ID comes from the card header's format time)."""
+    settings = bytes.fromhex("002cffd0" "00000000" "00000000" "00000000" "00" "00" "00" "2c")
+    assert len(flash_id_a) == 12
+    flash_id_b = b"DOLPHINSLOTB"
+    checksums = bytes([(sum(flash_id_a) & 0xFF) ^ 0xFF, (sum(flash_id_b) & 0xFF) ^ 0xFF])
+    ex = flash_id_a + flash_id_b + bytes(4) + bytes(8) + bytes(2) + checksums + bytes(4)
+    sram = bytes(4) + settings + ex
+    assert len(sram) == 0x44
+    return sram
+
+
+def test_starters_with_other_srams_boot_the_same(backend: OnlineBackend,
+                                                 dolphin: Callable[..., DolphinInstance]) -> None:
+    """Bug report #524 (a Brawl lobby whose two starters desynced from their first frame, in every
+    room they started together, and played in sync once a third player loaded one's machine): a
+    session took each PC's own GC/SRAM.raw, which Dolphin writes back after every game (a boot with
+    a card in slot A rewrites the card's flash ID there) and the game's OS copies into RAM at boot.
+    Here the host's is Dolphin's template and the starter's has another flash ID, as on two players'
+    PCs. Starters whose files differ now boot the same: 0 desyncs."""
+    def sram(data: bytes) -> Callable[[Path], None]:
+        def write(user_dir: Path) -> None:
+            (user_dir / "GC").mkdir(parents=True, exist_ok=True)
+            (user_dir / "GC" / "SRAM.raw").write_bytes(data)
+        return write
+
+    host_user = backend.create_user("sramh", "SRMH")
+    join_user = backend.create_user("sramj", "SRMJ")
+    host = _boot(dolphin, backend, "mods-sram-host", host_user,
+                 {"host": True, "lobby": True, "build": BUILD, "public": False, "controller": "gc"},
+                 prepare=sram(_sram(b"DOLPHINSLOTA")))
+    code = _wait(lambda: (host.client.call("mods_status").get("room") or {}).get("code"), 60, "the lobby's code")
+    joiner = _boot(dolphin, backend, "mods-sram-join", join_user,
+                   {"join": code, "build": BUILD, "controller": "gc", "sd_sync": "yes", "starter": True},
+                   prepare=sram(_sram(bytes.fromhex("c3 5e 07 9a 41 e8 2d 70 b6 19 f4 8b"))))
+    _wait(lambda: ((host.client.call("mods_status").get("room") or {}).get("slots") or [{}, {}])[1].get("starter"), 60,
+          "the starter in the lobby")
+    host.client.call("mods_request", op="start")
+    for inst in (host, joiner):
+        _wait(lambda: "machine: running" in _log(inst), 120, f"{inst.name}'s session running", interval=1)
+    time.sleep(10)
+    for inst in (host, joiner):
+        assert "notice: Desync" not in _log(inst), _log(inst)[-3000:]
+        status = inst.client.call("machine_status")
+        assert status.get("desyncs") == 0, status
+        assert status.get("players") == 3, status
+
+
+def test_desync_diagnostics_name_the_memory(backend: OnlineBackend,
+                                           dolphin: Callable[..., DolphinInstance]) -> None:
+    """Bug report #518 (a Cobalt room whose two starters differed for good in memory the game never
+    wrote again; the log said only that the checksums differed): the starters say their first
+    frames are the same and which Dolphin each runs; then a write into the starter's memory from
+    outside (no dirty mark, as a tool's) differs only in its checksum slice, and both logs name
+    the granule with both machines' bytes, in a few lines."""
+    host_user = backend.create_user("diagh", "DGH")
+    join_user = backend.create_user("diagj", "DGJ")
+    host = _boot(dolphin, backend, "mods-diag-host", host_user,
+                 {"host": True, "lobby": True, "build": BUILD, "public": False, "controller": "gc"})
+    code = _wait(lambda: (host.client.call("mods_status").get("room") or {}).get("code"), 60, "the lobby's code")
+    joiner = _boot(dolphin, backend, "mods-diag-join", join_user,
+                   {"join": code, "build": BUILD, "controller": "gc", "sd_sync": "yes", "starter": True})
+    _wait(lambda: ((host.client.call("mods_status").get("room") or {}).get("slots") or [{}, {}])[1].get("starter"), 60,
+          "the starter in the lobby")
+    host.client.call("mods_request", op="start")
+    for inst in (host, joiner):
+        _wait(lambda: "machine: running" in _log(inst), 120, f"{inst.name}'s session running", interval=1)
+    for inst, other in ((host, 2), (joiner, 1)):
+        log = _log(inst)
+        assert re.search(r"first boundary \(\w+\): this machine's first frame [0-9a-f]{8}", log), log[-3000:]
+        assert f"player {other}'s first frame is the same as this one's" in log, log[-3000:]
+        assert f"player {other} runs the same Dolphin" in log, log[-3000:]
+    # The end of MEM2's Network heap, which nothing uses while nobody pauses.
+    addr = 0x90FD0040
+    poke = bytes.fromhex("deadbeef") * 4
+    joiner.client.write_mem(addr, poke)
+    for inst in (host, joiner):
+        _wait(lambda: f"{addr:08X} player" in _log(inst), 90, f"{inst.name}'s bytes of the other", interval=1)
+    host_log, join_log = _log(host), _log(joiner)
+    for log, other in ((host_log, 2), (join_log, 1)):
+        assert re.search(r"desync at frame \d+ \(local [0-9a-f]{8}, remote [0-9a-f]{8}; slice 9[0-9A-F]{7}-", log), \
+            log[-3000:]
+        assert re.search(rf"memory differs from player {other}'s in 1 of 64 blocks: 9[0-9A-F]{{7}}-", log), log[-3000:]
+        assert f"{addr:08X} player {other}: " in log, log[-3000:]
+        assert f"{addr:08X} here:" in log, log[-3000:]
+        # A few lines, not one a frame.
+        assert sum("desync diagnostics" in line for line in log.splitlines()) < 12, log[-3000:]
+    assert f"{addr:08X} player 2: deadbeef deadbeef deadbeef deadbeef" in host_log, host_log[-3000:]
+    assert f"{addr:08X} here:     deadbeef deadbeef deadbeef deadbeef" in join_log, join_log[-3000:]
+    # Left alone, it is the same difference every slice round, said once.
+    for inst in (host, joiner):
+        _wait(lambda: "desync diagnostics: the same difference" in _log(inst), 60, f"{inst.name}'s static note",
+              interval=1)
+        assert _log(inst).count("desync diagnostics: the same difference") == 1
+
+
 def test_a_lobby_starts_from_the_hosts_save(backend: OnlineBackend,
                                             dolphin: Callable[..., DolphinInstance]) -> None:
     """docs/design/room-lobby.md decision 5, bug report #461 ("Still forced to toggle items off
@@ -829,8 +1015,7 @@ def test_a_host_alone_plays_its_own_saves(backend: OnlineBackend,
 
 def test_a_lobby_starts_any_wii_games_whole_save(backend: OnlineBackend,
                                                 dolphin: Callable[..., DolphinInstance]) -> None:
-    """Bug report #485 (Sarah's board, 2026-12-05: "games other than brawl should also send the save
-    to everyone"): a lobby's start save goes into the game's NAND whole, its sub-folders and
+    """Bug report #485 (games other than Brawl send the whole save to everyone too): a lobby's start save goes into the game's NAND whole, its sub-folders and
     Dolphin's escaped host names too (`__3a__` is ':'), as the build's store has them. Here a
     host alone with a start save that is not its store's (so it is played as with others)."""
     save = paths.template_user_dir() / "Wii" / "title" / "00010000" / "52534245" / "data"

@@ -5,13 +5,17 @@
 //   link (never a copy of 2 GB), opened read-only (BRAWL_SD_VOLATILE_WRITES: the game's writes stay
 //   in memory, as Dolphin's WiiSDCardAllowWrites=False);
 // - P+'s netplay codeset from that card (`/Project+/NETPLAY.GCT` + `gc.txt`) as
-//   `UserData/Codes/RSBE01.gct`: the recomp installs codes itself, there is no launcher DOL;
+//   `UserData/Codes/RSBE01.gct`: the recomp installs codes itself, there is no launcher DOL. A mod
+//   of P+ played online (mods/plus_family.ts) has its own card, and its codeset is its folder's
+//   (`/Cobalt/NETPLAY.GCT`, the one P+'s Netplay Launcher loads for it in Dolphin);
+// - BRAWL_ONLINE_BOOT_FILE: the file the netplay Dolphin would boot for the game (P+'s Netplay
+//   Launcher, or a mod's own), which the core names the game's build by (docs/design/pplus-mods.md
+//   §2), so a recomp and a Dolphin on the same build are the same build to mm;
 // - the Brawl save template (`<netplay>/pplus/NetplaySave`) as `UserData/NAND`, fresh each start,
 //   with the netplay Dolphin's own Brawl save in it: `title/00010000/52534245/data` is a link
 //   (a junction on Windows) to that folder of the netplay NAND, so the name tags, rules and records
-//   are the same in both engines and what either game writes is in the other's next start (Sarah's
-//   board: "the recomp should share the sd card or whatever as dolphin, so the name tags are on
-//   both"). Dolphin plays online on that save too (only Other Games' whole-machine sessions run on a
+//   are the same in both engines and what either game writes is in the other's next start, so the
+//   name tags are on both. Dolphin plays online on that save too (only Other Games' whole-machine sessions run on a
 //   temporary NAND), and nothing online reads the save beyond what the session syncs
 //   (docs/game-code.md, "Online determinism"). Without a save P+ boots with there, the template's
 //   own copy plays, as before;
@@ -34,8 +38,48 @@ import { removeTree } from "utils/remove_tree";
 
 import { brawlSaveDir, isUsableBrawlSave, listBrawlSaveFiles } from "../install/brawl_save";
 
-export const NETPLAY_CODESET = "/Project+/NETPLAY.GCT";
-export const NETPLAY_GECKO_CONFIG = "/Project+/gc.txt";
+/** The card folder whose netplay codeset the recomp installs: P+'s, or a mod's own. */
+export const PPLUS_FOLDER = "Project+";
+export const netplayCodeset = (folder: string) => `/${folder}/NETPLAY.GCT`;
+export const netplayGeckoConfig = (folder: string) => `/${folder}/gc.txt`;
+/** The card-wide Gecko loader settings a loader reads when its folder has none (vBrawl's: `sd:/gameconfig.txt`). */
+export const CARD_GAME_CONFIG = "/gameconfig.txt";
+
+/**
+ * The loader settings a boot file uses when the card has none: USB Loader GX's built-in
+ * `gameconfig.txt` text in the file (`RSBE??:` or `RSB?01:`, then `codeliststart = ...`, the
+ * hook type and the pokes). vBrawl V4's launchers have it (list at 0x80566528-0x80597800,
+ * hooktype 7) and its card has no gc.txt; REX's and P+'s carry one too. Null when there is none.
+ */
+export function bootFileGameConfig(boot: Buffer): Buffer | null {
+  const text = boot.toString("latin1");
+  const m = /RSB[A-Z?][0-9?]{2}:\r?\ncodeliststart\s*=\s*[0-9A-Fa-f]{8}[\r\n\x20-\x7e]*/.exec(text);
+  return m ? Buffer.from(m[0].trimEnd() + "\r\n", "latin1") : null;
+}
+
+/**
+ * The Gecko loader settings (gc.txt: where the code list goes, the hook, the pokes) for the
+ * folder's codeset, as the game's own launcher finds them: the folder's `gc.txt` (P+, its mods,
+ * REX), else the card's `/gameconfig.txt`, else the boot file's built-in text (vBrawl V4). The
+ * recomp has no launcher to run: without these it would put the codes at its own default list
+ * (0x800022A8, 3.4 KB) where a mod's do not fit, and start the game without them.
+ */
+export async function netplayGeckoConfigOf(card: FatImage, folder: string, bootFile?: string): Promise<Buffer> {
+  for (const file of [netplayGeckoConfig(folder), CARD_GAME_CONFIG]) {
+    if (await card.exists(file)) {
+      return card.readFile(file);
+    }
+  }
+  const boot = bootFile ? await fs.promises.readFile(bootFile).catch(() => null) : null;
+  const builtIn = boot && bootFileGameConfig(boot);
+  if (builtIn) {
+    return builtIn;
+  }
+  throw new Error(
+    `${folder}'s codes can't be loaded in EmissaryRecomp: the card has no ${netplayGeckoConfig(folder)} ` +
+      `or ${CARD_GAME_CONFIG}${bootFile ? `, and ${path.basename(bootFile)} names no code list` : ""}.`,
+  );
+}
 
 export type EmissaryLaunchInput = {
   /** The recomp's UserData (`<emissary-recomp>/UserData`). */
@@ -50,6 +94,10 @@ export type EmissaryLaunchInput = {
   netplayNand: string;
   /** The netplay Dolphin's User folder: the core's (BRAWL_ONLINE_CORE). */
   onlineUserFolder: string;
+  /** The game's folder on the card, whose netplay codeset the recomp installs (P+'s when absent). */
+  folder?: string;
+  /** The file the netplay Dolphin would boot for the game (BRAWL_ONLINE_BOOT_FILE), if known. */
+  bootFile?: string;
 };
 
 /** The User folder's Config/ files of the `-C` systems the core reads (its config layer: Dolphin.ini, GFX.ini, Logger.ini). */
@@ -244,8 +292,15 @@ export async function prepareEmissaryLaunch(
 
   const card = await FatImage.open(input.sdCardImage);
   try {
-    await fs.promises.writeFile(path.join(userData, "Codes", "RSBE01.gct"), await card.readFile(NETPLAY_CODESET));
-    await fs.promises.writeFile(path.join(userData, "Codes", "gc.txt"), await card.readFile(NETPLAY_GECKO_CONFIG));
+    const folder = input.folder ?? PPLUS_FOLDER;
+    await fs.promises.writeFile(
+      path.join(userData, "Codes", "RSBE01.gct"),
+      await card.readFile(netplayCodeset(folder)),
+    );
+    await fs.promises.writeFile(
+      path.join(userData, "Codes", "gc.txt"),
+      await netplayGeckoConfigOf(card, folder, input.bootFile),
+    );
   } finally {
     await card.close();
   }
@@ -261,5 +316,12 @@ export async function prepareEmissaryLaunch(
       : `EmissaryRecomp: no Brawl save in ${brawlSaveDir(input.netplayNand)}; it plays with P+'s template`,
   );
 
-  return { BRAWL_SD_VOLATILE_WRITES: "1", BRAWL_ONLINE_CORE: path.resolve(input.onlineUserFolder) };
+  const env: Record<string, string> = {
+    BRAWL_SD_VOLATILE_WRITES: "1",
+    BRAWL_ONLINE_CORE: path.resolve(input.onlineUserFolder),
+  };
+  if (input.bootFile) {
+    env.BRAWL_ONLINE_BOOT_FILE = path.resolve(input.bootFile);
+  }
+  return env;
 }

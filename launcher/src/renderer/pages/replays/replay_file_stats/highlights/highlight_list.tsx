@@ -10,13 +10,15 @@
  * Replays > Highlights tab's, all of them). A row (docs/design/highlights.md §10) is the stage (rows of
  * many games), the players, and under them when in the game it plays and the game's stage and date;
  * at its end, shown when pointed at, selected or playing, the star (favorites.ts; always once
- * starred) and Play. Manual clips (the seek bar's, manual_clips.ts) come last, each with a button
- * that removes it.
+ * starred) and Play. Manual clips (the seek bar's, manual_clips.ts) come last (on the Highlights tab's
+ * Newest first, by date with the rest), each with a button that removes it.
  */
-import { stageInfo } from "@common/stages";
+import { gameOfBuild, gameStageInfo } from "@common/game_stages";
 import type { ReplayPlaybackStatus } from "@dolphin/types";
 import { DolphinEventType } from "@dolphin/types";
 import CloseIcon from "@mui/icons-material/Close";
+import ContentCutIcon from "@mui/icons-material/ContentCut";
+import CropIcon from "@mui/icons-material/Crop";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import MovieIcon from "@mui/icons-material/Movie";
 import MusicOffIcon from "@mui/icons-material/MusicOff";
@@ -144,7 +146,7 @@ export const HighlightList = ({ filePath, pplusRelease }: { filePath: string; pp
 type HighlightRowsProps = {
   /** Which list this is (the Highlights tab, a replay's stats page): the playback Dolphin's buttons go by the one played from. */
   sourceId: string;
-  /** Highlights, then L+R+Z clips, then manual clips (each kind after the first has a heading). */
+  /** Highlights, then L+R+Z clips, then manual clips (each kind after the first has a heading); or by date (byDate). */
   entries: HighlightEntry[];
   /** Changes when the list is another (a new replay): nothing of the last one's is kept. */
   resetKey: string;
@@ -154,6 +156,11 @@ type HighlightRowsProps = {
   hideRows?: boolean;
   /** Shows each row's game date (rows of many games). */
   showDates?: boolean;
+  /**
+   * The entries are by date, the kinds mixed (the Highlights tab's Newest first): no headings, a clip's
+   * row has its kind's icon (the Highlights tab's for Hotkey Clips and Manual Clips) instead.
+   */
+  byDate?: boolean;
   /** The list's top bar (the Highlights tab's search and sort); the render buttons are on its bottom one. */
   headerExtra?: React.ReactNode;
   comboName: (chosen: HighlightEntry[]) => string;
@@ -167,6 +174,7 @@ export const HighlightRows = ({
   emptyNote,
   hideRows,
   showDates,
+  byDate,
   headerExtra,
   comboName,
 }: HighlightRowsProps) => {
@@ -403,7 +411,8 @@ export const HighlightRows = ({
             const stocks = stocksAt(game.stocks, row.startFrame);
             const favorite = favorites.has(favoriteKey(entry));
             // (A heading only where the list has more than one kind: Manual Clips alone needs none.)
-            const heading = mixedKinds && row.kind !== "highlight" && (i === 0 || entries[i - 1].row.kind !== row.kind);
+            const heading =
+              !byDate && mixedKinds && row.kind !== "highlight" && (i === 0 || entries[i - 1].row.kind !== row.kind);
             const from = convertFrameCountToDurationString(row.startFrame);
             const to = convertFrameCountToDurationString(row.endFrame);
             return (
@@ -417,7 +426,7 @@ export const HighlightRows = ({
                   } ${row.kind === "manual" ? styles.removable : ""}`}
                 >
                   {/* The stage (rows of many games), the players, then when in the game it plays and the game's
-                      stage and date (Sarah's board, 2026-11-15: a design pass, "i don't like how cluttered it is"). */}
+                      stage and date (2026-11-15: a design pass, less cluttered). */}
                   <button
                     type="button"
                     data-row={i}
@@ -425,7 +434,7 @@ export const HighlightRows = ({
                     onClick={(e) => clickRow(i, e)}
                     onDoubleClick={() => void play(i)}
                   >
-                    {showDates && <StageThumb stageId={game.stageId} />}
+                    {showDates && <StageThumb stageId={game.stageId} gameBuild={game.gameBuild} />}
                     <span
                       className={`${styles.who} ${styles.rowPlayers} ${game.isTeams ? styles.teams : ""}`}
                       style={game.isTeams ? ({ "--team-size": teamSize(game) } as React.CSSProperties) : undefined}
@@ -437,7 +446,21 @@ export const HighlightRows = ({
                       )}
                     </span>
                     <span className={styles.meta}>
-                      {showDates && <StageName stageId={game.stageId} />}
+                      {showDates && <StageName stageId={game.stageId} gameBuild={game.gameBuild} />}
+                      {byDate && row.kind !== "highlight" && (
+                        <Tooltip title={row.kind === "clip" ? Messages.clips() : Messages.manualClips()} arrow={true}>
+                          <span
+                            className={styles.kind}
+                            aria-label={row.kind === "clip" ? Messages.clips() : Messages.manualClips()}
+                          >
+                            {row.kind === "clip" ? (
+                              <ContentCutIcon fontSize="inherit" />
+                            ) : (
+                              <CropIcon fontSize="inherit" />
+                            )}
+                          </span>
+                        </Tooltip>
+                      )}
                       <span className={styles.time} title={Messages.startsAt(from)}>
                         {from}–{to}
                       </span>
@@ -568,15 +591,17 @@ const StockPips = ({ stocks }: { stocks: Stocks }) => {
   );
 };
 
-/** A row of many games' lists starts with its game's stage, the stage select's icon. */
-const StageThumb = ({ stageId }: { stageId?: number | null }) => {
-  const stageIcon = useStageIcon();
+type StageOf = { stageId?: number | null; gameBuild?: string | null };
+
+/** A row of many games' lists starts with its game's stage, its game's stage select's icon. */
+const StageThumb = ({ stageId, gameBuild }: StageOf) => {
+  const stageIcon = useStageIcon(gameOfBuild(gameBuild));
   const icon = stageId != null ? stageIcon(stageId) : undefined;
   return icon ? <img className={styles.stageIcon} src={icon} alt="" /> : <span className={styles.stageIcon} />;
 };
 
-const StageName = ({ stageId }: { stageId?: number | null }) => {
-  const stage = stageId != null ? stageInfo(stageId) : undefined;
+const StageName = ({ stageId, gameBuild }: StageOf) => {
+  const stage = stageId != null ? gameStageInfo(gameOfBuild(gameBuild), stageId) : undefined;
   return stage ? <span className={styles.stage}>{stage.name}</span> : null;
 };
 
@@ -607,7 +632,7 @@ const GameWho = ({ data, stocks }: { data: ReplayHighlights; stocks: Map<number,
 /**
  * X vs Y: each later side with its "vs" in front, so a line too narrow for them all breaks before a "vs", never
  * inside a name (Sarah's board: names must not be cut off at the smallest window). In teams every team is one line,
- * never more (Sarah's board, 2026-11-15: "2 max, one team on each line"), the first with a hidden "vs" so the teams'
+ * never more (2026-11-15: two lines at most, one team on each), the first with a hidden "vs" so the teams'
  * names start in one column; a line too narrow shortens the longest names instead.
  */
 const Sides = ({

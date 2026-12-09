@@ -1,7 +1,6 @@
-// The other players' cursors on an online stage select (Sarah's board, 2026-10-29: "sync the
-// cursors up on the map screen ... multiple cursors on the one screen ... they say p1 p2 p3 p4 on
-// them"): a room where anyone picks (every player on the stage select at once, the first pick
-// plays) and Ranked's strikes (and a room set's steps), where the opponent is on it too.
+// The other players' cursors on an online stage select (every player's cursor on the one screen,
+// marked P1-P4): a room where anyone picks (every player on the stage select at once, the first
+// pick plays) and Ranked's strikes (and a room set's steps), where the opponent is on it too.
 //
 // Each machine writes its own cursor into LOCAL (ownCursor: sel_stage's cursor MuObject, task+0x200,
 // its position +0x3C / +0x40, and P+'s page 0x80496000) every frame of an online stage select;
@@ -22,6 +21,7 @@
 #include <OS/OSCache.h>
 #include <string.h>
 
+#include "build.h"
 #include "online.h"
 #include "online_menu.h"
 #include "ppom.h"
@@ -63,7 +63,6 @@ namespace SssCursors {
     static const u32 MU_OBJECT_VTABLE = 0x80455D70;                // MuObject's (its +0x5C)
     static const int MENU_HEAP = 0x2A;
     static const char* const MODEL = "MenSelmapCursorA";
-    static const u32 CURRENT_PAGE = 0x80496000;
     // The animations' slots in a MuObject's anim block (+0x14) and an AnmObj's frame (+0x18) and
     // rate (+0x1C), as sss_portraits.cpp sets them.
     static const u32 ANIM_VIS = 0x08, ANIM_CHR = 0x0C, ANIM_PAT = 0x10, ANIM_CLR = 0x18;
@@ -79,7 +78,7 @@ namespace SssCursors {
     static Cursor s_cur[PPOM::SESSION_PLAYERS_LOCAL];
     static u8* s_task = NULL;
     static u32 s_res = 0;   // the stage select's brres (a ResFile value)
-    // The shared page (Sarah's board, 2026-10-29: "keep everyone on the same page"): this stage
+    // The shared page (everyone stays on the same page): this stage
     // select's page turns (sent with the cursor), its last page, and the page it steps to (P+'s
     // page button, stage_legal.cpp) after the player with the most turns (the lower port of a
     // tie), -1 none.
@@ -228,7 +227,7 @@ namespace SssCursors {
             writeOwn(mine);
             return;
         }
-        const u8 page = *(u8*)CURRENT_PAGE;
+        const u8 page = (u8)Build::stageCurrentPage();
         const PPOM::Local& lo = PPOM::g_block.local;
         // A page turn of this player's own (not one stepping after another player's) counts.
         if (s_lastPage >= 0 && page != s_lastPage && s_follow < 0) s_turns++;

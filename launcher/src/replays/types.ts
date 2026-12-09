@@ -51,6 +51,9 @@ export type GameInfo = {
   startingTimerSeconds: number | undefined;
   /** Ours: the Project+ release the replay was recorded on (common/pplus_releases.ts); undefined when unknown. */
   pplusRelease?: string;
+  /** Ours: the build it was played on ("<folder>:<hash>", common/game_stages.ts gameOfBuild); undefined from
+   * recordings before builds were recorded (Project+'s). */
+  gameBuild?: string;
 };
 
 export type FolderResult = {
@@ -73,11 +76,16 @@ export type Progress = {
   total: number;
 };
 
+/** How many replays the index has of a build and Project+ release (game.game_build, game.pplus_release). */
+export type ReplayVersionCount = { gameBuild: string | null; pplusRelease: string | null; count: number };
+
 export interface ReplayProvider {
   loadFile(filePath: string): Promise<FileResult>;
   calculateGameStats(fullPath: string): Promise<StatsType | undefined>;
   calculateStadiumStats(fullPath: string): Promise<StadiumStatsType | undefined>;
   deleteReplays(fileIds: string[]): Promise<void>;
+  /** Every indexed replay counted by the build and the Project+ release it was played on. */
+  versionCounts(): Promise<ReplayVersionCount[]>;
   searchReplays(
     folder: string | undefined,
     limit?: number,
@@ -120,6 +128,8 @@ export type SearchGamesResult = {
   files: FileResult[];
   continuation: string | undefined;
   totalCount?: number;
+  /** First page: the builds the folder's games were played on, each once, whatever the filters (null: Project+'s). */
+  gameBuilds?: (string | null)[];
 };
 
 export interface ReplayService {
@@ -132,6 +142,8 @@ export interface ReplayService {
   calculateGameStats(filePath: string): Promise<{ file: FileResult; stats: StatsType | undefined }>;
   calculateStadiumStats(filePath: string): Promise<{ file: FileResult; stadiumStats: StadiumStatsType | undefined }>;
   deleteReplays(fileIds: string[]): Promise<void>;
+  /** The indexed replays counted by the build and the Project+ release they were played on (Settings > Mod Versions). */
+  versionCounts(): Promise<ReplayVersionCount[]>;
   /**
    * The replays on this computer of each online match (the server's match id: a set's games, a
    * runback), oldest first, with how each game ended, from the replay folders (`folders` and their
@@ -147,5 +159,6 @@ export interface ReplayService {
   getAllHighlights(): Promise<{ games: GameHighlights[]; pending: number; total: number }>;
   onAllHighlights(handle: (event: AllHighlightsEvent) => void): () => void;
   onReplayLoadProgressUpdate(handle: (progress: Progress) => void): () => void;
-  onStatsPageRequest(handle: (filePath: string) => void): () => void;
+  /** `play`: main left the replay for the renderer to play (with_replay_version.ts asks first). */
+  onStatsPageRequest(handle: (filePath: string, play?: boolean) => void): () => void;
 }

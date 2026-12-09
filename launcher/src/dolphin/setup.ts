@@ -13,14 +13,17 @@ import {
   ipc_cancelRender,
   ipc_cancelRoomLaunch,
   ipc_checkPlayKeyExists,
+  ipc_closeNetplayForSwitch,
   ipc_closeNetplayIfIdle,
   ipc_configureDolphin,
   ipc_dolphinEvent,
   ipc_downloadDolphin,
   ipc_findMissingDlls,
+  ipc_gameSwitchRequest,
   ipc_getChatKey,
   ipc_getDolphinPaths,
   ipc_getPPlusVersions,
+  ipc_getProjectPlus,
   ipc_getRenderJobs,
   ipc_hardResetDolphin,
   ipc_installRosetta,
@@ -31,8 +34,10 @@ import {
   ipc_playHighlights,
   ipc_preparePPlusRelease,
   ipc_prepareRoomLaunch,
+  ipc_prepareSearchGames,
   ipc_removePlayKeyFile,
   ipc_removePPlusRelease,
+  ipc_removeProjectPlus,
   ipc_renderHighlights,
   ipc_replaceProjectPlusCard,
   ipc_setChatKey,
@@ -271,10 +276,11 @@ export default function setupDolphinIpc({ dolphinManager }: { dolphinManager: Do
     return await dolphinManager.pplusVersionStates();
   });
 
-  ipc_preparePPlusRelease.main!.handle(async ({ release, importFrom }) => {
+  ipc_preparePPlusRelease.main!.handle(async ({ release, importFrom, reason }) => {
     try {
       const state = await dolphinManager.preparePPlusRelease(release, {
         importFrom,
+        reason,
         onProgress: ({ phase, current, total }) => {
           void ipc_dolphinEvent
             .main!.trigger({ type: DolphinEventType.PPLUS_PREPARE_PROGRESS, release, phase, current, total })
@@ -294,6 +300,16 @@ export default function setupDolphinIpc({ dolphinManager }: { dolphinManager: Do
     return { success: true };
   });
 
+  ipc_removeProjectPlus.main!.handle(async () => {
+    await dolphinManager.removeProjectPlus();
+    return { success: true };
+  });
+
+  ipc_getProjectPlus.main!.handle(async () => {
+    await dolphinManager.getProjectPlus();
+    return { success: true };
+  });
+
   ipc_launchNetplayDolphin.main!.handle(async ({ bootGame }) => {
     return await dolphinManager.launchNetplayDolphin({ bootGame });
   });
@@ -305,6 +321,19 @@ export default function setupDolphinIpc({ dolphinManager }: { dolphinManager: Do
 
   ipc_closeNetplayIfIdle.main!.handle(async () => {
     return { closed: await dolphinManager.closeNetplayIfIdle() };
+  });
+
+  ipc_prepareSearchGames.main!.handle(async ({ ids, looks }) => {
+    return { names: await dolphinManager.prepareSearchGames(ids, looks) };
+  });
+
+  ipc_gameSwitchRequest.main!.handle(async () => {
+    return { request: await dolphinManager.gameSwitchRequest() };
+  });
+
+  ipc_closeNetplayForSwitch.main!.handle(async () => {
+    await dolphinManager.closeNetplayForSwitch();
+    return { success: true };
   });
 
   ipc_joinRoomInGame.main!.handle(async ({ code, ruleset, isPrivate }) => {
@@ -328,7 +357,7 @@ export default function setupDolphinIpc({ dolphinManager }: { dolphinManager: Do
     // A Brawl Mods build or Project Punch has no P+ online plugin: its Dolphin would answer the
     // request "accepted" (held as for a game still booting, as it never reports P+'s menus) and
     // never go to the room (bug report #281, a Cobalt game in Training).
-    const otherGame = dolphinManager.runningOtherGame();
+    const otherGame = dolphinManager.handOffRefusedBy();
     if (otherGame != null) {
       log.info(`Room ${code}${roomDetails(ruleset, isPrivate)} not handed off: the open Dolphin plays ${otherGame}`);
       return { outcome: "other-game", game: otherGame };

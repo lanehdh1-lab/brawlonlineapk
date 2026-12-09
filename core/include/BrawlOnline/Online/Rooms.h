@@ -96,6 +96,10 @@ void SetScreen(u8 screen);
 void SetLocalLock(bool ready, u32 game, u8 char_kind, u8 costume, u8 stocks, u16 hp = 0);
 
 // What GameBridge writes into the PPOM block.
+// Snapshot::direct_queue's bit for a queue request a launcher search paired already (ppom.h
+// QUEUE_PAIRED, the same bit of LOCAL.directNumber).
+constexpr u8 DIRECT_QUEUE_PAIRED = 0x80;
+
 struct Snapshot
 {
   Phase phase = Phase::None;
@@ -108,8 +112,12 @@ struct Snapshot
   u8 direct_seq = 0;
   std::string direct_code;
   // Or the launcher's Play unranked / Play ranked (kind "queue"), bumping direct_seq with no
-  // code: 1 the Unranked CSS, 2 the Ranked CSS; 0 for a Direct invite.
+  // code: 1 the Unranked CSS, 2 the Ranked CSS; 0 for a Direct invite. DIRECT_QUEUE_PAIRED with
+  // it: a launcher search found the opponent ("paired": true), its search skips the waiting room.
   u8 direct_queue = 0;
+  // With a paired queue after a game switch (QueueSelf): the character the player last locked in,
+  // as gmCharacterKind + 1 (0 none), for the new game's character select to place.
+  u8 direct_kind = 0;
   // The launcher's create (join-room.json kind "create"): bumped when Dolphin accepted one and
   // sent room-create itself; the game goes to the room CSS as Create Room without sending one.
   u8 create_seq = 0;
@@ -125,6 +133,25 @@ struct Snapshot
 Snapshot GetSnapshot();
 // The screen the game reports (LOCAL.screen, Screen), for the chat window: Match while a match runs.
 Screen GetScreen();
+// After a game switch (docs/design/game-switch.md §4.3): this Dolphin hands itself what the
+// launcher's paired Play hands it (join-room.json kind "queue", "paired": true), `mode`
+// "unranked" or "ranked", once the new game shows its menus; `char_kind` the character the player
+// last locked in (0xFF none), placed on that character select if its roster has it.
+void QueueSelf(const std::string& mode, u8 char_kind);
+// The counter LOCAL.directJoin shows (a launcher Play or invite bumps it). A game switch's snapshot
+// keeps the one of when it was made, and the switch puts it back (SetDirectSeq): the game in the
+// snapshot has seen that one, so it takes only the switch's own paired Play, not an older one.
+u8 DirectSeq();
+void SetDirectSeq(u8 seq);
+// A match found in another build this Dolphin cannot switch to by itself (no snapshot of it):
+// game-status.json `switchTo` {game, name, mode, at} asks the launcher to start that build with
+// the paired Play of `mode` (docs/design/game-switch.md §4.3).
+void AskLauncherSwitch(const std::string& key, const std::string& name, const std::string& mode);
+// An engine that boots a build it has no snapshot of through the launcher's snapshot maker (EmissaryRecomp's
+// Engine::RebootGame): game-status.json `makeSnapshot` {game, name, card, boot, at} asks the launcher to make that
+// build's snapshot now (docs/design/game-switch.md §4.7); the engine switches once it is there. Empty `key`: none.
+void AskLauncherSnapshot(const std::string& key, const std::string& name, const std::string& card,
+                         const std::string& boot);
 
 // EmissaryRecomp's update (mm's `emissary-update`, docs/design/brawl-recompiled.md §16): the
 // latest release's version while this recomp is older (empty otherwise), whether the game is busy

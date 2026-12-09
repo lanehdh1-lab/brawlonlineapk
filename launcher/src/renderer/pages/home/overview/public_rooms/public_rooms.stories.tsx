@@ -5,6 +5,8 @@ import React from "react";
 import { DEV_BADGE, STAR_BADGE, TROPHY_BADGE } from "@/components/name_badges/story_badges";
 import { SocialMessages } from "@/components/social/social.messages";
 import { ToastProvider } from "@/components/toast_provider";
+import { GameArt } from "@/pages/home/mods/game_art";
+import type { GameItem } from "@/pages/home/mods/game_items";
 import playStyles from "@/pages/play/play_page.module.css";
 import type { PublicRoom } from "@/services/backend/types";
 
@@ -206,6 +208,48 @@ export const RulesetBoxSet = () => (
     }
   />
 );
+
+/** Home's game chips: Create room shows the picture of the game it opens (Project+; a game without art: its disc). */
+export const CreateRoomGameArt = () => (
+  <>
+    {[
+      { key: "pplus", name: "Project+", pplus: true },
+      { key: "cobalt", name: "Cobalt X", pplus: false },
+    ].map((item) => (
+      <Frame
+        key={item.key}
+        state={{ kind: "ready", online: 12, rooms: mockRooms.slice(0, 1) }}
+        onCreate={noop}
+        createArt={<GameArt item={item as GameItem} coversUrl={null} size={20} />}
+        rulesetBox={<RulesetBoxView ruleset={null} busy={false} onSubmit={noop} onClear={noop} />}
+      />
+    ))}
+  </>
+);
+
+/**
+ * Home with Project+ ticked: its rooms first, then under a line the other games' rooms, each with its game's picture
+ * (board card, 2026-12-09). With no Project+ room, the other games' rooms are listed with no line above them.
+ */
+export const OtherGamesRooms = () => {
+  const games: Record<string, GameItem> = {
+    TRZM: { key: "catalog:vbrawl", name: "vBrawl" } as GameItem,
+    QWRT: { key: "catalog:cobalt-x", name: "Cobalt X" } as GameItem,
+    HBPL: { key: "catalog:rex", name: "REX" } as GameItem,
+  };
+  const art = (room: PublicRoom) => {
+    const item = games[room.code];
+    return item ? <GameArt item={item} coversUrl={null} size={28} /> : null;
+  };
+  const mine = mockRooms.filter((r) => !games[r.code]);
+  const others = mockRooms.filter((r) => games[r.code]);
+  return (
+    <>
+      <Frame state={{ kind: "ready", online: 128, rooms: mine, others }} roomArt={art} />
+      <Frame state={{ kind: "ready", online: 128, rooms: [], others }} roomArt={art} />
+    </>
+  );
+};
 
 export const Loading = () => <Frame state={{ kind: "loading" }} />;
 
