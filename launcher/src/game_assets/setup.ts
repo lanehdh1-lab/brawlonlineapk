@@ -1,3 +1,4 @@
+import { keepSdFiles } from "@brawl_assets/extract";
 import { IsoValidity } from "@common/types";
 import type { DolphinManager } from "@dolphin/manager";
 import { DolphinEventType, DolphinLaunchType } from "@dolphin/types";
@@ -10,7 +11,14 @@ import path from "path";
 import { extractGameAssets, fillMissingGameAssets, gameAssetsNeedFill } from "./extractor";
 import type { DiscSource } from "./game_assets_manager";
 import { GameAssetsManager } from "./game_assets_manager";
-import { ipc_extractGameAssets, ipc_gameAssetsStateChangedEvent, ipc_getGameAssetsState } from "./ipc";
+import type { GameCard } from "./game_stage_icons";
+import { GameStageIcons } from "./game_stage_icons";
+import {
+  ipc_extractGameAssets,
+  ipc_gameAssetsStateChangedEvent,
+  ipc_getGameAssetsState,
+  ipc_getGameStageIcons,
+} from "./ipc";
 import { handleGameAssetProtocol } from "./protocol";
 
 const log = electronLog.scope("game_assets");
@@ -61,44 +69,61 @@ export default function setupGameAssetsIpc({
   settingsManager,
   dolphinManager,
   checkIso,
+  findGameCard,
 }: {
   settingsManager: SettingsManager;
   dolphinManager: DolphinManager;
   /** The launcher's ISO verification, shared with the Settings page. */
   checkIso: (isoPath: string) => Promise<IsoValidity>;
+  /** The player's card of a plugin game other than Project+ (mods/setup.ts), for its stage icons. */
+  findGameCard: (game: string) => Promise<GameCard | null>;
 }) {
   const cacheDir = path.join(cacheRoot(), "theme");
   const netplaySdCard = () => dolphinManager.getInstallation(DolphinLaunchType.NETPLAY).sdCardImage;
+  /**
+   * What of P+'s card the look is made from, kept when the player removed Project+ (Settings > Mod Versions): a card
+   * folder SdSource reads as it reads the card (`<cache root>/pplus-card/Project+/pf/...`, about 15 MB).
+   */
+  const keptCardFolder = path.join(cacheRoot(), "pplus-card");
   /** Whether the last look at the sources (with a disc set) found the P+ SD card. */
   let sdCardSeen = false;
+
+  /** The disc the look comes from; null when none is set or it is not an accepted Brawl image. */
+  const discSource = async (): Promise<DiscSource | null> => {
+    const isoPath = settingsManager.get().settings.isoPath;
+    if (!isoPath || !existsSync(isoPath)) {
+      return null;
+    }
+    // Only an accepted Brawl image gets its look on the launcher, and only once it is verified.
+    if ((await checkIso(isoPath)) !== IsoValidity.VALID) {
+      return null;
+    }
+    const folder = devDiscFolder();
+    if (!folder) {
+      // DolphinTool runs from the bundled Dolphin's install folder; after a launcher update the
+      // install replaces it, which fails on Windows while DolphinTool runs (2026-10-12).
+      await dolphinManager.bundledDolphinReady();
+    }
+    return folder
+      ? { kind: "folder", path: folder }
+      : {
+          kind: "iso",
+          path: isoPath,
+          dolphinToolPath: dolphinManager.dolphinToolPath(),
+        };
+  };
 
   const manager = new GameAssetsManager(
     cacheDir,
     async () => {
-      const isoPath = settingsManager.get().settings.isoPath;
-      if (!isoPath || !existsSync(isoPath)) {
-        return null;
-      }
-      // Only an accepted Brawl image gets its look on the launcher, and only once it is verified.
-      if ((await checkIso(isoPath)) !== IsoValidity.VALID) {
+      const disc = await discSource();
+      if (!disc) {
         return null;
       }
       const sdRawPath = netplaySdCard();
       sdCardSeen = existsSync(sdRawPath);
-      const folder = devDiscFolder();
-      if (!folder) {
-        // DolphinTool runs from the bundled Dolphin's install folder; after a launcher update the
-        // install replaces it, which fails on Windows while DolphinTool runs (2026-10-12).
-        await dolphinManager.bundledDolphinReady();
-      }
-      const disc: DiscSource = folder
-        ? { kind: "folder", path: folder }
-        : {
-            kind: "iso",
-            path: isoPath,
-            dolphinToolPath: dolphinManager.dolphinToolPath(),
-          };
-      return { disc, sdRawPath: sdCardSeen ? sdRawPath : undefined };
+      const sd = sdCardSeen ? sdRawPath : existsSync(keptCardFolder) ? keptCardFolder : undefined;
+      return { disc, sdRawPath: sd };
     },
     extractGameAssets,
     fillMissingGameAssets,
@@ -110,7 +135,36 @@ export default function setupGameAssetsIpc({
   });
 
   ipc_getGameAssetsState.main!.handle(async () => ({ state: manager.getState() }));
+  const stageIcons = new GameStageIcons(cacheDir, findGameCard, () => manager.idle());
+  ipc_getGameStageIcons.main!.handle(async ({ game }) => {
+    try {
+      return { stages: await stageIcons.get(game) };
+    } catch (err) {
+      log.warn(`Could not read ${game}'s stage icons: ${err instanceof Error ? err.message : err}`);
+      return { stages: null };
+    }
+  });
   ipc_extractGameAssets.main!.handle(async () => ({ state: await manager.refresh({ force: true }) }));
+
+  // Project+ removed (Settings > Mod Versions): its card's part of the look is kept first, then the look is made again
+  // from the disc and what was kept, the same as before.
+  dolphinManager.projectPlusLook = {
+    keep: async (card) => {
+      await manager.idle();
+      const disc = await discSource();
+      const started = Date.now();
+      const { files, bytes } = await keepSdFiles({
+        ...(disc ? { disc } : {}),
+        sdRawPath: card,
+        destDir: keptCardFolder,
+      });
+      log.info(
+        `Kept ${files} files (${bytes} bytes) of ${card} for the launcher's look in ${keptCardFolder} ` +
+          `(${disc ? "with" : "without"} the disc, ${((Date.now() - started) / 1000).toFixed(1)} s)`,
+      );
+    },
+    refresh: () => manager.refresh(),
+  };
 
   // A new disc (or none) changes the look; so does the first run with a disc.
   settingsManager.onSettingChange("isoPath", async () => {

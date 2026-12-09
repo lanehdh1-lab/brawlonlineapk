@@ -1,4 +1,5 @@
 import type { ServiceUrls } from "@common/product";
+import type { LauncherSearchStatus } from "@social/types";
 import { _, makeEndpoint } from "utils/ipc";
 
 import type {
@@ -82,11 +83,15 @@ export const ipc_accountsRename = makeEndpoint.main(
 
 export const ipc_accountsPublicUser = makeEndpoint.main(
   "accounts_publicUser",
-  <{ uid: string }>_,
+  <{ uid: string; game?: string }>_,
   <R<AccountsPublicUser>>_,
 );
 
-export const ipc_accountsProfile = makeEndpoint.main("accounts_profile", <{ id: string }>_, <R<PlayerProfile>>_);
+export const ipc_accountsProfile = makeEndpoint.main(
+  "accounts_profile",
+  <{ id: string; game?: string }>_,
+  <R<PlayerProfile>>_,
+);
 
 export const ipc_accountsUpdateProfile = makeEndpoint.main(
   "accounts_updateProfile",
@@ -134,7 +139,7 @@ export const ipc_accountsLauncherSettings = makeEndpoint.main(
 
 export const ipc_accountsLeaderboard = makeEndpoint.main(
   "accounts_leaderboard",
-  <{ limit?: number; after?: string; q?: string }>_,
+  <{ limit?: number; after?: string; q?: string; game?: string }>_,
   <R<LeaderboardPage>>_,
 );
 
@@ -146,7 +151,7 @@ export const ipc_accountsOpponents = makeEndpoint.main(
 
 export const ipc_accountsFriendsLeaderboard = makeEndpoint.main(
   "accounts_friendsLeaderboard",
-  <{ uid: string }>_,
+  <{ uid: string; game?: string }>_,
   <R<LeaderboardPage>>_,
 );
 
@@ -157,6 +162,20 @@ export const ipc_accountsMatchHistory = makeEndpoint.main(
 );
 
 export const ipc_accountsRooms = makeEndpoint.main("accounts_rooms", <{ uid: string }>_, <R<RoomList>>_);
+
+export const ipc_accountsStartSearch = makeEndpoint.main(
+  "accounts_startSearch",
+  <{ uid: string; mode: "unranked" | "ranked"; games: string[] }>_,
+  <R<void>>_,
+);
+
+export const ipc_accountsCancelSearch = makeEndpoint.main("accounts_cancelSearch", <{ uid: string }>_, <R<void>>_);
+
+export const ipc_accountsSearchStatus = makeEndpoint.main(
+  "accounts_searchStatus",
+  <{ uid: string }>_,
+  <R<LauncherSearchStatus>>_,
+);
 
 export const ipc_accountsSetRoomName = makeEndpoint.main(
   "accounts_setRoomName",
@@ -222,7 +241,7 @@ export const ipc_accountsChangelogs = makeEndpoint.main(
 
 export const ipc_accountsBrowseRulesets = makeEndpoint.main(
   "accounts_browseRulesets",
-  <{ q?: string; limit?: number; after?: string }>_,
+  <{ q?: string; game?: string; limit?: number; after?: string }>_,
   <R<RulesetPage>>_,
 );
 

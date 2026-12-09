@@ -22,6 +22,7 @@ import type {
   ReplayPlayChoice,
   ReplayPlayResult,
   ReplayQueueItem,
+  SearchGameLook,
 } from "@dolphin/types";
 import { DolphinEventType } from "@dolphin/types";
 import type { HighlightListView, HighlightPlayItem } from "@replays/highlights/types";
@@ -165,12 +166,22 @@ class MockDolphinClient implements DolphinService {
   }
 
   @delayAndMaybeError(SHOULD_ERROR)
-  async preparePPlusRelease(_release: string, _importFrom?: string): Promise<PPlusPrepareResult> {
+  async preparePPlusRelease(_release: string, _importFrom?: string, _reason?: string): Promise<PPlusPrepareResult> {
     return { ok: false, code: "offline", message: "Not available in the mock." };
   }
 
   @delayAndMaybeError(SHOULD_ERROR)
   async removePPlusRelease(_release: string): Promise<void> {
+    return;
+  }
+
+  @delayAndMaybeError(SHOULD_ERROR)
+  async removeProjectPlus(): Promise<void> {
+    return;
+  }
+
+  @delayAndMaybeError(SHOULD_ERROR)
+  async getProjectPlus(): Promise<void> {
     return;
   }
 
@@ -192,6 +203,22 @@ class MockDolphinClient implements DolphinService {
   @delayAndMaybeError(SHOULD_ERROR)
   async closeNetplayIfIdle(): Promise<boolean> {
     return true;
+  }
+
+  @delayAndMaybeError(SHOULD_ERROR)
+  async prepareSearchGames(
+    ids: readonly string[],
+    _looks?: Readonly<Record<string, SearchGameLook>>,
+  ): Promise<string[]> {
+    return [...ids];
+  }
+
+  async gameSwitchRequest(): Promise<{ gameId: string; mode: "unranked" | "ranked"; at: string } | null> {
+    return null;
+  }
+
+  async closeNetplayForSwitch(): Promise<void> {
+    return;
   }
 
   @delayAndMaybeError(SHOULD_ERROR)

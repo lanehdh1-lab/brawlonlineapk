@@ -10,6 +10,7 @@ import { MainIcon, NameBadges } from "@/components/name_badges/name_badges";
 import { RankBadge } from "@/components/rank_badge/rank_badge";
 import { RankBadgeMessages } from "@/components/rank_badge/rank_badge.messages";
 import { TwitchStreamPanel } from "@/components/twitch/twitch";
+import { useOnlineGame } from "@/lib/hooks/use_online_game";
 import { formatRating, HIDDEN_RATING } from "@/lib/ranked_format";
 import { useTwitchStream } from "@/lib/twitch/use_twitch";
 import { useServices } from "@/services";
@@ -27,8 +28,8 @@ const CARD_MAINS = 8;
  * the player's Twitch stream while they're live). The profile is fetched the first time and kept a few minutes, as
  * the profile dialog's.
  *
- * The card stays while the cursor moves onto it, so its stream can be clicked (Sarah's board, 2026-12-03: "the mini
- * hover profiles go away when trying to move the mouse onto them"); a short leave delay forgives a cursor that cuts
+ * The card stays while the cursor moves onto it, so its stream can be clicked (2026-12-03: it went away as the mouse
+ * moved onto it); a short leave delay forgives a cursor that cuts
  * the corner. The card is drawn in the body but sits in the name's React tree, so its clicks would reach the name's
  * row (a Spectate row watches the game, a profile link opens the profile): they stop at the card.
  */
@@ -53,10 +54,12 @@ const stopEvent = (e: React.SyntheticEvent) => e.stopPropagation();
 
 const MiniProfile = ({ uid }: { uid: string }) => {
   const { backendService } = useServices();
+  // The rank of the game the client is switched to (the logo's menu).
+  const { ranked: game } = useOnlineGame();
   const icons = useHasStockIcons();
   const { data } = useQuery({
-    queryKey: ["profile", uid],
-    queryFn: () => backendService.fetchProfile(uid),
+    queryKey: game ? ["profile", uid, game] : ["profile", uid],
+    queryFn: () => backendService.fetchProfile(uid, game),
     staleTime: 5 * 60_000,
   });
   const stream = useTwitchStream(uid);

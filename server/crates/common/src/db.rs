@@ -40,11 +40,24 @@ pub struct MmUser {
     /// Which of those it is: the row's reason ([`crate::cooldown::REASON_DESYNC`],
     /// [`crate::cooldown::REASON_ADMIN`]) or [`crate::cooldown::REASON_FAULTS`].
     pub ranked_cooldown_reason: Option<String>,
+    /// The Ranked rating and rated sets of each mod of P+ the player has played Ranked in, by
+    /// mm's id of it (`ratings.game`, migrations/0056); [`Self::rating`] and
+    /// [`Self::ranked_sets`] are P+'s. See [`Self::ranked_standing`].
+    pub mod_ratings: sqlx::types::Json<std::collections::BTreeMap<String, (f64, i32)>>,
 }
 
 impl MmUser {
     pub fn is_banned(&self, now: DateTime<Utc>) -> bool {
         self.banned_until.is_some_and(|t| t > now)
+    }
+
+    /// The Ranked rating and rated sets in `game` (`""`: P+), the default rating and none for a
+    /// game not played yet.
+    pub fn ranked_standing(&self, game: &str) -> (f64, i32) {
+        if game.is_empty() {
+            return (self.rating, self.ranked_sets);
+        }
+        self.mod_ratings.get(game).copied().unwrap_or((crate::ranked::DEFAULT_RATING, 0))
     }
 
     /// The Ranked cooldown left at `now`, if any.
@@ -63,8 +76,10 @@ const MM_USER_SELECT: &str = "SELECT u.uid, u.display_name, u.connect_code, u.pl
         u.chat_muted_at IS NOT NULL AS chat_muted, u.room_name, u.mods_room_name,
         GREATEST(f.until, c.ends_at) AS ranked_cooldown_until,
         CASE WHEN c.ends_at IS NOT NULL AND (f.until IS NULL OR c.ends_at >= f.until) THEN c.reason
-             WHEN f.until IS NOT NULL THEN 'faults' END AS ranked_cooldown_reason
-   FROM users u LEFT JOIN ratings r ON r.uid = u.uid
+             WHEN f.until IS NOT NULL THEN 'faults' END AS ranked_cooldown_reason,
+        COALESCE((SELECT jsonb_object_agg(g.game, jsonb_build_array(g.rating, g.sets_played))
+                    FROM ratings g WHERE g.uid = u.uid AND g.game <> ''), '{}'::jsonb) AS mod_ratings
+   FROM users u LEFT JOIN ratings r ON r.uid = u.uid AND r.game = ''
    LEFT JOIN unranked_ratings ur ON ur.uid = u.uid
    LEFT JOIN twos_ratings tr ON tr.uid = u.uid
    LEFT JOIN LATERAL (SELECT CASE WHEN count(*) >= $4 THEN max(m.ended_at) + make_interval(secs => $5) END AS until
@@ -154,10 +169,30 @@ pub async fn insert_match(
     region: &str,
     room: Option<&MatchRoom>,
 ) -> sqlx::Result<()> {
+    insert_match_of(pool, match_id, mode, players, is_host, stages, region, room, "", "").await
+}
+
+/// [`insert_match`] of a match played on the build `game` of the game (mm's id of a mod of P+,
+/// `migrations/0054_match_game.sql`; empty for P+), counting on the Ranked ladder `ladder`
+/// (`migrations/0059_match_ladder.sql`: the game's own id, or an older release's).
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_match_of(
+    pool: &sqlx::PgPool,
+    match_id: &str,
+    mode: i16,
+    players: &[Uuid],
+    is_host: Uuid,
+    stages: &[i16],
+    region: &str,
+    room: Option<&MatchRoom>,
+    game: &str,
+    ladder: &str,
+) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO mm_matches (match_id, mode, players, is_host, stages, region, room_code, room_mode, ports, teams,
-                                 ruleset_code, ruleset_name, ruleset_version, ruleset_hash, room_set_id, room_set_best_of)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+                                 ruleset_code, ruleset_name, ruleset_version, ruleset_hash, room_set_id, room_set_best_of, game,
+                                 ladder)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
          ON CONFLICT (match_id) DO NOTHING",
     )
     .bind(match_id)
@@ -176,6 +211,8 @@ pub async fn insert_match(
     .bind(room.and_then(|r| r.ruleset.as_ref()).map(|s| s.hash.as_str()))
     .bind(room.and_then(|r| r.set.as_ref()).map(|s| s.id.as_str()))
     .bind(room.and_then(|r| r.set.as_ref()).map(|s| s.best_of))
+    .bind(game)
+    .bind(ladder)
     .execute(pool)
     .await
     .map(|_| ())
@@ -222,6 +259,8 @@ pub struct RecentMatch {
     pub room_code: Option<String>,
     /// How long ago it was made, by the database's clock.
     pub age_ms: i64,
+    /// The build of the game it is played on (empty for P+).
+    pub game: String,
 }
 
 /// The matches made in the last `within` (oldest first): mm keeps its matches in memory, so after
@@ -229,7 +268,7 @@ pub struct RecentMatch {
 pub async fn recent_matches(pool: &sqlx::PgPool, within: std::time::Duration) -> sqlx::Result<Vec<RecentMatch>> {
     sqlx::query_as(
         "SELECT match_id, mode, players, is_host, room_code,
-                (extract(epoch FROM now() - created_at) * 1000)::bigint AS age_ms
+                (extract(epoch FROM now() - created_at) * 1000)::bigint AS age_ms, game
            FROM mm_matches WHERE created_at > now() - make_interval(secs => $1)
           ORDER BY created_at",
     )
@@ -451,18 +490,27 @@ pub struct QueueSearchRecord {
     pub matched: bool,
     /// 2v2: the search started again by itself after its group broke up.
     pub requeue: bool,
+    /// mm's id of the ticket's build, as `mm_matches.game`: empty for Project+.
+    pub game: String,
+    /// Its Ranked ladder, as `mm_matches.ladder` (the same across a mod's releases): empty for P+.
+    pub ladder: String,
 }
 
 /// Stored with the time it is written as its end (`ended_at`), a few milliseconds after it ended.
 pub async fn record_queue_search(pool: &sqlx::PgPool, r: &QueueSearchRecord) -> sqlx::Result<()> {
-    sqlx::query("INSERT INTO queue_searches (uid, mode, waited_ms, matched, requeue) VALUES ($1, $2, $3, $4, $5)")
-        .bind(r.uid)
-        .bind(r.mode)
-        .bind(r.waited_ms.min(i32::MAX as u32) as i32)
-        .bind(r.matched)
-        .bind(r.requeue)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "INSERT INTO queue_searches (uid, mode, waited_ms, matched, requeue, game, ladder)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(r.uid)
+    .bind(r.mode)
+    .bind(r.waited_ms.min(i32::MAX as u32) as i32)
+    .bind(r.matched)
+    .bind(r.requeue)
+    .bind(&r.game)
+    .bind(&r.ladder)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -742,11 +790,13 @@ fn like_escape(s: &str) -> String {
 /// The public list of rulesets (`GET /v1/rulesets`): of every ruleset (lineage) its newest version
 /// that is not hidden, the most played first (that version's own games), then newest (`created_at`,
 /// then `code`, both descending). `query` matches the name, the publisher's name and the code,
-/// case-insensitively, anywhere in them. `after` is the last row of the previous page (its games,
-/// `created_at` and code); at most `limit` rows.
+/// case-insensitively, anywhere in them. `game` keeps the rulesets of one game (`Ruleset::game`,
+/// "" for Project+'s). `after` is the last row of the previous page (its games, `created_at` and
+/// code); at most `limit` rows.
 pub async fn browse_rulesets(
     pool: &sqlx::PgPool,
     query: Option<&str>,
+    game: Option<&str>,
     after: Option<(i64, DateTime<Utc>, &str)>,
     limit: i64,
 ) -> sqlx::Result<Vec<PublishedRuleset>> {
@@ -758,7 +808,8 @@ pub async fn browse_rulesets(
              SELECT {RULESET_COLS} FROM latest l
                JOIN rulesets r ON r.code = l.code LEFT JOIN users u ON u.uid = r.owner
               WHERE ($1::text IS NULL OR r.name ILIKE $1 OR COALESCE(u.display_name, r.publisher_name) ILIKE $1
-                     OR r.code ILIKE $1))
+                     OR r.code ILIKE $1)
+                AND ($6::text IS NULL OR COALESCE(r.json::jsonb ->> 'game', '') = $6))
          SELECT * FROM listed
           WHERE $2::bigint IS NULL OR (games, created_at, code) < ($2, $3, $4)
           ORDER BY games DESC, created_at DESC, code DESC
@@ -769,6 +820,7 @@ pub async fn browse_rulesets(
     .bind(after.map(|a| a.1))
     .bind(after.map(|a| a.2.to_string()).unwrap_or_default())
     .bind(limit)
+    .bind(game)
     .fetch_all(pool)
     .await?;
     rows.into_iter().map(RulesetRow::into_published).collect()
@@ -778,4 +830,74 @@ pub async fn browse_rulesets(
 /// since (pp-admin) has no row and counts nothing.
 pub async fn count_ruleset_game(pool: &sqlx::PgPool, code: &str) -> sqlx::Result<()> {
     sqlx::query("UPDATE ruleset_plays SET games = games + 1 WHERE code = $1").bind(code).execute(pool).await.map(|_| ())
+}
+
+/// How long a launcher search's pair holds its two players for each other on mm (docs/design/every-game.md §6): both
+/// games boot and their players pick a character in that time; after it they search as anyone does.
+pub const SEARCH_PAIR_HOLD: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// A pair of launcher searches accounts made (`migrations/0057_search_pairs.sql`): mm pairs their games'
+/// searches with each other first, for [`SEARCH_PAIR_HOLD`] after it was made or until it ends.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct SearchPair {
+    pub id: i64,
+    pub uid_a: uuid::Uuid,
+    pub uid_b: uuid::Uuid,
+    /// `unranked` or `ranked`.
+    pub mode: String,
+    /// mm's id of the build, empty for Project+.
+    pub game: String,
+    /// Seconds since accounts made it (the database's clock).
+    pub age_secs: f64,
+    /// Ended early (`migrations/0058_search_pair_ends.sql`): a player cancelled, or their launcher could not hand
+    /// the game off.
+    pub ended: bool,
+}
+
+/// accounts: records a pair of launcher searches.
+pub async fn insert_search_pair(
+    pool: &sqlx::PgPool,
+    uid_a: uuid::Uuid,
+    uid_b: uuid::Uuid,
+    mode: &str,
+    game: &str,
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar("INSERT INTO search_pairs (uid_a, uid_b, mode, game) VALUES ($1, $2, $3, $4) RETURNING id")
+        .bind(uid_a)
+        .bind(uid_b)
+        .bind(mode)
+        .bind(game)
+        .fetch_one(pool)
+        .await
+}
+
+/// mm: the pairs made in the last [`SEARCH_PAIR_HOLD`] (the ones that still hold, or ended early), oldest first. A
+/// restarted mm holds these for what is left of their hold, never older ones again.
+pub async fn search_pairs_holding(pool: &sqlx::PgPool) -> sqlx::Result<Vec<SearchPair>> {
+    sqlx::query_as::<_, SearchPair>(
+        "SELECT id, uid_a, uid_b, mode, game, EXTRACT(EPOCH FROM now() - created_at)::float8 AS age_secs,          ended_at IS NOT NULL AS ended FROM search_pairs          WHERE created_at > now() - make_interval(secs => $1) ORDER BY id",
+    )
+    .bind(SEARCH_PAIR_HOLD.as_secs_f64())
+    .fetch_all(pool)
+    .await
+}
+
+/// accounts: ends the pairs of `uid` that still hold (the player cancelled, or the hand-off failed); how many.
+pub async fn end_search_pairs(pool: &sqlx::PgPool, uid: uuid::Uuid) -> sqlx::Result<u64> {
+    sqlx::query(
+        "UPDATE search_pairs SET ended_at = now() WHERE (uid_a = $1 OR uid_b = $1) AND ended_at IS NULL          AND created_at > now() - make_interval(secs => $2)",
+    )
+    .bind(uid)
+    .bind(SEARCH_PAIR_HOLD.as_secs_f64())
+    .execute(pool)
+    .await
+    .map(|r| r.rows_affected())
+}
+
+/// accounts: deletes the pairs older than a day (mm reads only the last [`SEARCH_PAIR_HOLD`]).
+pub async fn prune_search_pairs(pool: &sqlx::PgPool) -> sqlx::Result<u64> {
+    sqlx::query("DELETE FROM search_pairs WHERE created_at < now() - interval '1 day'")
+        .execute(pool)
+        .await
+        .map(|r| r.rows_affected())
 }

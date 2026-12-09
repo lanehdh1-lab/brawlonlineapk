@@ -209,9 +209,8 @@ pub const CONNECTION_BROKE: &str = "the connection between the players broke";
 /// The end reason of a set cancelled at its [`DESYNC_LIMIT`]th desync ([`Leave::Desync`]).
 pub const DESYNCED: &str = "cancelled: desynced";
 
-/// A Ranked set is cancelled at its third desync, nobody rated (Sarah's board, card 1012,
-/// 2026-11-29: "for ranked, after anyone desyncs 3 times, the game is cancelled. the first time,
-/// it's just voided"). The games count them (Gprb::Session::SetDesyncLimit); a desync before that
+/// A Ranked set is cancelled at its third desync, nobody rated (card 1012, 2026-11-29). The games
+/// count them (Gprb::Session::SetDesyncLimit); a desync before that
 /// plays the game again from the state both machines agreed on.
 pub const DESYNC_LIMIT: u32 = 3;
 /// A player whose Ranked sets were cancelled so against [`DESYNC_OPPONENTS`] different opponents
@@ -278,17 +277,15 @@ impl Fault {
 pub const CONNECTION_LOST: &str = "connection lost";
 
 /// A trouble or an abort counts against the player whose own end caused it as a set loss only
-/// after the first [`EARLY_SECONDS`] of the set's first game (the user's, 2026-10-29: "games that
-/// are slow from the start of game 1 are obviously like, not intentional ... maybe after 10-15s
-/// after the start of the first game that it becomes potentially intentional"). Before that, or
+/// after the first [`EARLY_SECONDS`] of the set's first game (2026-10-29: a game slow from the
+/// start of game 1 is not on purpose; only after 10-15 s can it be). Before that, or
 /// when a game says the set's first game was already poor in that time, the set is void, but it
 /// still counts toward their cooldown ([`COOLDOWN_FAULTS`]). Dolphin decides it (the reports'
 /// `early`).
 pub const EARLY_SECONDS: u32 = 15;
 
 /// Faults ([`Outcome::fault`]) in [`COOLDOWN_WINDOW`] that keep a player out of Ranked for
-/// [`COOLDOWN`] after the last of them (the user's, 2026-10-29: "a ranked cooldown after 3 low
-/// quality aborts, only when we know for a fact its their fault").
+/// [`COOLDOWN`] after the last of them (2026-10-29: only faults known for a fact to be theirs).
 pub const COOLDOWN_FAULTS: i64 = 3;
 pub const COOLDOWN_WINDOW: Duration = Duration::hours(24);
 pub const COOLDOWN: Duration = Duration::hours(1);
@@ -512,7 +509,8 @@ impl Outcome {
 ///   same result (`seen`; another result: `ERROR`), or once `report_grace` has passed while the
 ///   other player's game is not connected to mm (it crashed or was closed after the game; also
 ///   when mm recorded nothing), or at once when the other player's game had stopped running
-///   (`seen.stalled`) before the report: connected to mm, but frozen. While the other's game is
+///   (`seen.stalled`) before the report: connected to mm, but frozen, or has reported
+///   [`Leave::Left`] (it left the set and reports no more games). While the other's game is
 ///   connected, running and said nothing, the lone report waits: it may be for a game still being
 ///   played. Waiting `stale_after` voids the set as `ORPHANED`. Games count in order: a game
 ///   still waiting for its second report holds back the ones after it. A draw counts for nobody
@@ -535,7 +533,7 @@ impl Outcome {
 ///   were. It ended on a player's own end when their own game says its PC could not keep up
 ///   ([`Cause::OwnPc`]) or mm saw only their connection in trouble; without either it waits a
 ///   little for the other game's report (its cause), then is void as `TERMINATED` with nobody
-///   rated (the user's, 2026-10-29: "no loss to either player"). Not when a player had left before
+///   rated (2026-10-29: no loss to either player). Not when a player had left before
 ///   it: that player abandoned the set.
 /// - A [`Leave::PingDeclined`] from either player with no game played (the set ended in its ping
 ///   check: a round trip the match quality would abort a game for, and a player chose not to play
@@ -566,6 +564,7 @@ pub fn resolve(
     let games: Vec<&GameReport> =
         games.iter().filter(|g| idx(g.reporter).is_some() && g.winner.is_none_or(|w| idx(w).is_some())).collect();
     let leaves: Vec<&LeaveReport> = leaves.iter().filter(|l| idx(l.reporter).is_some()).collect();
+    let left_by = |p: Uuid| leaves.iter().any(|l| l.reporter == p && l.kind == Leave::Left);
 
     let mut wins = [0u32; 2];
     let mut waiting = false;
@@ -597,6 +596,10 @@ pub fn resolve(
                         };
                     }
                     None if seen.stalled_by(other, r.at) => r.winner,
+                    // The other player's own game said it left the set: it reports no more games
+                    // (bug report #519: closed on its last stock, 0.4 s after the winner's report
+                    // of the deciding game, which then waited the grace period for nothing).
+                    None if left_by(other) => r.winner,
                     None if !seen.online(other) && now - r.at >= timing.report_grace => r.winner,
                     None if now - r.at >= timing.stale_after => {
                         return Outcome::Void {
@@ -1320,6 +1323,31 @@ mod tests {
         assert_eq!(s.at_min(12), Outcome::InProgress { wins: [1, 0] });
     }
 
+    /// Bug report #519 (2026-12-08): the loser closed their game on their last stock, its "left"
+    /// 0.4 s after the winner's report of game 3 and no game 3 report of its own. The set waited
+    /// the grace period (the history showing 1-1 meanwhile); with the "left" first it was the
+    /// leaver's abandon at once. Their own "left" says no report of theirs is coming.
+    #[test]
+    fn a_lone_report_counts_at_once_when_the_other_player_left() {
+        let mut s = Set::new();
+        s.online(0, true).online(1, true).both(1, Some(1), 3).both(2, Some(0), 7);
+        s.game(0, 3, Some(0), 10).leave(1, Leave::Left, 10);
+        assert_eq!(s.at_min(10), Outcome::Complete { winner: s.p[0], loser: s.p[1], wins: [2, 1] });
+        // A lone report against its own reporter counts as well: the game the leaver won.
+        let mut s = Set::new();
+        s.online(0, true).online(1, true).both(1, Some(1), 3).game(0, 2, Some(1), 7).leave(1, Leave::Left, 7);
+        assert_eq!(s.at_min(7), Outcome::Complete { winner: s.p[1], loser: s.p[0], wins: [0, 2] });
+        // What the leaver's game told mm still decides against the report.
+        let mut s = Set::new();
+        s.online(0, true).online(1, true).both(1, Some(1), 3).game(0, 2, Some(0), 7).told_mm(1, 2, Some(1));
+        s.leave(1, Leave::Left, 7);
+        assert!(matches!(s.at_min(7), Outcome::Void { status: "ERROR", .. }));
+        // The reporter's own "left" proves nothing about the other's game: it waits, as before.
+        let mut s = Set::new();
+        s.online(0, true).online(1, true).both(1, Some(0), 3).game(0, 2, Some(0), 7).leave(0, Leave::Left, 7);
+        assert_eq!(s.at_min(7), Outcome::InProgress { wins: [1, 0] });
+    }
+
     #[test]
     fn games_count_in_order() {
         // Game 2 waits for its second report; game 3's reports do not jump ahead of it.
@@ -1499,9 +1527,8 @@ mod tests {
         assert_eq!(Leave::PingDeclined.as_str(), "ping_declined");
     }
 
-    /// The user's, 2026-10-29: "if the game starts fast and then they decide to manually slow it
-    /// down, it should be aborted as a loss for them. games that are slow from the start of game 1
-    /// are obviously like, not intentional."
+    /// 2026-10-29: a game that starts fast and is slowed down on purpose is that player's loss; a
+    /// game slow from the start of game 1 is not on purpose.
     #[test]
     fn an_abort_on_ones_own_pc_is_their_loss_after_the_first_seconds() {
         // Player 1 won game 1; player 0's PC falls behind in game 2 and its game says so.
@@ -1631,9 +1658,8 @@ mod tests {
         assert_eq!(s.at_sec(392).fault(), Some(s.p[0]));
     }
 
-    /// The user's, 2026-10-29: "it's when they decide to pull the network cable or something like
-    /// maybe after 10-15s after the start of the first game that it becomes potentially
-    /// intentional."
+    /// 2026-10-29: a connection lost on a player's own end (a pulled cable) can be on purpose only
+    /// after the first game's first 10-15 s.
     #[test]
     fn a_connection_lost_on_ones_own_end_is_their_loss() {
         // Player 1 pulls the cable in game 2: mm sees their connection go, and both games say the

@@ -33,19 +33,18 @@
 //!   order). The rating is the hidden Unranked one ([`common::unranked`], the Ranked rating until
 //!   a player's first rated Unranked game) and the band works as Ranked's: `unranked_band`
 //!   points, widened by `unranked_band_step` for every `unranked_band_interval` the
-//!   longer-waiting of the two has waited (±150, +50 every 15 s; the user's, 2026-10-31: "no hard
-//!   mmr limits for unranked-- just a longer wait the bigger the rating difference is"), and gone
-//!   once that one has waited `unranked_band_max_wait` (30 s; 45 s from 2026-11-03: "the max wait
-//!   should be around 45 seconds", after the top-rated players' median wait went from 12 s to
-//!   104 s; 2026-11-04: "for unranked and 2v2, we can definitely shorten it ... no need to be super
-//!   strict about elo there"). Slippi's
+//!   longer-waiting of the two has waited (±150, +50 every 15 s; 2026-10-31: no hard limit in
+//!   Unranked, only a longer wait the bigger the gap), and gone
+//!   once that one has waited `unranked_band_max_wait` (30 s; 45 s from 2026-11-03, after the
+//!   top-rated players' median wait went from 12 s to 104 s; shortened again 2026-11-04, as
+//!   Unranked and 2v2 need not be strict about rating). Slippi's
 //!   tickets carry no region field, so the region comes from the ticket's source address
 //!   ([`crate::region`]); with no region table there is one bucket.
 //! - **Ranked**: like Unranked, but the oldest ticket takes the closest-rated opponent whose
 //!   rating is within the rating band: `ranked_band` points, widened by `ranked_band_step` for
 //!   every `ranked_band_interval` the longer-waiting of the two has waited (±150, +50 every 10 s,
-//!   with no cap; design 2.3's +50 every 15 s until 2026-11-05, Sarah: "+50 every 10 seconds for
-//!   elo, don't change the ping band"). The ratings are the accounts' Elo ([`common::ranked`]).
+//!   with no cap; design 2.3's +50 every 15 s until 2026-11-05, the ping band unchanged). The
+//!   ratings are the accounts' Elo ([`common::ranked`]).
 //!
 //! - **2v2** (`docs/design/2v2.md`, 2026-11-02): four players on two teams. A ticket may name the
 //!   player's 2v2 party (a room of kind `twos`, [`crate::rooms`]); a party's players search as one
@@ -66,8 +65,8 @@
 //! `ranked_ping_limit_max` in Ranked (100 ms, +20 every 20 s, 200 at most in Unranked and 150 in
 //! Ranked: a 140 ms pair waits until both have searched 40 s, a 150 ms one 60 s and a 200 ms
 //! Unranked one 100 s, for someone closer, and a pair above the cap is never made; 2026-10-29,
-//! after a 182 ms Ranked set between Alberta and Tokyo: "lower the cap to 150 and widen more
-//! slowly ... unranked can stay at a higher cap"; +20 every 10 s and 200 for both from
+//! after a 182 ms Ranked set between Alberta and Tokyo: Ranked's cap lowered to 150 and widened
+//! more slowly, Unranked's kept higher; +20 every 10 s and 200 for both from
 //! 2026-10-27). The shorter wait, so
 //! a new search does not take a far opponent at once just because that one has searched a while
 //! (2026-10-21). Players set no limit of their own (an older build's `pingLimit` is ignored). A
@@ -76,16 +75,14 @@
 //! players who just played each other (each one's last Unranked or Ranked opponent, within
 //! `rematch_memory`) are held back the same way until both have waited `rematch_hold` (60 s), so
 //! anyone else searching meanwhile is paired first, and one who searches a minute after the other
-//! still waits a minute (2026-11-09, Sarah: "it should be until both players have waited 60
-//! seconds"; the longer-waiting's 60 s until then). Two whose last two or more matches were
+//! still waits a minute (2026-11-09; the longer-waiting's 60 s until then). Two whose last two or more matches were
 //! with each other wait until both have waited `rematch_repeat_hold` (5 min) instead (bug report
 //! #273: one player was paired with the same opponent for three Ranked sets in a row, each after
 //! the 60 s, as nobody else searched in that minute; a week of prod Ranked searches replayed with
 //! 5 min for a third match in a row: third-or-later matches 46 -> 17 a week, median and p90 waits
 //! unchanged, p99 301 -> 313 s). A match whose P2P connect failed (a search
 //! again within `FAILED_REQUEUE` of it) was never played, so it makes nobody a last opponent: each
-//! of the two goes back to the one before (Sarah: "if you don't connect, that shouldn't be your
-//! last opponent"; prod 2026-11-09, one of two who had just played failed to connect to someone
+//! of the two goes back to the one before (prod 2026-11-09, one of two who had just played failed to connect to someone
 //! else and was paired with the first again 30 s later). Two Ranked players
 //! whose set ended in its ping check (bug report #226: the real round trip was one the game's
 //! match quality aborts a game for, and either chose not to play it) are not paired again for
@@ -117,7 +114,7 @@
 //! (UWU#684 and RASH#34: 12 failed matches in 6 minutes). Prod 2026-11-10..17: 165 matches of a
 //! pair within 30 min of its third failed connect in a row, 162 of them failed again.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -130,8 +127,8 @@ use common::db::{MmUser, NetEventKind, QueueSearchRecord, SpeedCheckRecord, Spee
 use common::net::{ip_key, sanitize_lan_addr, to_v4};
 use common::playkey::PlayKeySecret;
 use common::proto::{
-    clamp_error, parse_client_message, ClientMessage, CreateTicket, CreateTicketResp, GetTicketResp, Mode, Player,
-    Rank, GET_TICKET_RESP,
+    clamp_error, parse_client_message, ClientMessage, CreateTicket, CreateTicketResp, GetTicketResp, Mode, PlayIn,
+    Player, Rank, GET_TICKET_RESP,
 };
 use common::ratelimit::{RateLimiter, Window};
 use common::rooms::{
@@ -148,6 +145,7 @@ use crate::messages as msg;
 use crate::mod_rooms::{ModRoomBook, ModRoomsConfig};
 use crate::region::RegionMap;
 use crate::rooms::{MemberInfo, RoomBook, RoomsConfig};
+use crate::games::Games;
 use crate::ruleset::Rulesets;
 use crate::versions::FeedVersions;
 
@@ -209,6 +207,8 @@ pub struct EngineConfig {
     /// ([`Engine::set_emissary_release`]). None: recomps are held to the Dolphin feeds.
     pub emissary_release_url: Option<String>,
     pub rulesets: Rulesets,
+    /// The builds of the game that may play, each with its modes and stage lists.
+    pub games: Games,
     /// Region of a ticket's source address (Unranked buckets).
     pub regions: RegionMap,
     /// An Unranked or Ranked ticket that has waited this long takes an opponent from any region.
@@ -290,6 +290,7 @@ impl Default for EngineConfig {
             update_feed_dir: None,
             emissary_release_url: None,
             rulesets: Rulesets::default(),
+            games: Games::default(),
             regions: RegionMap::default(),
             region_widen: Duration::from_secs(30),
             ranked_band: 150.0,
@@ -334,6 +335,10 @@ pub struct RulesetFetch {
     pub op: &'static str,
     /// Make the code the account's remembered ruleset (a host's in-game choice).
     pub remember: bool,
+    /// The build of the game the room plays ([`common::rules::Ruleset::game`]: empty for P+): a
+    /// ruleset of another build is not remembered, and a remembered one of another is not the
+    /// room's.
+    pub game: String,
 }
 
 /// Result of the account lookup the engine asked for.
@@ -381,6 +386,9 @@ pub enum Input {
     /// Accounts whose row changed in the database (`common::db::changed_users`): a ban ends
     /// everything the account has on mm, a rename and a mute apply to its connections at once.
     AccountsChanged(Vec<MmUser>),
+    /// Pairs of launcher searches accounts made (`migrations/0057_search_pairs.sql`,
+    /// docs/design/every-game.md): each is the two players' reserved pair for a while.
+    SearchPairs(Vec<common::db::SearchPair>),
     /// The matches made in the last `LiveConfig::match_ttl`, read back from the database once
     /// when mm starts (`common::db::recent_matches`): the sets under way go on being streamed.
     MatchesRestored(Vec<common::db::RecentMatch>),
@@ -398,6 +406,9 @@ pub enum Input {
 
 /// How long an IPv6 probe's address is kept: a ticket waits at most `ticket_ttl` (600 s by
 /// default) for its match, and a Brawl Mods session probes again every 15 s.
+/// The most games one search of several games plays besides its own (`search.games`).
+const MAX_SEARCH_GAMES: usize = 8;
+
 const IPV6_SEEN_TTL: Duration = Duration::from_secs(900);
 /// At most this many tokens at once (a probe for a new one is dropped while it is full).
 const IPV6_SEEN_MAX: usize = 50_000;
@@ -416,6 +427,11 @@ pub struct MatchRecord {
     pub region: String,
     /// A room's game: the room, each player's slot and team.
     pub room: Option<common::db::MatchRoom>,
+    /// The build of the game it is played on (`crate::games`): empty for P+.
+    pub game: String,
+    /// Its Ranked ladder (`Games::ladder`, `mm_matches.ladder`): the game's, or an older release's
+    /// that a new release carries on; empty for P+.
+    pub ladder: String,
     /// 2v2: each player's pair (`mm_matches.pairs`), in `players` order: 0 searched alone, else the
     /// same number for two who queued together. Zeros in every other mode.
     pub pairs: [u8; 4],
@@ -537,6 +553,9 @@ struct Pending {
     ranked_avoid: Option<(Uuid, Option<String>)>,
     /// The ticket's `ipv6Token` (`common::probe6`), if valid.
     ipv6_token: Option<String>,
+    /// Unranked / Ranked: the other games the search plays (`search.games`), each as (mm's id, the
+    /// key the ticket named it by).
+    also: Vec<(String, String)>,
 }
 
 /// What a 2v2 ticket says besides its mode (`search.connectCode`, `requeue`, `avoid`, `after`).
@@ -551,7 +570,9 @@ struct TwosSearch {
     after: Option<String>,
 }
 
-/// The build a game says it is (`appVersion`, `platform`, `engine`, `engineVersion`, `netcode`).
+/// The build a game says it is (`appVersion`, `platform`, `engine`, `engineVersion`, `netcode`),
+/// and the build of the game it runs (`game`, resolved in [`crate::games`]: its id there, empty
+/// for P+).
 #[derive(Debug, Clone, Default)]
 struct ClientBuild {
     app_version: String,
@@ -563,6 +584,7 @@ struct ClientBuild {
     /// report #406: a recomp of the old netcode was paired with a Dolphin of the new while its
     /// release was still building, and every game ended at the barrier, "match setup differs").
     netcode: u32,
+    game: String,
 }
 
 impl ClientBuild {
@@ -573,6 +595,7 @@ impl ClientBuild {
             engine_version: common::client_engine::version(engine_version),
             netcode: common::client_engine::netcode(netcode, parse_version(&app_version)),
             app_version,
+            game: String::new(),
         }
     }
 
@@ -605,6 +628,13 @@ struct Waiting {
     /// The game's IPv6 probe token, and the address it came from if it came by the ticket.
     ipv6_token: Option<String>,
     addr6: Option<SocketAddrV6>,
+    /// The build of the game ([`ClientBuild::game`]): only tickets of one build are paired.
+    game: String,
+    /// Its Ranked ladder ([`crate::games::Games::ladder`]): the key of the player's rating of it.
+    ladder: String,
+    /// A search of several games (`docs/design/game-switch.md` §4.2): the other games it plays,
+    /// each as (mm's id, the key the ticket named it by); `game` is the one it runs.
+    also: Vec<(String, String)>,
 }
 
 /// An online connection: a running, logged-in game (rooms, the online count).
@@ -630,11 +660,13 @@ struct Online {
     rtt: RttWatch,
     /// The game plays a 2v2 party's pair room (its `hello` said so).
     pair_room: bool,
+    /// When the connection came online (a game booted for a held pair is on its way from then, [`HOLD_ARRIVAL`]).
+    since: Instant,
 }
 
-// Whose end a Ranked set's trouble was on (the user's, 2026-10-29: a player losing a set must not
-// get it voided by slowing their game down or pulling the cable, and only when it is "for a fact
-// their fault"): mm is a third party to the players' link, so trouble on only one player's
+// Whose end a Ranked set's trouble was on (2026-10-29: a player losing a set must not get it
+// voided by slowing their game down or pulling the cable, and only when it is certainly their
+// fault): mm is a third party to the players' link, so trouble on only one player's
 // connection to mm is that player's own (`common::ranked::NetTrouble`, `ranked_net_events`).
 //
 // - A silence: a Ranked game's `game-alive` came SILENCE_MIN or more after it was due (its network
@@ -789,6 +821,10 @@ pub struct Engine {
     /// Unranked and Ranked: pairs of players (sorted uids) whose connect failed
     /// `max_connect_failures` times in a row, and when the last one failed.
     unconnectable: HashMap<(Uuid, Uuid), Instant>,
+    /// Launcher searches accounts paired (`Input::SearchPairs`): each player's reserved partner, mode
+    /// and game until a while after; their searches of that game pair with each other first and with
+    /// nobody else meanwhile.
+    reserved: HashMap<Uuid, Reserved>,
     /// 2v2 matches made lately: their players and when, for `twos-off` (a player's connect failed).
     twos_matches: HashMap<String, (Vec<Uuid>, Instant)>,
     /// Recently matched pairs (sorted uids), to space out re-pairing after a
@@ -821,17 +857,39 @@ pub struct Engine {
     geoip_read: Option<Instant>,
 }
 
-fn hello_ok() -> HelloResp {
-    HelloResp { kind: common::rooms::HELLO_RESP.into(), error: None, latest_version: None, game_alive: true }
+/// `layout`: the client's build's places on its screens (games.json `layout`), if its art is not P+'s.
+fn hello_ok((layout, game): (Option<common::rooms::Layout>, Option<String>)) -> HelloResp {
+    HelloResp { kind: common::rooms::HELLO_RESP.into(), error: None, latest_version: None, game_alive: true, layout, game }
 }
 
-/// The rating a queue pairs by: the Ranked rating in Ranked, the hidden Unranked one in Unranked.
+/// The rating a queue pairs by: the Ranked rating of the ticket's game in Ranked, the hidden
+/// Unranked one in Unranked.
 fn queue_rating(ranked: bool, w: &Waiting) -> f64 {
+    queue_rating_in(ranked, w, &w.ladder)
+}
+
+/// [`queue_rating`] in the game whose Ranked ladder is `ladder` (a search of several games plays a pair in one of
+/// them): Unranked's hidden rating is one for every game.
+fn queue_rating_in(ranked: bool, w: &Waiting, ladder: &str) -> f64 {
     if ranked {
-        w.user.rating
+        w.user.ranked_standing(ladder).0
     } else {
         w.user.unranked_rating
     }
+}
+
+/// The game two searches play (`docs/design/game-switch.md` §4.2), `older` the one that waited longer: the game
+/// both run; else the older's own game if the other plays it too; else the other's own game if the older plays
+/// it; else the first of the older's other games the other plays. None: they play no game in common.
+fn shared_game(older: &Waiting, other: &Waiting) -> Option<String> {
+    let plays = |w: &Waiting, g: &str| w.game == g || w.also.iter().any(|(id, _)| id == g);
+    if older.game == other.game || plays(other, &older.game) {
+        return Some(older.game.clone());
+    }
+    if plays(older, &other.game) {
+        return Some(other.game.clone());
+    }
+    older.also.iter().map(|(id, _)| id).find(|g| plays(other, g)).cloned()
 }
 
 /// The record of an Unranked, Ranked or 2v2 search that ends now (`queue_searches`, `pp-admin
@@ -844,6 +902,8 @@ fn search_ended(now: Instant, w: &Waiting, matched: bool) -> Option<Output> {
             waited_ms: now.saturating_duration_since(w.since).as_millis().min(u32::MAX as u128) as u32,
             matched,
             requeue: w.requeue,
+            game: w.game.clone(),
+            ladder: w.ladder.clone(),
         })
     })
 }
@@ -863,6 +923,56 @@ fn wait_for(excess: f64, step: f64, interval: Duration) -> f64 {
         return 0.0;
     }
     (excess / step).ceil() * interval.as_secs_f64()
+}
+
+// How long a launcher search's reserved pair holds (`Input::SearchPairs`).
+use common::db::SEARCH_PAIR_HOLD;
+
+/// A player's reserved partner of a launcher search (`Engine::reserved`).
+#[derive(Debug, Clone)]
+struct Reserved {
+    /// The pair's id (`search_pairs.id`).
+    pair: i64,
+    partner: Uuid,
+    mode: Mode,
+    /// mm's id of the build, empty for P+ (as `Waiting::game`).
+    game: String,
+    until: Instant,
+    /// When this player's search started, for a pair mm made of a search of several games in a game that player
+    /// does not run ([`Engine::play_elsewhere`]): its ticket in that game goes on with this start, taken once, so
+    /// the waits it had served (the rematch hold, the widening ping limit) are not served again. None for a
+    /// launcher search's pair.
+    since: Option<Instant>,
+    /// When the pair was made (a launcher search's: when accounts made it).
+    made: Instant,
+    /// This player has searched the pair's game since it was made. A player who did and stopped (cancelled, or
+    /// their ticket ended) is not on the way ([`Engine::blocking_hold`]).
+    arrived: bool,
+}
+
+/// A held player is kept from everyone else only while their partner is on the way ([`Engine::blocking_hold`]):
+/// searching the pair's game, or with a running game (an online connection whose last `game-alive` came within
+/// this) that has not searched yet since the pair was made, for at most [`HOLD_ARRIVAL`] after the pair or after
+/// that game came online, the later. A game that closes frees the held player at once, one that stops running
+/// without a word within this, a search cancelled at once; the hold itself stays a preference (both searching,
+/// they pair with each other first) until [`SEARCH_PAIR_HOLD`]. mm sees nothing of a partner between games (a
+/// launcher starting one): nobody is held up then.
+const HOLD_ALIVE: Duration = Duration::from_secs(5);
+
+/// How long after a pair is made (or its partner's game came online, the later) a partner whose game runs but has
+/// not searched keeps the held player from others ([`HOLD_ALIVE`]): a switch from a snapshot searches within a
+/// second or two, a restarted game seconds after it is online (staging 2026-12-08: 10-11 s from the pair in all),
+/// an Unranked search when its player presses START.
+const HOLD_ARRIVAL: Duration = Duration::from_secs(20);
+
+/// Whether a reserved pair, both searching, may play now ([`Engine::hold_check`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HoldCheck {
+    Pair,
+    /// Not yet: a wait (region, ping limit, rematch hold) that widens in the hold's time.
+    Wait,
+    /// Never in the hold's time: it ends, and both search with anyone.
+    Never,
 }
 
 fn pair_key(a: Uuid, b: Uuid) -> (Uuid, Uuid) {
@@ -924,6 +1034,25 @@ impl Engine {
         let hello_limiter = RateLimiter::new(&[cfg.hello_window]);
         let mut rooms_cfg = cfg.rooms.clone();
         rooms_cfg.rules = cfg.rulesets.for_mode(Mode::Direct);
+        // A room on its game's default lists draws its random stages from the casual list (Unranked's).
+        rooms_cfg.casual = cfg.rulesets.for_mode(Mode::Unranked).stages;
+        // Each mod of P+: its Direct rules and its default ruleset's stages (`crate::games`).
+        rooms_cfg.games = cfg
+            .games
+            .mods()
+            .map(|g| {
+                let d = crate::rooms::GameDefaults {
+                    name: g.name.clone(),
+                    rules: cfg.games.rules(g, Mode::Direct, &cfg.rulesets),
+                    starters: g.starters.clone(),
+                    counterpicks: g.counterpicks.clone(),
+                    casual: cfg.games.rules(g, Mode::Unranked, &cfg.rulesets).stages,
+                    hazards: common::rooms::hazards_of(g.layout.as_ref()),
+                    stage_select: g.stage_select.clone(),
+                };
+                (g.id.clone(), d)
+            })
+            .collect();
         let chat = ChatBook::new(cfg.chat.clone());
         let mod_rooms_cfg = cfg.mod_rooms.clone();
         let live = LiveBook::new(cfg.live.clone());
@@ -940,6 +1069,7 @@ impl Engine {
             twos_avoid: HashMap::new(),
             ranked_avoid: HashMap::new(),
             unconnectable: HashMap::new(),
+            reserved: HashMap::new(),
             twos_matches: HashMap::new(),
             history: HashMap::new(),
             last_opponent: HashMap::new(),
@@ -1204,7 +1334,48 @@ impl Engine {
             your_room: None,
             friend_rooms: self.rooms.friend_rooms(200),
             queue_eta: None,
+            by_game: self.counts_by_game(),
+            game_modes: self
+                .cfg
+                .games
+                .all()
+                .iter()
+                .map(|g| (g.id.clone(), self.cfg.games.mode_names(g)))
+                .collect(),
+            ranked_band: Some(common::rooms::RankedBand {
+                band: self.cfg.ranked_band,
+                step: self.cfg.ranked_band_step,
+                step_secs: self.cfg.ranked_band_interval.as_secs_f64(),
+            }),
         }
+    }
+
+    /// [`MmStatus::by_game`]: each game's searches (its tickets' build) and players in matches
+    /// (its match's build), `pplus` for Project+'s.
+    fn counts_by_game(&self) -> std::collections::BTreeMap<String, common::rooms::GameCounts> {
+        let key = |g: &str| if g.is_empty() { "pplus".to_string() } else { g.to_string() };
+        let mut by: std::collections::BTreeMap<String, common::rooms::GameCounts> = Default::default();
+        for (mode, queue) in [(Mode::Unranked, &self.unranked), (Mode::Ranked, &self.ranked), (Mode::Twos, &self.twos)] {
+            for id in queue.iter() {
+                let Some(Conn { state: State::Waiting(w), .. }) = self.conns.get(id) else { continue };
+                let c = by.entry(key(&w.game)).or_default();
+                match mode {
+                    Mode::Unranked => c.queues.unranked += 1,
+                    Mode::Ranked => c.queues.ranked += 1,
+                    _ => c.queues.twos += 1,
+                }
+            }
+        }
+        for (id, mode, who) in self.chat.match_groups() {
+            let c = by.entry(key(self.live.match_game(id).unwrap_or(""))).or_default();
+            match mode {
+                Mode::Unranked => c.playing.unranked += who.len(),
+                Mode::Ranked => c.playing.ranked += who.len(),
+                Mode::Twos => c.playing.twos += who.len(),
+                _ => {}
+            }
+        }
+        by
     }
 
     /// A player as the queue box names them: their online connection's name and code, else their
@@ -1257,6 +1428,8 @@ impl Engine {
                     mode: w.mode.name().to_string(),
                     since: w.started.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
                     partner,
+                    game: if w.game.is_empty() { "pplus".to_string() } else { w.game.clone() },
+                    held: self.reserved.contains_key(&w.user.uid),
                 }
             })
             .collect()
@@ -1341,6 +1514,51 @@ impl Engine {
                     self.on_account_changed(now, wall, u, &mut out);
                 }
             }
+            Input::SearchPairs(pairs) => {
+                for p in pairs {
+                    let mode = match p.mode.as_str() {
+                        "unranked" => Mode::Unranked,
+                        "ranked" => Mode::Ranked,
+                        _ => continue,
+                    };
+                    if p.ended {
+                        // A player cancelled, or their launcher could not hand the game off: both search with
+                        // anyone at once.
+                        self.end_hold(p.id, "ended by a launcher");
+                        self.pair_queue(mode, now, wall, &mut out);
+                        continue;
+                    }
+                    // What is left of its hold (a restarted mm reads the pairs still holding).
+                    let left = SEARCH_PAIR_HOLD.saturating_sub(Duration::from_secs_f64(p.age_secs.max(0.0)));
+                    if left.is_zero() {
+                        continue;
+                    }
+                    let game = if p.game == "pplus" { String::new() } else { p.game.clone() };
+                    let until = now + left;
+                    let made = now - SEARCH_PAIR_HOLD.saturating_sub(left);
+                    for (x, y) in [(p.uid_a, p.uid_b), (p.uid_b, p.uid_a)] {
+                        // A player's newer pair replaces their older one; that one's partner is free again.
+                        if let Some(old) = self.reserved.get(&x).map(|r| r.pair).filter(|old| *old != p.id) {
+                            self.end_hold(old, "replaced by a newer pair");
+                        }
+                        let arrived = self.is_searching(mode, x, &game);
+                        let r = Reserved {
+                            pair: p.id,
+                            partner: y,
+                            mode,
+                            game: game.clone(),
+                            until,
+                            since: None,
+                            made,
+                            arrived,
+                        };
+                        self.reserved.insert(x, r);
+                    }
+                    tracing::info!(a = %p.uid_a, b = %p.uid_b, mode = mode.name(), game = %p.game, left = left.as_secs(), "launcher search pair reserved");
+                    // Both may be searching already.
+                    self.pair_queue(mode, now, wall, &mut out);
+                }
+            }
             Input::MatchesRestored(rows) => self.on_matches_restored(now, rows, &mut out),
             Input::EmissaryRelease(release) => self.on_emissary_release(release, &mut out),
             Input::RulesetFetched(f, result) => self.rooms.ruleset_fetched(f, result, &mut out),
@@ -1402,6 +1620,7 @@ impl Engine {
                 host: r.is_host,
                 room: r.room_code,
                 age: Duration::from_millis(r.age_ms.max(0) as u64),
+                game: r.game,
             };
             self.live.restore_match(now, restored, names, out);
         }
@@ -1818,6 +2037,7 @@ impl Engine {
                     room_name: o.user.room_name.clone(),
                     pair_room: o.pair_room,
                     netcode: o.client.netcode,
+                    game: o.client.game.clone(),
                 };
                 // Going to a room ends the match chat (the room's own group comes with the room).
                 if matches!(req, RoomRequest::Create { .. } | RoomRequest::Join { .. }) {
@@ -1838,6 +2058,7 @@ impl Engine {
                     room_name: o.user.mods_room_name.clone(),
                     pair_room: o.pair_room,
                     netcode: o.client.netcode,
+                    game: o.client.game.clone(),
                 };
                 // One room at a time: a mod room leaves the P+ room.
                 if matches!(req, common::mods::ModsRequest::Create { .. } | common::mods::ModsRequest::Join { .. })
@@ -1899,7 +2120,7 @@ impl Engine {
                     },
                 );
             }
-            Ok(ClientMessage::Hello(_)) => Self::send(out, conn, &hello_ok()),
+            Ok(ClientMessage::Hello(_)) => Self::send(out, conn, &hello_ok(self.layout_of(conn))),
             Ok(ClientMessage::CreateTicket(_)) => Self::send(out, conn, &CreateTicketResp::error(msg::INVALID_REQUEST)),
             Ok(ClientMessage::Unknown(kind)) => room_error(out, &kind, msg::UNKNOWN_REQUEST),
             Err(e) => {
@@ -1964,10 +2185,17 @@ impl Engine {
     /// `hello`: the same checks as a ticket (version, uid, play key), then the connection stays
     /// open as an online connection.
     fn on_hello(&mut self, now: Instant, conn: ConnId, h: common::rooms::Hello, out: &mut Vec<Output>) {
-        let client = ClientBuild::new(h.app_version, h.platform, &h.engine, &h.engine_version, h.netcode);
+        let mut client = ClientBuild::new(h.app_version, h.platform, &h.engine, &h.engine_version, h.netcode);
         if let Some(latest) = self.outdated(&client) {
             let text = self.update_message(&client, &latest);
             return self.refuse_hello(out, conn, &text, Some(latest.clone()));
+        }
+        match self.cfg.games.resolve(&h.game) {
+            Ok(game) => client.game = self.cfg.games.record_id(game),
+            Err(crate::games::UnknownGame(folder)) => {
+                tracing::info!(conn, game = %h.game.chars().take(96).collect::<String>(), "hello refused: unknown game");
+                return self.refuse_hello(out, conn, &msg::unknown_game(&folder), None);
+            }
         }
         let Ok(uid) = Uuid::parse_str(h.user.uid.trim()) else {
             return self.refuse_hello(out, conn, msg::NOT_LOGGED_IN, None);
@@ -1998,11 +2226,25 @@ impl Engine {
             twos: None,
             ranked_avoid: None,
             ipv6_token: None,
+            also: Vec::new(),
         };
         if let Some(c) = self.conns.get_mut(&conn) {
             c.state = State::Validating(pending);
         }
         out.push(Output::FetchUser { conn, seq, uid });
+    }
+
+    /// An online connection's build's places on its screens (games.json `layout`, for its
+    /// `hello-resp`); none for P+'s art and for a connection that is not online.
+    /// The connection's build's layout and its id ([`HelloResp::layout`], [`HelloResp::game`]).
+    fn layout_of(&self, conn: ConnId) -> (Option<common::rooms::Layout>, Option<String>) {
+        match self.conns.get(&conn) {
+            Some(Conn { state: State::Online(o), .. }) => (
+                self.cfg.games.get(&o.client.game).layout.clone(),
+                (!o.client.game.is_empty()).then(|| o.client.game.clone()),
+            ),
+            _ => (None, None),
+        }
     }
 
     /// Refuses a `hello`: `hello-resp {error}`, then the connection is closed.
@@ -2016,6 +2258,8 @@ impl Engine {
                 error: Some(clamp_error(msg.into())),
                 latest_version: latest,
                 game_alive: false,
+                layout: None,
+                game: None,
             },
         );
         self.finish(out, conn);
@@ -2033,10 +2277,30 @@ impl Engine {
         if let Some(name) = unsupported {
             return self.refuse(out, conn, msg::not_available(name));
         }
-        let client = ClientBuild::new(t.app_version, t.platform, &t.engine, &t.engine_version, t.netcode);
+        let mut client = ClientBuild::new(t.app_version, t.platform, &t.engine, &t.engine_version, t.netcode);
         if let Some(latest) = self.outdated(&client) {
             let text = self.update_message(&client, &latest);
             return self.refuse(out, conn, text);
+        }
+        // The build of the game: a mod must be one mm knows, and plays only its own modes.
+        match self.cfg.games.resolve(&t.game) {
+            Ok(game) => {
+                if !self.cfg.games.plays(game, mode) {
+                    let name = match mode {
+                        Mode::Ranked => "Ranked",
+                        Mode::Twos => "2v2",
+                        Mode::Unranked => "Unranked",
+                        Mode::Direct => "Direct",
+                        Mode::Teams | Mode::Party => "Rooms",
+                    };
+                    return self.refuse(out, conn, msg::mode_not_on(name, &game.name));
+                }
+                client.game = self.cfg.games.record_id(game);
+            }
+            Err(crate::games::UnknownGame(folder)) => {
+                tracing::info!(conn, game = %t.game.chars().take(96).collect::<String>(), "ticket refused: unknown game");
+                return self.refuse(out, conn, msg::unknown_game(&folder));
+            }
         }
         let Ok(uid) = Uuid::parse_str(t.user.uid.trim()) else {
             return self.refuse(out, conn, msg::NOT_LOGGED_IN);
@@ -2087,6 +2351,19 @@ impl Engine {
                 .map(|u| (u, t.search.after.clone().filter(|m| m.len() <= 128))),
             _ => None,
         };
+        // A search of several games: the other games it plays, each checked as the ticket's own game is. One
+        // that is not known, does not play the mode, or is the ticket's own game is left out, not refused.
+        let mut also: Vec<(String, String)> = Vec::new();
+        if matches!(mode, Mode::Unranked | Mode::Ranked) {
+            for key in t.search.games.iter().take(MAX_SEARCH_GAMES) {
+                let Ok(game) = self.cfg.games.resolve(key) else { continue };
+                let id = self.cfg.games.record_id(game);
+                if !self.cfg.games.plays(game, mode) || id == client.game || also.iter().any(|(x, _)| *x == id) {
+                    continue;
+                }
+                also.push((id, key.chars().take(crate::games::MAX_KEY_LEN).collect()));
+            }
+        }
         let Some(addr) = self.conns.get(&conn).map(|c| c.addr) else { return };
         // The game cannot use an IPv6 peer address (it splits `ipAddress` on ':'), and an empty
         // one crashes older clients, so such tickets are refused before they can be matched.
@@ -2114,6 +2391,7 @@ impl Engine {
             twos,
             ranked_avoid,
             ipv6_token: t.ipv6_token.filter(|k| common::probe6::valid_token(k)),
+            also,
         };
         if let Some(c) = self.conns.get_mut(&conn) {
             c.state = State::Validating(pending);
@@ -2160,7 +2438,13 @@ impl Engine {
         // Only after the play key: otherwise anyone knowing a uid (opponents see it) could keep
         // that account from searching. A room's game ticket is accepted only from a member of a
         // starting room, so it needs no limit of its own (and must not be held up by one).
-        if p.room.is_none() && self.ticket_limiter.check(&user.uid, now).is_err() {
+        // The search a held pair's player makes in the game the pair plays (a `play-in` switched the game there, a
+        // launcher search handed it off) is the pair's own, made seconds after the one before: not limited.
+        let held = self
+            .reserved
+            .get(&user.uid)
+            .is_some_and(|r| r.until > now && r.mode == p.mode && r.game == p.client.game);
+        if p.room.is_none() && !held && self.ticket_limiter.check(&user.uid, now).is_err() {
             return self.refuse(out, conn, msg::SEARCHING_TOO_OFTEN);
         }
         if user.is_banned(wall) {
@@ -2211,8 +2495,21 @@ impl Engine {
         let region = self.cfg.regions.region_of(c.addr);
         let loc = self.cfg.geoip.locate(c.addr);
         let uid = user.uid;
+        // The ticket of a search of several games that switched to its pair's game (`play_elsewhere`): the same
+        // search goes on, from when it started. Else the pair would serve the rematch hold a second time after the
+        // switch (two who had just played each other: a minute more, staging 2026-12-08).
+        // (Its search of the pair's game: it arrived, [`Engine::blocking_hold`].)
+        let since = self
+            .reserved
+            .get_mut(&uid)
+            .filter(|r| r.until > now && r.mode == p.mode && r.game == p.client.game)
+            .and_then(|r| {
+                r.arrived = true;
+                r.since.take()
+            })
+            .unwrap_or(now);
         c.state = State::Waiting(Waiting {
-            since: now,
+            since,
             user,
             code: code.clone(),
             mode: p.mode,
@@ -2226,6 +2523,9 @@ impl Engine {
             requeue: p.twos.as_ref().is_some_and(|t| t.requeue),
             addr6: self.ipv6_seen.get(p.ipv6_token.as_deref().unwrap_or_default()).map(|(a, _)| *a),
             ipv6_token: p.ipv6_token.clone(),
+            ladder: self.cfg.games.ladder(&p.client.game),
+            game: p.client.game.clone(),
+            also: p.also.clone(),
         });
         self.fail_room_tickets(out);
         if let Some(t) = p.twos {
@@ -2257,7 +2557,7 @@ impl Engine {
                 self.ranked_ping_declined(now, uid, *other, after.as_deref());
             }
             let rating = self.conns.get(&conn).and_then(|c| match &c.state {
-                State::Waiting(w) => Some(w.user.rating),
+                State::Waiting(w) => Some(w.user.ranked_standing(&w.ladder).0),
                 _ => None,
             });
             tracing::info!(conn, %code, %region, ?loc, ?rating, queued = self.ranked.len() + 1, "ranked ticket waiting");
@@ -2323,13 +2623,14 @@ impl Engine {
                 ranked_beat: None,
                 rtt: RttWatch::default(),
                 pair_room: p.pair_room,
+                since: now,
             });
         }
         if let Some(Conn { state: State::Online(o), .. }) = self.conns.get(&conn) {
             self.live.named(uid, &o.user.display_name, &o.code);
         }
         self.live.presence(now, uid, true, None, out);
-        Self::send(out, conn, &hello_ok());
+        Self::send(out, conn, &hello_ok(self.layout_of(conn)));
         self.send_emissary_update(out, conn);
     }
 
@@ -2370,6 +2671,9 @@ impl Engine {
                 mode: Mode::Teams,
                 target: party.clone(),
                 started: wall,
+                ladder: self.cfg.games.ladder(&p.client.game),
+                game: p.client.game.clone(),
+                also: Vec::new(),
                 lan: p.lan,
                 region,
                 loc: None,
@@ -2405,6 +2709,10 @@ impl Engine {
     ) {
         let Some(addr) = self.conns.get(&conn).and_then(|c| to_v4(c.addr)) else { return };
         let addr6 = self.addr6_of(p.ipv6_token.as_deref());
+        // (The ticket comes on its own connection: its game must be the build the room plays.)
+        if self.rooms.game_of(&room).is_some_and(|g| g != p.client.game) {
+            return self.refuse(out, conn, msg::ROOM_OTHER_GAME);
+        }
         let outcome = match self.rooms.ticket(conn, addr, addr6, p.lan.clone(), user.uid, &room) {
             Ok(o) => o,
             Err(e) => return self.refuse(out, conn, e),
@@ -2419,6 +2727,9 @@ impl Engine {
                 mode: Mode::Teams,
                 target: room.clone(),
                 started: wall,
+                ladder: self.cfg.games.ladder(&p.client.game),
+                game: p.client.game.clone(),
+                also: Vec::new(),
                 lan: p.lan,
                 region,
                 loc: None,
@@ -2468,6 +2779,8 @@ impl Engine {
                 stages: rec.stages,
                 region: regions.join("+"),
                 room: Some(rec.room),
+                ladder: self.cfg.games.ladder(&rec.game),
+                game: rec.game,
                 pairs: [0; 4],
             }));
         }
@@ -2556,6 +2869,15 @@ impl Engine {
             return;
         }
         let searched = me.since.min(them.since);
+        // Two builds of the game can't play each other: each is told what the other plays.
+        if me.game != them.game {
+            let (mine, theirs) =
+                (self.cfg.games.get(&me.game).name.clone(), self.cfg.games.get(&them.game).name.clone());
+            tracing::info!(%my_code, %their_code, %mine, %theirs, "direct: two builds of the game");
+            self.fail_ticket(out, conn, msg::other_game(&their_code, &theirs), None);
+            self.fail_ticket(out, other, msg::other_game(&my_code, &mine), None);
+            return;
+        }
 
         if let Some(h) = self.history.get(&key).copied() {
             if self.failed_connect(now, &h, searched) {
@@ -2594,24 +2916,220 @@ impl Engine {
 
     /// Pairs the tickets of a queue (Unranked or Ranked) until no pair is possible.
     fn pair_queue(&mut self, mode: Mode, now: Instant, wall: DateTime<Utc>, out: &mut Vec<Output>) {
-        while let Some((a, b, failures)) = self.next_queue_pair(mode, now) {
-            let (ua, ub) = match (self.conns.get(&a), self.conns.get(&b)) {
+        self.end_impossible_holds(mode, now);
+        while let Some((a, b, failures, game)) = self.next_queue_pair(mode, now) {
+            let (ua, ub, both_in) = match (self.conns.get(&a), self.conns.get(&b)) {
                 (Some(Conn { state: State::Waiting(x), .. }), Some(Conn { state: State::Waiting(y), .. })) => {
-                    (x.user.uid, y.user.uid)
+                    (x.user.uid, y.user.uid, x.game == game && y.game == game)
                 }
                 _ => break,
             };
+            // A search of several games found its pair in a game one of them does not run: that one switches
+            // to it and searches there, and the two are held for each other meanwhile.
+            if !both_in {
+                let before = self.queue(mode).len();
+                self.play_elsewhere(now, mode, [a, b], &game, out);
+                if self.queue(mode).len() == before {
+                    break;
+                }
+                continue;
+            }
             self.history.insert(pair_key(ua, ub), PairHistory { last_match: now, failures });
             let before = self.queue(mode).len();
             self.make_match(now, wall, &[a, b], None, out);
             if self.queue(mode).len() == before {
                 break; // make_match refused; never loop forever
             }
+            // A launcher search's reserved pair is made: it holds no more.
+            for x in [ua, ub] {
+                if self.reserved.get(&x).is_some_and(|r| r.partner == if x == ua { ub } else { ua }) {
+                    self.reserved.remove(&x);
+                }
+            }
             let in_a_row = self.in_a_row(now, ua, ub) + 1;
             for (x, y) in [(ua, ub), (ub, ua)] {
                 let before = self.last_opponent.get(&x).map(|l| (l.opponent, l.at, l.in_a_row));
                 self.last_opponent.insert(x, LastOpponent { opponent: y, at: now, in_a_row, before });
             }
+        }
+    }
+
+    /// A pair of a search of several games found in `game`, a game one or both of them do not run
+    /// (`docs/design/game-switch.md` §4.2): the two are held for each other in that game for
+    /// [`SEARCH_PAIR_HOLD`] (as a launcher search's pair, [`Reserved`]), the ticket of each player not in it ends
+    /// with `play-in` (the game switches and searches there), and a player in it keeps waiting.
+    fn play_elsewhere(&mut self, now: Instant, mode: Mode, pair: [ConnId; 2], game: &str, out: &mut Vec<Output>) {
+        let waiting: Vec<(ConnId, Waiting)> = pair
+            .iter()
+            .filter_map(|id| match self.conns.get(id) {
+                Some(Conn { state: State::Waiting(w), .. }) => Some((*id, w.clone())),
+                _ => None,
+            })
+            .collect();
+        let [(ca, wa), (cb, wb)] = waiting.as_slice() else { return };
+        // Its own ids, below the launcher's (`search_pairs.id`, from 1).
+        self.next_seq += 1;
+        let id = -(self.next_seq as i64);
+        let until = now + SEARCH_PAIR_HOLD;
+        for (x, y, w) in [(wa.user.uid, wb.user.uid, wa), (wb.user.uid, wa.user.uid, wb)] {
+            if let Some(old) = self.reserved.get(&x).map(|r| r.pair) {
+                self.end_hold(old, "replaced by a newer pair");
+            }
+            // One who runs the game searches there already; the other is on the way.
+            let (since, arrived) = (Some(w.since), w.game == game);
+            let r = Reserved { pair: id, partner: y, mode, game: game.to_string(), until, since, made: now, arrived };
+            self.reserved.insert(x, r);
+        }
+        let name = self.cfg.games.get(game).name.clone();
+        tracing::info!(a = %wa.code, b = %wb.code, mode = mode.name(), %game, a_runs = %wa.game, b_runs = %wb.game,
+            "search of several games paired in another game");
+        for ((conn, w), (_, them)) in [((*ca, wa), (*cb, wb)), ((*cb, wb), (*ca, wa))] {
+            if w.game == game {
+                continue;
+            }
+            let key = w.also.iter().find(|(g, _)| g == game).map(|(_, k)| k.clone()).unwrap_or_default();
+            let resp = GetTicketResp {
+                kind: GET_TICKET_RESP.into(),
+                play_in: Some(PlayIn {
+                    game: key,
+                    name: name.clone(),
+                    opponent_name: them.user.display_name.clone(),
+                    opponent_code: them.code.clone(),
+                }),
+                ..Default::default()
+            };
+            Self::send(out, conn, &resp);
+            // Not a search given up: it goes on in that game (`queue_searches` records that one).
+            if let Some(c) = self.conns.get_mut(&conn) {
+                c.state = State::Done;
+            }
+            self.finish(out, conn);
+        }
+    }
+
+    /// Ends a launcher search's pair (`Input::SearchPairs`): its two players search with anyone again.
+    fn end_hold(&mut self, pair: i64, why: &str) {
+        let before = self.reserved.len();
+        self.reserved.retain(|_, r| r.pair != pair);
+        if self.reserved.len() != before {
+            tracing::info!(pair, why, "launcher search pair ended");
+        }
+    }
+
+    /// A ticket's launcher search hold in this queue: its reserved partner, while the hold lasts, when it is for this
+    /// mode and the ticket's game. A hold for another mode or game keeps nobody from anyone here.
+    fn hold_of(&self, mode: Mode, now: Instant, w: &Waiting) -> Option<&Reserved> {
+        self.reserved.get(&w.user.uid).filter(|r| r.until > now && r.mode == mode && r.game == w.game)
+    }
+
+    /// A ticket's hold ([`Engine::hold_of`]) that keeps it from everyone else now: only while its partner is on
+    /// the way, so a partner whose game closed, stopped running or never searches holds nobody up
+    /// ([`HOLD_ALIVE`], [`HOLD_ARRIVAL`]). `searching`: the players searching this queue's tickets, by game;
+    /// `running`: the players whose game runs ([`Engine::running_games`]).
+    fn blocking_hold(
+        &self,
+        mode: Mode,
+        now: Instant,
+        w: &Waiting,
+        searching: &HashSet<(Uuid, &str)>,
+        running: &HashMap<Uuid, Instant>,
+    ) -> Option<&Reserved> {
+        let r = self.hold_of(mode, now, w)?;
+        if searching.contains(&(r.partner, r.game.as_str())) {
+            return Some(r);
+        }
+        let partner = self.reserved.get(&r.partner).filter(|p| p.pair == r.pair)?;
+        let online = running.get(&r.partner)?;
+        let on_the_way = !partner.arrived && now.saturating_duration_since(r.made.max(*online)) < HOLD_ARRIVAL;
+        on_the_way.then_some(r)
+    }
+
+    /// The players whose game runs (an online connection whose last `game-alive` came within [`HOLD_ALIVE`]) and
+    /// since when it is online. Empty when nobody is held (nothing to ask it for).
+    fn running_games(&self, now: Instant) -> HashMap<Uuid, Instant> {
+        if self.reserved.is_empty() {
+            return HashMap::new();
+        }
+        self.conns
+            .values()
+            .filter_map(|c| match &c.state {
+                State::Online(o)
+                    if !o.stalled && o.alive.is_some_and(|(at, _)| now.saturating_duration_since(at) < HOLD_ALIVE) =>
+                {
+                    Some((o.user.uid, o.since))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether `uid` has a ticket waiting in `mode`'s queue for `game`.
+    fn is_searching(&self, mode: Mode, uid: Uuid, game: &str) -> bool {
+        self.queue(mode).iter().any(|id| {
+            matches!(self.conns.get(id), Some(Conn { state: State::Waiting(w), .. }) if w.user.uid == uid && w.game == game)
+        })
+    }
+
+    /// Whether a reserved pair, both searching that game, may play now: the rules of any pair of the queue
+    /// ([`Engine::next_queue_pair`]) but the rating band, which accounts checked as it paired them (Ranked's). Games
+    /// that cannot play each other, a Ranked pair kept apart (#226), one that could not connect, a ping above the
+    /// queue's highest limit or a rematch hold longer than the hold has left never pair: the hold ends.
+    fn hold_check(&self, mode: Mode, now: Instant, wa: &Waiting, wb: &Waiting, until: Instant) -> HoldCheck {
+        let ranked = mode == Mode::Ranked;
+        let key = pair_key(wa.user.uid, wb.user.uid);
+        if wa.client.netcode != wb.client.netcode
+            || (ranked && self.ranked_avoid.contains_key(&key))
+            || self
+                .unconnectable
+                .get(&key)
+                .is_some_and(|at| now.saturating_duration_since(*at) < self.cfg.unconnectable_hold)
+        {
+            return HoldCheck::Never;
+        }
+        let waited = |w: &Waiting| now.saturating_duration_since(w.since);
+        let shorter = waited(wa).min(waited(wb));
+        let left = until.saturating_duration_since(now);
+        let ping = wa.loc.zip(wb.loc).map(|(la, lb)| estimate_rtt_ms(la, lb));
+        let max_ping = if ranked { self.cfg.ranked_ping_limit_max } else { self.cfg.ping_limit_max };
+        let rematch = self.rematch_hold(now, wa.user.uid, wb.user.uid);
+        if ping.is_some_and(|p| p > max_ping) || rematch.saturating_sub(shorter) > left {
+            return HoldCheck::Never;
+        }
+        let widened = |w: &Waiting| waited(w) >= self.cfg.region_widen;
+        if (wa.region != wb.region && !widened(wa) && !widened(wb))
+            || ping.is_some_and(|p| p > self.ping_limit(ranked, shorter))
+            || shorter < rematch
+        {
+            return HoldCheck::Wait;
+        }
+        HoldCheck::Pair
+    }
+
+    /// Ends the holds of this queue's reserved pairs, both searching, that can never pair ([`HoldCheck::Never`]),
+    /// and forgets the holds that are over.
+    fn end_impossible_holds(&mut self, mode: Mode, now: Instant) {
+        self.reserved.retain(|_, r| r.until > now);
+        if self.reserved.is_empty() {
+            return;
+        }
+        let waiting: Vec<&Waiting> = self
+            .queue(mode)
+            .iter()
+            .filter_map(|id| match self.conns.get(id) {
+                Some(Conn { state: State::Waiting(w), .. }) => Some(w),
+                _ => None,
+            })
+            .collect();
+        let mut never = Vec::new();
+        for wa in &waiting {
+            let Some(r) = self.hold_of(mode, now, wa) else { continue };
+            let Some(wb) = waiting.iter().find(|wb| wb.user.uid == r.partner && wb.game == wa.game) else { continue };
+            if self.hold_check(mode, now, wa, wb, r.until) == HoldCheck::Never {
+                never.push(r.pair);
+            }
+        }
+        for pair in never {
+            self.end_hold(pair, "they can't play each other");
         }
     }
 
@@ -2741,7 +3259,7 @@ impl Engine {
     /// `FAILED_REQUEUE` of it failed its P2P connect (Slippi requeues with a new ticket): anyone
     /// else in the queue goes first; the same two again only after the backoff, and not for
     /// `unconnectable_hold` after `max_connect_failures`. Returns (older, newer, failures so far).
-    fn next_queue_pair(&self, mode: Mode, now: Instant) -> Option<(ConnId, ConnId, u32)> {
+    fn next_queue_pair(&self, mode: Mode, now: Instant) -> Option<(ConnId, ConnId, u32, String)> {
         let ranked = mode == Mode::Ranked;
         let queue: Vec<(ConnId, &Waiting)> = self
             .queue(mode)
@@ -2753,18 +3271,45 @@ impl Engine {
             .collect();
         let waited = |w: &Waiting| now.saturating_duration_since(w.since);
         let widened = |w: &Waiting| waited(w) >= self.cfg.region_widen;
+        // A reserved pair (a launcher search accounts paired) that are both searching that game: each other
+        // first, by the queue's rules but the rating band (accounts checked it).
+        let held = |w: &Waiting| self.hold_of(mode, now, w);
+        // A held player waits for their partner only while the partner is on the way (`blocking_hold`).
+        let searching: HashSet<(Uuid, &str)> = queue.iter().map(|(_, w)| (w.user.uid, w.game.as_str())).collect();
+        let running = self.running_games(now);
+        let blocked = |w: &Waiting| self.blocking_hold(mode, now, w, &searching, &running).is_some();
         for (i, (a, wa)) in queue.iter().enumerate() {
+            let Some(r) = held(wa) else { continue };
+            if let Some((b, _)) = queue[i + 1..].iter().find(|(_, wb)| {
+                wb.user.uid == r.partner
+                    && wb.game == wa.game
+                    && self.hold_check(mode, now, wa, wb, r.until) == HoldCheck::Pair
+            }) {
+                return Some((*a, *b, 0, wa.game.clone()));
+            }
+        }
+        for (i, (a, wa)) in queue.iter().enumerate() {
+            // A reserved player waits for their partner while the partner is on the way, in this mode and game only.
+            if blocked(wa) {
+                continue;
+            }
             // (ticket, how good the pair is: lower is better); the first of equals wins.
-            let mut fresh: Option<(ConnId, (f64, f64))> = None;
-            let mut retry: Option<(ConnId, u32, (f64, f64))> = None;
+            let mut fresh: Option<(ConnId, (f64, f64), String)> = None;
+            let mut retry: Option<(ConnId, u32, (f64, f64), String)> = None;
             for (b, wb) in &queue[i + 1..] {
                 if wa.user.uid == wb.user.uid {
+                    continue;
+                }
+                if blocked(wb) {
                     continue;
                 }
                 // Games that cannot play each other (`ClientBuild::netcode`) wait for their own.
                 if wa.client.netcode != wb.client.netcode {
                     continue;
                 }
+                // Two builds of the game can't play each other (`crate::games`): a pair plays a game both search
+                // (a search of several games, `shared_game`), by the ratings of that game.
+                let Some(game) = shared_game(wa, wb) else { continue };
                 if ranked && self.ranked_avoid.contains_key(&pair_key(wa.user.uid, wb.user.uid)) {
                     continue;
                 }
@@ -2784,7 +3329,8 @@ impl Engine {
                 if ping.is_some_and(|p| p > self.ping_limit(ranked, shorter)) {
                     continue;
                 }
-                let gap = (queue_rating(ranked, wa) - queue_rating(ranked, wb)).abs();
+                let ladder = self.cfg.games.ladder(&game);
+                let gap = (queue_rating_in(ranked, wa, &ladder) - queue_rating_in(ranked, wb, &ladder)).abs();
                 if gap > self.rating_band(mode, longer) {
                     continue;
                 }
@@ -2803,8 +3349,8 @@ impl Engine {
                     if shorter < self.rematch_hold(now, wa.user.uid, wb.user.uid) {
                         continue;
                     }
-                    if fresh.is_none_or(|(_, d)| diff < d) {
-                        fresh = Some((*b, diff));
+                    if fresh.as_ref().is_none_or(|(_, d, _)| diff < *d) {
+                        fresh = Some((*b, diff, game));
                     }
                     continue;
                 };
@@ -2812,16 +3358,16 @@ impl Engine {
                 let not_before = h.last_match + P2P_CONNECT_WINDOW + self.cfg.repair_backoff * failures;
                 if failures < self.cfg.max_connect_failures
                     && now >= not_before
-                    && retry.is_none_or(|(_, _, d)| diff < d)
+                    && retry.as_ref().is_none_or(|(_, _, d, _)| diff < *d)
                 {
-                    retry = Some((*b, failures, diff));
+                    retry = Some((*b, failures, diff, game));
                 }
             }
-            if let Some((b, _)) = fresh {
-                return Some((*a, b, 0));
+            if let Some((b, _, game)) = fresh {
+                return Some((*a, b, 0, game));
             }
-            if let Some((b, failures, _)) = retry {
-                return Some((*a, b, failures));
+            if let Some((b, failures, _, game)) = retry {
+                return Some((*a, b, failures, game));
             }
         }
         None
@@ -2853,7 +3399,8 @@ impl Engine {
         // Deterministic host ("decider"): the lowest hash of the uid (design 2.3).
         entrants.sort_by_key(|(_, _, w)| uid_hash(w.user.uid));
         let mode = entrants[0].2.mode;
-        let rules = self.cfg.rulesets.for_mode(mode);
+        let game = entrants[0].2.game.clone();
+        let rules = self.cfg.games.rules(self.cfg.games.get(&game), mode, &self.cfg.rulesets);
         self.match_counter += 1;
         let match_id = format!(
             "mode.{}-{}-{:x}",
@@ -2881,11 +3428,9 @@ impl Engine {
                     .map(common::probe6::endpoint_text),
                 chat_messages: common::DEFAULT_CHAT_MESSAGES.iter().map(|s| s.to_string()).collect(),
                 // Slippi sends each player's rank with a ranked match; the rating is all we have.
-                rank: (mode == Mode::Ranked).then(|| Rank {
-                    rating: w.user.rating as f32,
-                    update_count: w.user.ranked_sets.max(0) as u32,
-                    global_placement: 0,
-                    regional_placement: 0,
+                rank: (mode == Mode::Ranked).then(|| {
+                    let (rating, sets) = w.user.ranked_standing(&w.ladder);
+                    Rank { rating: rating as f32, update_count: sets.max(0) as u32, global_placement: 0, regional_placement: 0 }
                 }),
                 is_bot: false,
             })
@@ -2945,7 +3490,11 @@ impl Engine {
                 stages: Some(rules.stages.clone()),
                 starters: (mode == Mode::Ranked && !rules.starters.is_empty()).then(|| rules.starters.clone()),
                 items: Some(rules.items),
-                rules: Some(rules.rules.clone()),
+                // (held to what the build's stages can do with hazards: common::rooms::Layout::hazards)
+                rules: Some(common::rooms::hazards_for(
+                    common::rooms::hazards_of(self.cfg.games.get(&game).layout.as_ref()),
+                    &rules.rules,
+                )),
                 // The friends' modes keep P+'s alternate stages on the loser's pick (Slippi does
                 // not restrict Direct's pick); Unranked has no pick, Ranked's steps none.
                 alternate_stages: matches!(mode, Mode::Direct | Mode::Teams).then_some(true),
@@ -2988,6 +3537,8 @@ impl Engine {
             stages: rules.stages.clone(),
             region,
             room: None,
+            ladder: self.cfg.games.ladder(&game),
+            game,
             pairs,
         }));
         for (conn, _, w) in &entrants {
@@ -3142,6 +3693,9 @@ impl Engine {
         if players.len() != 4 {
             return None;
         }
+        if players.iter().any(|(w, _)| w.game != players[0].0.game) {
+            return None;
+        }
         let waited = |w: &Waiting| now.saturating_duration_since(w.since);
         let mut uids: Vec<Uuid> = players.iter().map(|(w, _)| w.user.uid).collect();
         uids.sort_unstable();
@@ -3215,6 +3769,7 @@ mod tests {
             mods_room_name: None,
             ranked_cooldown_until: None,
             ranked_cooldown_reason: None,
+            mod_ratings: Default::default(),
         }
     }
 
@@ -4865,6 +5420,166 @@ mod tests {
         }
     }
 
+    /// A launcher search of several games (docs/design/every-game.md): accounts paired two players, so their
+    /// Ranked searches of that game pair with each other at once, 500 apart and with a closer opponent waiting,
+    /// and that closer one is never given a reserved player while its partner's game is on its way.
+    #[test]
+    fn a_launcher_search_pair_is_paired_first_and_with_nobody_else() {
+        let mut h = Harness::new(default_rules());
+        let u = h.rated(&[1400.0, 1900.0, 1420.0]);
+        for c in 1..=3 {
+            h.connect(c, 41000 + c as u16);
+        }
+        running_game(&mut h, 10, &u[1]);
+        h.input(Input::SearchPairs(vec![common::db::SearchPair {
+            id: 1,
+            uid_a: u[0].uid,
+            uid_b: u[1].uid,
+            mode: "ranked".into(),
+            game: "pplus".into(),
+            age_secs: 0.0,
+            ended: false,
+        }]));
+        assert!(matches(&h.ranked(1, &u[0])).is_empty());
+        // 20 apart, but u[0] waits for its partner.
+        assert!(matches(&h.ranked(3, &u[2])).is_empty());
+        let m = matches(&h.ranked(2, &u[1]));
+        assert_eq!(m.len(), 1);
+        assert_eq!(pair_of(&m[0]), pair_key(u[0].uid, u[1].uid));
+        assert!(h.e.reserved.is_empty(), "made: it holds no more");
+    }
+
+    /// A launcher search accounts paired with a player already waiting (board card, 2026-12-08): mm's status lists
+    /// the waiting player's game and, once the pair is read, that they are held; the launcher's player's ticket then
+    /// meets them, though a closer opponent searched in between.
+    #[test]
+    fn a_waiting_player_held_for_a_launcher_search_is_listed_and_met() {
+        let mut h = Harness::new(default_rules());
+        let u = h.rated(&[1400.0, 1900.0, 1420.0]);
+        for c in 1..=3 {
+            h.connect(c, 41000 + c as u16);
+        }
+        assert!(matches(&h.ranked(2, &u[1])).is_empty());
+        let s = h.e.status(Utc::now());
+        assert_eq!((s.searching[0].game.as_str(), s.searching[0].held), ("pplus", false));
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["searching"][0]["game"], "pplus");
+        assert!(json["searching"][0].get("held").is_none());
+        h.input(search_pair(1, &u[0], &u[1], "ranked", 0.0, false));
+        assert!(h.e.status(Utc::now()).searching[0].held);
+        assert!(matches(&h.ranked(3, &u[2])).is_empty(), "u[1] waits for its partner");
+        let m = matches(&h.ranked(1, &u[0]));
+        assert_eq!(m.len(), 1);
+        assert_eq!(pair_of(&m[0]), pair_key(u[0].uid, u[1].uid));
+    }
+
+    fn search_pair(id: i64, a: &MmUser, b: &MmUser, mode: &str, age_secs: f64, ended: bool) -> Input {
+        Input::SearchPairs(vec![common::db::SearchPair {
+            id,
+            uid_a: a.uid,
+            uid_b: b.uid,
+            mode: mode.into(),
+            game: "pplus".into(),
+            age_secs,
+            ended,
+        }])
+    }
+
+    /// A launcher search's hold is for its mode and game only (games-review.md §11): a Ranked pair's player who
+    /// searches Unranked meets anyone there.
+    #[test]
+    fn a_launcher_search_hold_keeps_nobody_from_another_mode() {
+        let mut h = Harness::new(default_rules());
+        let u = h.rated(&[1400.0, 1900.0, 1420.0]);
+        for c in 1..=3 {
+            h.connect(c, 41000 + c as u16);
+        }
+        h.input(search_pair(1, &u[0], &u[1], "ranked", 0.0, false));
+        assert!(matches(&h.unranked(1, &u[0])).is_empty());
+        let m = matches(&h.unranked(3, &u[2]));
+        assert_eq!(m.len(), 1);
+        assert_eq!(pair_of(&m[0]), pair_key(u[0].uid, u[2].uid));
+    }
+
+    /// A pair a launcher ended (a cancel, a failed hand-off) holds no more: the waiting player meets anyone at once.
+    #[test]
+    fn a_launcher_search_hold_ends_when_a_launcher_ends_it() {
+        let mut h = Harness::new(default_rules());
+        let u = h.rated(&[1400.0, 1900.0, 1420.0]);
+        for c in 1..=3 {
+            h.connect(c, 41000 + c as u16);
+        }
+        running_game(&mut h, 10, &u[1]);
+        h.input(search_pair(1, &u[0], &u[1], "ranked", 0.0, false));
+        assert!(matches(&h.ranked(1, &u[0])).is_empty());
+        assert!(matches(&h.ranked(3, &u[2])).is_empty());
+        let m = matches(&h.input(search_pair(1, &u[0], &u[1], "ranked", 2.0, true)));
+        assert_eq!(m.len(), 1);
+        assert_eq!(pair_of(&m[0]), pair_key(u[0].uid, u[2].uid));
+        assert!(h.e.reserved.is_empty());
+    }
+
+    /// A launcher search's partner that mm cannot see (its game not started yet, or never: the launcher or the PC
+    /// died) holds nobody up: the waiting player meets anyone.
+    #[test]
+    fn a_launcher_search_pair_whose_partner_has_no_game_holds_nobody_up() {
+        let mut h = Harness::new(default_rules());
+        let u = h.rated(&[1400.0, 1900.0, 1420.0]);
+        for c in 1..=3 {
+            h.connect(c, 41000 + c as u16);
+        }
+        h.input(search_pair(1, &u[0], &u[1], "ranked", 0.0, false));
+        assert!(matches(&h.ranked(1, &u[0])).is_empty());
+        let m = matches(&h.ranked(3, &u[2]));
+        assert_eq!(pair_of(&m[0]), pair_key(u[0].uid, u[2].uid));
+    }
+
+    /// A restarted mm reads the pairs still in their hold, and holds them only for what is left of it.
+    #[test]
+    fn a_launcher_search_pair_holds_only_what_is_left_of_its_hold() {
+        let mut h = Harness::new(default_rules());
+        let u = h.rated(&[1400.0, 1900.0, 1420.0, 1410.0]);
+        for c in 1..=4 {
+            h.connect(c, 41000 + c as u16);
+        }
+        // Made longer ago than the hold: nothing.
+        h.input(search_pair(1, &u[0], &u[1], "ranked", 181.0, false));
+        assert!(h.e.reserved.is_empty());
+        // 170 s ago: 10 s left. u[1]'s game has just come online.
+        running_game(&mut h, 10, &u[1]);
+        h.input(search_pair(2, &u[2], &u[1], "ranked", 170.0, false));
+        assert!(matches(&h.ranked(3, &u[2])).is_empty());
+        assert!(matches(&h.ranked(4, &u[3])).is_empty(), "held for its partner");
+        for _ in 0..4 {
+            game_alive(&mut h, 10);
+            assert!(matches(&h.advance(Duration::from_secs(2))).is_empty());
+        }
+        game_alive(&mut h, 10);
+        let m = matches(&h.advance(Duration::from_secs(3)));
+        assert_eq!(m.len(), 1);
+        assert_eq!(pair_of(&m[0]), pair_key(u[2].uid, u[3].uid));
+    }
+
+    /// A reserved Ranked pair kept apart (#226) never plays: once both search, the hold ends and each meets anyone.
+    #[test]
+    fn a_launcher_search_pair_kept_apart_in_ranked_is_not_held() {
+        let mut h = Harness::new(default_rules());
+        let u = h.rated(&[1400.0, 1900.0, 1420.0]);
+        for c in 1..=3 {
+            h.connect(c, 41000 + c as u16);
+        }
+        running_game(&mut h, 10, &u[1]);
+        let now = h.now;
+        h.e.ranked_avoid.insert(pair_key(u[0].uid, u[1].uid), now);
+        h.input(search_pair(1, &u[0], &u[1], "ranked", 0.0, false));
+        assert!(matches(&h.ranked(1, &u[0])).is_empty());
+        assert!(matches(&h.ranked(3, &u[2])).is_empty(), "held until its partner searches");
+        let m = matches(&h.ranked(2, &u[1]));
+        assert_eq!(m.len(), 1);
+        assert_eq!(pair_of(&m[0]), pair_key(u[0].uid, u[2].uid));
+        assert!(h.e.reserved.is_empty());
+    }
+
     #[test]
     fn ranked_pairs_close_ratings_and_sends_them() {
         let mut h = Harness::new(default_rules());
@@ -5603,7 +6318,8 @@ mod tests {
             let local = players.iter().find(|p| p["isLocalPlayer"] == true).unwrap();
             assert_eq!(local["port"], port);
             assert_eq!(players[1]["ipAddress"], "203.0.113.12:41012");
-            assert_eq!(resp["stages"].as_array().unwrap().len(), 9);
+            // P+ default: P+'s casual list (Unranked's fourteen), Ranked's starters first.
+            assert_eq!(resp["stages"].as_array().unwrap().len(), 14);
             // Direct's rules (normal pause; hazards on Fountain of Dreams only).
             let want = common::rules::MatchRules { hazard_stages: vec![0x1F], ..Default::default() };
             assert_eq!(resp["rules"], serde_json::to_value(want).unwrap());
@@ -5620,7 +6336,7 @@ mod tests {
         let resp = sent(&out, 11).into_iter().find(|m| m["type"] == "get-ticket-resp").unwrap();
         assert_eq!(rec.match_id, resp["matchId"].as_str().unwrap());
         assert_eq!((rec.mode, rec.players.clone(), rec.host), (Mode::Teams, vec![a.uid, b.uid], a.uid));
-        assert_eq!(rec.stages.len(), 9);
+        assert_eq!(rec.stages.len(), 14);
         let room = rec.room.expect("room");
         assert_eq!((room.code, room.mode.as_str(), room.ports, room.teams), (code.clone(), "1v1", vec![1, 2], None));
         assert_eq!(state_of(&out, 1)["status"], "in-game");
@@ -6118,6 +6834,7 @@ mod tests {
             is_host: a.uid,
             room_code: None,
             age_ms: 20 * 60 * 1000,
+            game: String::new(),
         };
         let presence = |out: &[Output]| -> Vec<(Uuid, bool)> {
             out.iter()
@@ -6168,6 +6885,7 @@ mod tests {
             players,
             room_code: None,
             age_ms: 60 * 1000,
+            game: String::new(),
         };
         h.input(Input::MatchesRestored(vec![set("ab", vec![a.uid, b.uid]), set("ac", vec![a.uid, c.uid])]));
         // (match, uid, online, stalled)
@@ -6240,6 +6958,7 @@ mod tests {
             players: vec![a.uid, b.uid],
             room_code: None,
             age_ms: 60 * 1000,
+            game: String::new(),
         };
         h.input(Input::MatchesRestored(vec![set]));
         // (uid, kind, length in ms)
@@ -6299,8 +7018,8 @@ mod tests {
         assert!(seen.is_empty(), "{seen:?}");
     }
 
-    /// The user's, 2026-10-29: "a ranked cooldown after 3 low quality aborts, only when we know for
-    /// a fact its their fault". The account query says until when (common::db).
+    /// 2026-10-29: a Ranked cooldown after 3 low quality aborts, only when they are certainly the
+    /// player's fault. The account query says until when (common::db).
     #[test]
     fn a_ranked_search_in_a_cooldown_is_refused() {
         let mut h = Harness::new(default_rules());
@@ -6913,5 +7632,540 @@ mod tests {
         let out = h.room(2, json!({"type": "room-sit-out", "slot": 1, "sitOut": true}));
         assert!(started(&out, 1) && started(&out, 3));
         assert!(!started(&out, 2));
+    }
+
+    // ---- The builds of the game (`crate::games`, docs/design/pplus-mods.md §3) ----
+
+    const COBALT: &str = "Cobalt:ddf5a650825fa98d7a81d83351f091aa";
+    const PEX: &str = "P+Ex:812d2df3a26681ce57c335c54e675a8a";
+    const PPLUS: &str = "Project+:bc298983bc1e2e55afc2156e77069341";
+
+    impl Harness {
+        /// A ticket of `mode` from a Dolphin that runs the build `game` ("": none named).
+        fn ticket_of(&mut self, conn: ConnId, u: &MmUser, target: &str, mode: u8, game: &str) -> Vec<Output> {
+            let mut v = self.ticket_json(u, target, mode);
+            if !game.is_empty() {
+                v["game"] = json!(game);
+            }
+            self.raw(conn, v.to_string().as_bytes())
+        }
+        fn hello_of(&mut self, conn: ConnId, u: &MmUser, game: &str) -> Vec<Output> {
+            let v = json!({
+                "type": "hello",
+                "user": {"uid": u.uid.to_string(), "playKey": self.secret.derive(u.uid, u.play_key_version)},
+                "appVersion": "3.4.0",
+                "game": game,
+            });
+            self.raw(conn, v.to_string().as_bytes())
+        }
+    }
+
+    #[test]
+    fn a_search_records_its_game_and_ladder() {
+        let mut h = Harness::new(default_rules());
+        let u = h.users(2);
+        for c in 1..=2 {
+            h.connect(c, 41000 + c as u16);
+        }
+        let record = |out: Vec<Output>| {
+            out.into_iter()
+                .find_map(|o| match o {
+                    Output::QueueSearch(r) => Some((r.game, r.ladder)),
+                    _ => None,
+                })
+                .expect("a search record")
+        };
+        // Cobalt's search: its build and its ladder (games.json's `ladder`: its first release's id).
+        h.ticket_of(1, &u[0], "", 1, COBALT);
+        assert_eq!(h.e.cfg.games.ladder("cobalt-1.35"), "cobalt-1.34");
+        assert_eq!(
+            record(h.input(Input::Disconnected { conn: 1 })),
+            ("cobalt-1.35".to_string(), "cobalt-1.34".to_string())
+        );
+        // P+'s: both empty, as every row before the columns.
+        h.ticket_of(2, &u[1], "", 1, PPLUS);
+        assert_eq!(record(h.input(Input::Disconnected { conn: 2 })), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn unranked_pairs_only_within_one_build_of_the_game() {
+        let mut h = Harness::new(default_rules());
+        let u = h.users(6);
+        for c in 1..=6 {
+            h.connect(c, 41000 + c as u16);
+        }
+        // P+ (named or not), Cobalt and P+Ex wait side by side: nobody is paired across.
+        assert!(matches(&h.ticket_of(1, &u[0], "", 1, "")).is_empty());
+        assert!(matches(&h.ticket_of(2, &u[1], "", 1, COBALT)).is_empty());
+        assert!(matches(&h.ticket_of(3, &u[2], "", 1, PEX)).is_empty());
+        assert!(matches(&h.advance(Duration::from_secs(5))).is_empty());
+        assert_eq!(h.e.waiting_count(), 3);
+        // Each game's own counts for Home's chips (MmStatus::by_game), P+'s as `pplus`.
+        let by = h.e.status(Utc::now()).by_game;
+        let searching = |g: &str| by.get(g).map(|c| c.queues.unranked);
+        assert_eq!((searching("pplus"), searching("cobalt-1.35"), searching("pex-1.8")), (Some(1), Some(1), Some(1)));
+        // A second Cobalt player: Cobalt's match, with Cobalt's stages and rules.
+        let out = h.ticket_of(4, &u[3], "", 1, COBALT);
+        let m = matches(&out);
+        assert_eq!(m.len(), 1);
+        assert_eq!(pair_of(&m[0]), pair_key(u[1].uid, u[3].uid));
+        assert_eq!(m[0].game, "cobalt-1.35");
+        let cobalt = json!([25, 33, 1, 46, 4, 9, 35, 12, 2, 30, 42, 6, 67, 71, 73, 29, 13, 28, 31, 5, 45, 3]);
+        assert_eq!(serde_json::to_value(&m[0].stages).unwrap(), cobalt);
+        for g in [&sent(&out, 2)[0], &sent(&out, 4)[1]] {
+            assert_eq!(g["type"], "get-ticket-resp");
+            assert_eq!(g["stages"], cobalt);
+            let rules: common::rules::MatchRules = serde_json::from_value(g["rules"].clone()).unwrap();
+            assert_eq!(rules, common::rules::MatchRules { pause: common::rules::Pause::Hold, ..Default::default() });
+        }
+        // P+ named by its key pairs with the P+ that named nothing (a build before the field);
+        // P+Ex plays P+'s stage lists.
+        let out = h.ticket_of(5, &u[4], "", 1, PPLUS);
+        let m = matches(&out);
+        assert_eq!(m.len(), 1);
+        assert_eq!(pair_of(&m[0]), pair_key(u[0].uid, u[4].uid));
+        assert_eq!(m[0].game, "");
+        assert_eq!(sent(&out, 1)[0]["stages"], json!([1, 2, 4, 5, 6, 9, 12, 13, 28, 31, 33, 35, 45, 46]));
+        let out = h.ticket_of(6, &u[5], "", 1, PEX);
+        let m = matches(&out);
+        assert_eq!((m.len(), m[0].game.as_str()), (1, "pex-1.8"));
+        assert_eq!(sent(&out, 3)[0]["stages"], json!([1, 2, 4, 5, 6, 9, 12, 13, 28, 31, 33, 35, 45, 46]));
+        assert_eq!(h.e.waiting_count(), 0);
+    }
+
+    #[test]
+    fn a_build_mm_does_not_know_and_a_mode_a_mod_does_not_play_are_refused() {
+        // The table's `modes` are each game's switch (docs/design/every-game.md): P+Ex with Ranked and 2v2 off.
+        let mut cfg = default_rules();
+        let mut table: serde_json::Value = serde_json::from_str(crate::games::DEFAULT_GAMES).unwrap();
+        for g in table["games"].as_array_mut().unwrap() {
+            if g["id"] == "pex-1.8" {
+                g["modes"] = json!(["direct", "unranked", "teams"]);
+            }
+        }
+        cfg.games = crate::games::Games::parse(&table.to_string()).unwrap();
+        let mut h = Harness::new(cfg);
+        let u = h.users(2);
+        for c in 1..=8 {
+            h.connect(c, 41000 + c as u16);
+        }
+        // Another release of Cobalt, another mod, something that is no key at all.
+        for (conn, game, error) in [
+            (1, "Cobalt:00000000000000000000000000000000", "This version of Cobalt\ncan't play online here yet."),
+            (2, "REX:812d2df3a26681ce57c335c54e675a8a", "This version of REX\ncan't play online here yet."),
+            (3, "nonsense", "This version of nonsense\ncan't play online here yet."),
+        ] {
+            let out = h.ticket_of(conn, &u[0], "", 1, game);
+            assert_eq!(sent(&out, conn)[0]["error"], error, "{game}");
+            assert!(disconnected(&out, conn));
+            let out = h.hello_of(conn + 3, &u[0], game);
+            assert_eq!(sent(&out, conn + 3)[0]["error"], error, "{game}");
+            assert!(disconnected(&out, conn + 3));
+        }
+        assert_eq!((h.e.waiting_count(), h.e.online_count()), (0, 0));
+        // A mode a game's switch has off is refused.
+        let out = h.ticket_of(7, &u[0], "", 0, PEX);
+        assert_eq!(sent(&out, 7)[0]["error"], "Ranked isn't on Project+ Ex 1.8 yet.");
+        let out = h.ticket_of(8, &u[1], "", 5, PEX);
+        assert_eq!(sent(&out, 8)[0]["error"], "2v2 isn't on Project+ Ex 1.8 yet.");
+        assert_eq!(h.e.waiting_count(), 0);
+        // A `game` that is not a string reads as none: P+ (never a reason to refuse).
+        h.connect(9, 41009);
+        let mut v = h.ticket_json(&u[0], "", 1);
+        v["game"] = json!({"id": 5});
+        let out = h.raw(9, v.to_string().as_bytes());
+        assert_eq!(sent(&out, 9), vec![json!({"type": "create-ticket-resp"})]);
+    }
+
+    #[test]
+    fn a_mods_ranked_pairs_and_ranks_by_its_own_rating() {
+        let mut h = Harness::new(default_rules());
+        // P+ ratings 1400 and 1900 (500 apart: never paired in P+'s Ranked), Cobalt ratings 1600
+        // and 1650: paired in Cobalt's, each sent with their Cobalt rating and sets.
+        let u = h.rated(&[1400.0, 1900.0]);
+        let mut cob = u.clone();
+        for (x, r) in cob.iter_mut().zip([1600.0, 1650.0]) {
+            x.mod_ratings.0.insert("cobalt-1.34".into(), (r, 7));
+            h.add(x);
+        }
+        h.connect(1, 41001);
+        h.connect(2, 41002);
+        assert!(matches(&h.ticket_of(1, &cob[0], "", 0, COBALT)).is_empty());
+        let out = h.ticket_of(2, &cob[1], "", 0, COBALT);
+        let m = matches(&out);
+        assert_eq!((m.len(), m[0].mode, m[0].game.as_str()), (1, Mode::Ranked, "cobalt-1.35"));
+        let g = &sent(&out, 2)[1];
+        assert_eq!(g["starters"], json!([25, 33, 1, 46, 4]));
+        for p in g["players"].as_array().unwrap() {
+            let want = if p["uid"] == cob[0].uid.to_string() { 1600.0 } else { 1650.0 };
+            assert_eq!(p["rank"]["rating"].as_f64().unwrap(), want);
+            assert_eq!(p["rank"]["updateCount"], 7);
+        }
+        // A P+ ticket of the same player is held to the P+ rating; a game not played yet to the
+        // default.
+        assert_eq!(cob[0].ranked_standing(""), (1400.0, 12));
+        assert_eq!(cob[0].ranked_standing("rex-0.5"), (common::ranked::DEFAULT_RATING, 0));
+    }
+
+    #[test]
+    fn direct_between_two_builds_tells_both() {
+        let mut h = Harness::new(EngineConfig::default());
+        let (a, b) = (user("AAAA#1", "alice"), user("BB#22", "bob"));
+        h.add(&a);
+        h.add(&b);
+        h.connect(1, 41001);
+        h.connect(2, 41002);
+        h.ticket_of(1, &a, "BB#22", 2, COBALT);
+        let out = h.ticket_of(2, &b, "AAAA#1", 2, "");
+        assert!(matches(&out).is_empty());
+        assert_eq!(sent(&out, 1)[0]["error"], "BB#22 is playing\nProject+.");
+        assert_eq!(sent(&out, 2).last().unwrap()["error"], "AAAA#1 is playing\nCobalt 1.35.");
+        assert!(disconnected(&out, 1) && disconnected(&out, 2));
+        // On one build they are matched, with that build's Direct rules.
+        h.connect(3, 41003);
+        h.connect(4, 41004);
+        h.now += Duration::from_secs(5);
+        h.ticket_of(3, &a, "BB#22", 2, COBALT);
+        let out = h.ticket_of(4, &b, "AAAA#1", 2, COBALT);
+        let m = matches(&out);
+        assert_eq!((m.len(), m[0].game.as_str(), m[0].stages.len()), (1, "cobalt-1.35", 22));
+        let rules: common::rules::MatchRules = serde_json::from_value(sent(&out, 3)[0]["rules"].clone()).unwrap();
+        assert_eq!(rules, common::rules::MatchRules::default());
+    }
+
+    #[test]
+    fn a_room_plays_its_creators_build_of_the_game() {
+        let mut h = Harness::new(EngineConfig { rulesets: Rulesets::load(None).unwrap(), ..Default::default() });
+        let (a, b, c) = (user("AA#1", "alice"), user("BB#1", "bob"), user("CC#1", "carol"));
+        for u in [&a, &b, &c] {
+            h.add(u);
+        }
+        h.connect(1, 1);
+        h.connect(2, 2);
+        h.connect(3, 3);
+        // A Cobalt game is told where its stage select has room for the turn line; P+'s is not
+        // told anything (its own place).
+        let out = h.hello_of(1, &a, COBALT);
+        // (Cobalt's own places on its screens, as numbers: games.json `layout`; and its id, which
+        // the game asks accounts for its player's Cobalt rank by)
+        assert_eq!(
+            sent(&out, 1)[0],
+            json!({"type": "hello-resp", "gameAlive": true, "game": "cobalt-1.35", "layout": {
+                "sssLine": [220.0, -137.0, 540.0, -177.0, 0.8], "cardPlates": [-22.6, 14.5, 4.3],
+                "cssBar": [-318.0, 330.0, 158.0, 378.0, -640.0, -395.0, 0.0, -905.0, -690.0, 95.0, -905.0, -690.0, 170.0, 1.0],
+                "cssText": [255.0, 255.0, 255.0, 1.0, 0.0]}})
+        );
+        let out = h.hello_of(2, &b, "");
+        assert_eq!(sent(&out, 2)[0], json!({"type": "hello-resp", "gameAlive": true}));
+        h.hello_of(3, &c, COBALT);
+        // The game's own Create Room asks for the account's remembered ruleset: looked up for a
+        // Cobalt room as one of Cobalt's (rooms.rs: a_room_plays_rulesets_of_its_own_build).
+        let out = h.room(1, json!({"type": "room-create", "remembered": true}));
+        let asked = out.iter().find_map(|o| match o {
+            Output::FetchRuleset(f) => Some(f.game.clone()),
+            _ => None,
+        });
+        assert_eq!(asked.as_deref(), Some("cobalt-1.35"));
+        let code = state_of(&out, 1)["code"].as_str().unwrap().to_string();
+        // Its default ruleset is Cobalt's: five starters struck 1-2-1, their partners and the
+        // counterpicks after game 1.
+        let listed = h.e.status(Utc::now()).rooms;
+        assert_eq!(listed.len(), 1);
+        assert_eq!((listed[0].game.as_deref(), listed[0].game_name.as_deref()), (Some("cobalt-1.35"), Some("Cobalt 1.35")));
+        // A P+ game can't join; a Cobalt game can.
+        let out = h.room(2, json!({"type": "room-join", "code": code}));
+        assert_eq!(sent(&out, 2).last().unwrap()["error"], msg::ROOM_OTHER_GAME);
+        let out = h.room(3, json!({"type": "room-join", "code": code}));
+        assert_eq!(state_of(&out, 1)["slots"][1]["player"]["connectCode"], "CC#1");
+        // A P+ room shows no game, and a Cobalt game can't join it.
+        let out = h.room(2, json!({"type": "room-create"}));
+        let pplus = state_of(&out, 2)["code"].as_str().unwrap().to_string();
+        let listed = h.e.status(Utc::now()).rooms;
+        let entry = listed.iter().find(|r| r.code == pplus).unwrap();
+        assert_eq!((entry.game.as_deref(), entry.game_name.as_deref()), (None, None));
+        assert!(serde_json::to_value(entry).unwrap().get("game").is_none());
+        // The game: Cobalt's 15 stages, its Direct rules; a ticket from a P+ game is refused.
+        h.room(1, json!({"type": "room-ready", "ready": true}));
+        let out = h.room(3, json!({"type": "room-ready", "ready": true, "character": 3, "costume": 1}));
+        assert!(sent(&out, 1).iter().any(|m| m["type"] == "room-start"));
+        h.connect(11, 41011);
+        h.connect(12, 41012);
+        h.connect(13, 41013);
+        let out = h.ticket_of(13, &a, &code, 3, "");
+        assert_eq!(sent(&out, 13)[0]["error"], msg::ROOM_OTHER_GAME);
+        h.ticket_of(11, &a, &code, 3, COBALT);
+        let out = h.ticket_of(12, &c, &code, 3, COBALT);
+        let resp = sent(&out, 11).into_iter().find(|m| m["type"] == "get-ticket-resp").unwrap();
+        assert_eq!(resp["stages"], json!([25, 33, 1, 46, 4, 9, 35, 12, 2, 30, 42, 6, 67, 71, 73, 29, 13, 28, 31, 5, 45, 3]));
+        assert_eq!(resp["rules"], serde_json::to_value(common::rules::MatchRules::default()).unwrap());
+        let rec = matches(&out);
+        assert_eq!((rec.len(), rec[0].game.as_str(), rec[0].mode), (1, "cobalt-1.35", Mode::Teams));
+    }
+
+    /// A search of several games (`docs/design/game-switch.md` §4.2): `games` are the other games it plays.
+    fn search_of(h: &mut Harness, conn: ConnId, u: &MmUser, mode: u8, game: &str, games: &[&str]) -> Vec<Output> {
+        let mut v = h.ticket_json(u, "", mode);
+        v["game"] = json!(game);
+        v["search"]["games"] = json!(games);
+        h.raw(conn, v.to_string().as_bytes())
+    }
+
+    /// The `play-in` a ticket ended with, if it did.
+    fn play_in(out: &[Output], conn: ConnId) -> Option<Value> {
+        sent(out, conn).into_iter().find_map(|m| m.get("playIn").cloned())
+    }
+
+    /// Two searches that both run a game they play meet there as any two of the queue (no switch).
+    #[test]
+    fn a_search_of_several_games_plays_the_game_both_run() {
+        let mut h = Harness::new(default_rules());
+        let u = h.users(2);
+        h.connect(1, 41001);
+        h.connect(2, 41002);
+        assert!(matches(&search_of(&mut h, 1, &u[0], 1, COBALT, &[PPLUS])).is_empty());
+        let out = search_of(&mut h, 2, &u[1], 1, COBALT, &[PEX]);
+        let m = matches(&out);
+        assert_eq!((m.len(), m[0].game.as_str()), (1, "cobalt-1.35"));
+        assert!(play_in(&out, 1).is_none() && play_in(&out, 2).is_none());
+        assert!(h.e.reserved.is_empty());
+    }
+
+    /// `u`'s running game: an online connection on `conn` whose `hello` says it sends `game-alive`.
+    fn running_game(h: &mut Harness, conn: ConnId, u: &MmUser) {
+        h.connect(conn, 40000 + conn as u16);
+        let v = json!({
+            "type": "hello",
+            "user": {"uid": u.uid.to_string(), "playKey": h.secret.derive(u.uid, u.play_key_version)},
+            "appVersion": "3.4.0",
+            "gameAlive": true,
+        });
+        h.raw(conn, v.to_string().as_bytes());
+    }
+
+    /// The game on `conn` runs (`game-alive`).
+    fn game_alive(h: &mut Harness, conn: ConnId) {
+        h.raw(conn, json!({"type": "game-alive"}).to_string().as_bytes());
+    }
+
+    /// u0 searches Cobalt alone; u1 trains in P+ (its game running on connection 10) and searches P+ and Cobalt:
+    /// paired in Cobalt, u1 switches. Connections 3 and up are free.
+    fn switch_to_cobalt(h: &mut Harness, u: &[MmUser]) {
+        for c in 1..=6 {
+            h.connect(c, 41000 + c as u16);
+        }
+        running_game(h, 10, &u[1]);
+        assert!(matches(&h.ticket_of(1, &u[0], "", 1, COBALT)).is_empty());
+        let out = search_of(h, 2, &u[1], 1, PPLUS, &[COBALT]);
+        assert_eq!(play_in(&out, 2).unwrap()["game"], COBALT);
+    }
+
+    /// Found in the game one of them runs: the other's ticket ends with `play-in` (that game's key as it named it,
+    /// its name, the opponent), the one who runs it keeps waiting, held for the other, who then searches there.
+    #[test]
+    fn a_search_of_several_games_found_in_another_game_switches_and_is_held() {
+        let mut h = Harness::new(default_rules());
+        let u = h.users(3);
+        for c in 1..=4 {
+            h.connect(c, 41000 + c as u16);
+        }
+        // u1's game runs (it is on its way to Cobalt while it switches).
+        running_game(&mut h, 10, &u[1]);
+        // u0 trains in Cobalt and searches Cobalt alone; u1 trains in P+ and searches P+ and Cobalt.
+        assert!(matches(&h.ticket_of(1, &u[0], "", 1, COBALT)).is_empty());
+        let out = search_of(&mut h, 2, &u[1], 1, PPLUS, &[COBALT]);
+        assert!(matches(&out).is_empty());
+        let p = play_in(&out, 2).expect("u1 is told to play in Cobalt");
+        assert_eq!(p, json!({"game": COBALT, "name": "Cobalt 1.35", "opponentName": u[0].display_name,
+                             "opponentCode": u[0].connect_code}));
+        assert!(disconnected(&out, 2));
+        assert!(!disconnected(&out, 1), "u0 runs Cobalt: it keeps waiting");
+        assert_eq!(h.e.reserved.get(&u[0].uid).map(|r| (r.partner, r.game.as_str())), Some((u[1].uid, "cobalt-1.35")));
+        // Not a search given up: no `queue_searches` record for u1's ticket.
+        assert!(!out.iter().any(|o| matches!(o, Output::QueueSearch(r) if r.uid == u[1].uid)));
+        // A third Cobalt player does not take u0 meanwhile.
+        assert!(matches(&h.ticket_of(3, &u[2], "", 1, COBALT)).is_empty());
+        // u1's game switched to Cobalt and searches there: the held pair is made.
+        let out = h.ticket_of(4, &u[1], "", 1, COBALT);
+        let m = matches(&out);
+        assert_eq!((m.len(), m[0].game.as_str()), (1, "cobalt-1.35"));
+        assert_eq!(pair_of(&m[0]), pair_key(u[0].uid, u[1].uid));
+        assert!(h.e.reserved.is_empty());
+    }
+
+    /// Two who just played each other, paired in another game once both had waited the rematch hold: the one who
+    /// switched searches on from when its search started, so the pair is made at its ticket in that game, not
+    /// after a second rematch hold.
+    #[test]
+    fn a_rematch_found_in_another_game_is_made_after_the_switch() {
+        let mut h = Harness::new(default_rules());
+        let u = h.users(2);
+        h.connect(1, 41001);
+        h.connect(2, 41002);
+        assert!(matches(&h.ticket_of(1, &u[0], "", 1, COBALT)).is_empty());
+        assert_eq!(matches(&h.ticket_of(2, &u[1], "", 1, COBALT)).len(), 1);
+        h.now += Duration::from_secs(300);
+        h.advance(Duration::ZERO);
+        h.connect(3, 41003);
+        h.connect(4, 41004);
+        // u1 trains in P+ and searches P+ and Cobalt; u0 searches Cobalt alone.
+        assert!(matches(&search_of(&mut h, 3, &u[1], 1, PPLUS, &[COBALT])).is_empty());
+        assert!(matches(&h.ticket_of(4, &u[0], "", 1, COBALT)).is_empty());
+        let out = h.advance(Duration::from_secs(59));
+        assert!(play_in(&out, 3).is_none(), "the rematch hold first");
+        let out = h.advance(Duration::from_secs(1));
+        assert_eq!(play_in(&out, 3).unwrap()["game"], COBALT);
+        // u1's game switches to Cobalt and searches there 10 s later: the pair is made at once.
+        h.now += Duration::from_secs(10);
+        h.connect(5, 41005);
+        let m = matches(&h.ticket_of(5, &u[1], "", 1, COBALT));
+        assert_eq!((m.len(), m[0].game.as_str()), (1, "cobalt-1.35"));
+        assert_eq!(pair_of(&m[0]), pair_key(u[0].uid, u[1].uid));
+    }
+
+    /// A partner whose game closes while it switches holds nobody up: the held player is free at once.
+    #[test]
+    fn a_held_player_is_free_when_the_partners_game_closes() {
+        let mut h = Harness::new(default_rules());
+        let u = h.users(3);
+        switch_to_cobalt(&mut h, &u);
+        h.advance(Duration::from_secs(1));
+        assert!(matches(&h.ticket_of(3, &u[2], "", 1, COBALT)).is_empty(), "u1 is on its way");
+        h.input(Input::Disconnected { conn: 10 });
+        let m = matches(&h.advance(Duration::from_millis(100)));
+        assert_eq!(pair_of(&m[0]), pair_key(u[0].uid, u[2].uid));
+    }
+
+    /// A partner whose game stops running without a word (no `game-alive`, its connection still up) holds the
+    /// other for at most HOLD_ALIVE after its last one.
+    #[test]
+    fn a_held_player_is_free_when_the_partners_game_stops_running() {
+        let mut h = Harness::new(default_rules());
+        let u = h.users(3);
+        switch_to_cobalt(&mut h, &u);
+        assert!(matches(&h.ticket_of(3, &u[2], "", 1, COBALT)).is_empty());
+        game_alive(&mut h, 10);
+        assert!(matches(&h.advance(HOLD_ALIVE - Duration::from_millis(100))).is_empty());
+        let m = matches(&h.advance(Duration::from_millis(100)));
+        assert_eq!(pair_of(&m[0]), pair_key(u[0].uid, u[2].uid));
+    }
+
+    /// A partner whose game runs but does not search holds the other for at most HOLD_ARRIVAL; when it does
+    /// search, it pairs with whoever is there.
+    #[test]
+    fn a_held_player_waits_for_a_running_partner_only_until_it_should_have_searched() {
+        let mut h = Harness::new(default_rules());
+        let u = h.users(4);
+        switch_to_cobalt(&mut h, &u);
+        assert!(matches(&h.ticket_of(3, &u[2], "", 1, COBALT)).is_empty());
+        let mut seen = Vec::new();
+        for _ in 0..9 {
+            game_alive(&mut h, 10);
+            seen.extend(matches(&h.advance(Duration::from_secs(2))));
+        }
+        assert!(seen.is_empty(), "18 s: u1 is still on its way");
+        game_alive(&mut h, 10);
+        let m = matches(&h.advance(Duration::from_secs(2)));
+        assert_eq!(pair_of(&m[0]), pair_key(u[0].uid, u[2].uid));
+        // u1 searches at last: with anyone.
+        h.connect(7, 41007);
+        h.connect(8, 41008);
+        assert!(matches(&h.ticket_of(7, &u[3], "", 1, COBALT)).is_empty());
+        let m = matches(&h.ticket_of(8, &u[1], "", 1, COBALT));
+        assert_eq!(pair_of(&m[0]), pair_key(u[1].uid, u[3].uid));
+    }
+
+    /// A partner that searched and stopped (cancelled) holds nobody up, though its game still runs.
+    #[test]
+    fn a_held_player_is_free_when_the_partner_cancels_its_search() {
+        let mut h = Harness::new(default_rules());
+        let u = h.users(3);
+        switch_to_cobalt(&mut h, &u);
+        // u0 (the one who stayed) leaves; u1 arrives to nobody, and a stranger is paired with it.
+        h.input(Input::Disconnected { conn: 1 });
+        assert!(matches(&h.ticket_of(3, &u[1], "", 1, COBALT)).is_empty());
+        let m = matches(&h.ticket_of(4, &u[2], "", 1, COBALT));
+        assert_eq!(pair_of(&m[0]), pair_key(u[1].uid, u[2].uid));
+    }
+
+    /// The one who stayed cancels and searches again while the other is on its way: held again, the stranger who
+    /// came meanwhile does not take it, and the pair is made when the other arrives.
+    #[test]
+    fn a_held_player_searching_again_is_held_again() {
+        let mut h = Harness::new(default_rules());
+        let u = h.users(3);
+        switch_to_cobalt(&mut h, &u);
+        h.input(Input::Disconnected { conn: 1 });
+        assert!(matches(&h.ticket_of(3, &u[2], "", 1, COBALT)).is_empty());
+        assert!(matches(&h.ticket_of(4, &u[0], "", 1, COBALT)).is_empty(), "u1 is on its way");
+        let m = matches(&h.ticket_of(5, &u[1], "", 1, COBALT));
+        assert_eq!(pair_of(&m[0]), pair_key(u[0].uid, u[1].uid));
+    }
+
+    /// Neither runs the game they meet in: both tickets end with `play-in`, each naming the key it sent.
+    #[test]
+    fn a_search_of_several_games_where_neither_runs_the_game_switches_both() {
+        let mut h = Harness::new(default_rules());
+        let u = h.users(2);
+        for c in 1..=4 {
+            h.connect(c, 41000 + c as u16);
+        }
+        const COBALT_OTHER_BOOT: &str = "Cobalt:76f206408cd31b2404112978161fe302";
+        assert!(matches(&search_of(&mut h, 1, &u[0], 1, PPLUS, &[COBALT])).is_empty());
+        let out = search_of(&mut h, 2, &u[1], 1, PEX, &[COBALT_OTHER_BOOT]);
+        assert_eq!(play_in(&out, 1).unwrap()["game"], COBALT);
+        assert_eq!(play_in(&out, 2).unwrap()["game"], COBALT_OTHER_BOOT);
+        assert!(disconnected(&out, 1) && disconnected(&out, 2));
+        assert!(matches(&h.ticket_of(3, &u[1], "", 1, COBALT_OTHER_BOOT)).is_empty());
+        let m = matches(&h.ticket_of(4, &u[0], "", 1, COBALT));
+        assert_eq!((m.len(), m[0].game.as_str()), (1, "cobalt-1.35"));
+    }
+
+    /// The older search's own game first, then the other's own game, then the older's list.
+    #[test]
+    fn a_search_of_several_games_prefers_the_games_they_run() {
+        let mut h = Harness::new(default_rules());
+        let u = h.users(2);
+        h.connect(1, 41001);
+        h.connect(2, 41002);
+        // Both play P+ and Cobalt; u0 (older) runs P+: P+ it is, so only u1 switches.
+        assert!(matches(&search_of(&mut h, 1, &u[0], 1, PPLUS, &[COBALT])).is_empty());
+        let out = search_of(&mut h, 2, &u[1], 1, COBALT, &[PPLUS]);
+        assert_eq!(play_in(&out, 2).unwrap()["game"], PPLUS);
+        assert!(play_in(&out, 1).is_none());
+        assert_eq!(h.e.reserved.get(&u[0].uid).map(|r| r.game.clone()), Some(String::new()));
+    }
+
+    /// Ranked compares the ratings of the game the pair would play: 500 apart in P+, 50 in Cobalt.
+    #[test]
+    fn a_ranked_search_of_several_games_pairs_by_the_ratings_of_the_game_it_plays() {
+        let mut h = Harness::new(default_rules());
+        let mut u = h.rated(&[1400.0, 1900.0]);
+        for (x, r) in u.iter_mut().zip([1600.0, 1650.0]) {
+            x.mod_ratings.0.insert("cobalt-1.34".into(), (r, 7));
+            h.add(x);
+        }
+        h.connect(1, 41001);
+        h.connect(2, 41002);
+        assert!(matches(&search_of(&mut h, 1, &u[0], 0, PPLUS, &[COBALT])).is_empty());
+        let out = h.ticket_of(2, &u[1], "", 0, COBALT);
+        assert_eq!(play_in(&out, 1).unwrap()["game"], COBALT);
+        assert_eq!(h.e.reserved.get(&u[1].uid).map(|r| r.partner), Some(u[0].uid));
+    }
+
+    /// Games in the list that mm does not know, that do not play the mode, or that are the ticket's own are left
+    /// out (the search goes on with the rest), never a reason to refuse it.
+    #[test]
+    fn a_search_of_several_games_leaves_out_games_it_cannot_play() {
+        let mut h = Harness::new(default_rules());
+        let u = h.users(1);
+        h.connect(1, 41001);
+        // P+Ex has no Ranked; the unknown key and P+ itself are left out: u0 searches P+ alone.
+        let out = search_of(&mut h, 1, &u[0], 0, PPLUS, &["nonsense", PEX, PPLUS]);
+        assert_eq!(sent(&out, 1), vec![json!({"type": "create-ticket-resp"})]);
+        let w = h.e.conns.values().find_map(|c| match &c.state {
+            State::Waiting(w) if w.user.uid == u[0].uid => Some(w.also.clone()),
+            _ => None,
+        });
+        assert_eq!(w, Some(vec![]));
     }
 }

@@ -8,6 +8,7 @@
 #include "Common/CommonPaths.h"
 #include "Common/EnumMap.h"
 #include "Common/FileUtil.h"
+#include "Common/Image.h"
 #include "Common/Profiler.h"
 #include "Common/Timer.h"
 
@@ -88,6 +89,26 @@ void SetUIHooks()
     if (!texture)
       return nullptr;
     texture->Load(0, width, height, width, level->data.data(), sizeof(u32) * width * height);
+    return std::make_unique<IconTexture>(std::move(texture));
+  };
+  // A game switch's picture of the game (the launcher's PNG of it).
+  hooks.make_image = [](const std::string& path) -> std::unique_ptr<BrawlOnline::UI::IconTexture> {
+    std::string file;
+    Common::UniqueBuffer<u8> rgba;
+    u32 width = 0, height = 0;
+    if (!File::ReadFileToString(path, file) ||
+        !Common::LoadPNG(std::span(reinterpret_cast<const u8*>(file.data()), file.size()), &rgba, &width,
+                         &height) ||
+        width == 0 || height == 0)
+    {
+      return nullptr;
+    }
+    TextureConfig tex_config(width, height, 1, 1, 1, AbstractTextureFormat::RGBA8, 0,
+                             AbstractTextureType::Texture_2DArray);
+    std::unique_ptr<AbstractTexture> texture = g_gfx->CreateTexture(tex_config);
+    if (!texture)
+      return nullptr;
+    texture->Load(0, width, height, width, rgba.data(), sizeof(u32) * width * height);
     return std::make_unique<IconTexture>(std::move(texture));
   };
   BrawlOnline::UI::SetHooks(std::move(hooks));
@@ -370,6 +391,9 @@ void OnScreenUI::DrawDebugText()
   BrawlOnline::UI::InputDisplay::Display(m_backbuffer_scale);
   OnlineChatUI::Display(m_backbuffer_scale);
   ReplayOverlayUI::Display(m_backbuffer_scale);
+
+  // A game switch's card (core's Online/GameSwitchKept.h; docs/design/game-switch.md §4.1).
+  OSD::DrawGameSwitchCard();
 
   if (g_ActiveConfig.bOverlayProjStats)
     g_stats.DisplayProj();

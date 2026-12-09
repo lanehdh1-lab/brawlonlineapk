@@ -30,6 +30,7 @@ import subprocess
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
+from . import paths
 from .instance import DolphinInstance, InstanceError
 
 LINKED_FILES = ("WiiCompiled.exe", "WiiCompiled", "cacert.pem", "dsp_coef.bin", "initial_pipeline_cache.db",
@@ -143,13 +144,23 @@ def _mute(config: Path) -> None:
     config.write_text(test_config(config.read_text(encoding="utf-8")), encoding="utf-8")
 
 
+def boot_file_game_config(boot: bytes) -> bytes | None:
+    """A USB Loader GX-based launcher's built-in gameconfig.txt text (emissary/launch.ts bootFileGameConfig)."""
+    m = re.search(rb"RSB[A-Z?][0-9?]{2}:\r?\ncodeliststart\s*=\s*[0-9A-Fa-f]{8}[\r\n\x20-\x7e]*", boot)
+    return m.group(0).rstrip() + b"\r\n" if m else None
+
+
 class RecompInstance(DolphinInstance):
     """DolphinInstance's user folder and harness client, EmissaryRecomp's game."""
 
     def __init__(self, name: str = "instance", **kw: Any):
         kw.pop("exe", None)
-        kw.setdefault("boot", None)
-        super().__init__(name, exe=os.devnull, **kw)
+        # The launcher a Dolphin would boot ("offline", the harness's default, or "netplay"): the
+        # recomp boots none, and plays that launcher's codeset with its file as the build's boot
+        # (_card_codes, boot_file), so it is the same build as a Dolphin booted the same way.
+        boot = kw.pop("boot", "offline")
+        self.game_boot = "netplay" if boot == "netplay" else "offline"
+        super().__init__(name, exe=os.devnull, boot=None, **kw)
         self.wsl = wsl_build() if runs_in_wsl(name) else None
         self.build = recomp_build()
         if self.build is None and self.wsl is None:
@@ -180,7 +191,52 @@ class RecompInstance(DolphinInstance):
         card = self._need_dir() / "Wii" / "sd.raw"
         if card.exists():
             _link(card, ud / "sd.raw")
+            self._card_codes(card, ud / "Codes")
         return d
+
+    def _card_codes(self, card: Path, codes: Path) -> None:
+        """The card's codeset as the program's codes, as the launcher installs them
+        (emissary/launch.ts: the netplay one): P+'s folder, or a mod's (PPHARNESS_MOD_FOLDER, from
+        the template's build.json); NETPLAY.GCT for a netplay boot, RSBE01.GCT (the Offline
+        Launcher's) for the harness's default offline one. A card without it keeps the build's
+        own Codes."""
+        folder = os.environ.get("PPHARNESS_MOD_FOLDER") or "Project+"
+        gct_name = "NETPLAY.GCT" if self.game_boot == "netplay" else "RSBE01.GCT"
+        import sys
+        sdcard = str(paths.workspace_root() / "tools" / "sdcard")
+        if sdcard not in sys.path:
+            sys.path.insert(0, sdcard)
+        from fat32 import Fat32  # type: ignore[import-not-found]
+        codes.mkdir(exist_ok=True)
+        with open(card, "rb") as f:
+            fat = Fat32(f)
+            try:
+                gct = fat.read_file(f"/{folder}/{gct_name}")
+            except FileNotFoundError:
+                return
+            gc = None
+            # The loader settings as the launcher finds them (emissary/launch.ts netplayGeckoConfigOf): the
+            # folder's gc.txt, the card's /gameconfig.txt, then the boot file's own (vBrawl V4's card has none).
+            for name in (f"/{folder}/gc.txt", "/gameconfig.txt"):
+                try:
+                    gc = fat.read_file(name)
+                    break
+                except FileNotFoundError:
+                    pass
+        if gc is None:
+            boot = self.boot_file()
+            gc = boot_file_game_config(boot.read_bytes()) if boot else None
+        if gc is None:
+            return
+        (codes / "RSBE01.gct").write_bytes(gct)
+        (codes / "gc.txt").write_bytes(gc)
+
+    def boot_file(self) -> Path | None:
+        """The file a Dolphin boots for this game (P+'s launcher, or a mod's own: paths'
+        NETPLAY_LAUNCHER / OFFLINE_LAUNCHER in the user folder, as game_boot), which the core names
+        the game's build by (BRAWL_ONLINE_BOOT_FILE, docs/design/pplus-mods.md section 2)."""
+        f = self._need_dir() / (paths.NETPLAY_LAUNCHER if self.game_boot == "netplay" else paths.OFFLINE_LAUNCHER)
+        return f if f.exists() else None
 
     def close_window(self) -> int:
         """Closes the recomp's window as its X does (WM_CLOSE to the process's visible top-level
@@ -316,6 +372,9 @@ class RecompInstance(DolphinInstance):
         d = self.create()
         if self.wsl is None:
             self._prepare_recomp()
+        boot = self.boot_file()
+        if boot is not None:
+            self.env["BRAWL_ONLINE_BOOT_FILE"] = wsl_path(boot) if self.wsl is not None else str(boot)
         self.env.update({
             "BRAWL_ONLINE_CORE": str(d),
             "BRAWL_SD_VOLATILE_WRITES": "1",

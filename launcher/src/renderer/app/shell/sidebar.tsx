@@ -23,6 +23,7 @@ import { BugReportButton } from "@/app/header/bug_report/bug_report_button";
 import { HeaderMessages } from "@/app/header/header.messages";
 import { useLauncherUpdate } from "@/app/header/play_button/launcher_update";
 import { LauncherUpdateButton, UpdatingButton } from "@/app/header/play_button/play_button";
+import { PlayButtonMessages } from "@/app/header/play_button/play_button.messages";
 import { StartGameOfflineDialog } from "@/app/header/start_game_offline_dialog";
 import { UserMenu } from "@/app/header/user_menu/user_menu";
 import { DiscordIcon } from "@/components/discord_icon";
@@ -34,6 +35,7 @@ import hintStyles from "@/lib/emissary/emissary_hint.module.css";
 import { useEmissary } from "@/lib/emissary/use_emissary";
 import { useEmissaryHintGlows } from "@/lib/emissary/use_emissary_hint";
 import { useEmissaryUpdate } from "@/lib/emissary/use_emissary_update";
+import { useGames } from "@/lib/games/use_games";
 import { useAccount } from "@/lib/hooks/use_account";
 import { useAppUpdate } from "@/lib/hooks/use_app_update";
 import { useLocalStorage } from "@/lib/hooks/use_local_storage";
@@ -84,8 +86,7 @@ export type NavItem = {
  * tooltips, the player's stock icon in the card's box, and the tools one under another. In a window too short for
  * that column the tools are one menu button whose popup rolls up over everything with the five in it; the bottom
  * group (the arrows, the search, the card, the tools) always shows and only the pages' icons scroll, faded where they
- * are cut off (Sarah's board: "at smaller vertical heights, replace it with a menu button that rolls up a vertical pop
- * up over everything that has the 5 buttons in it").
+ * are cut off (at smaller heights a menu button opens a vertical pop-up over everything with the 5 buttons).
  */
 export const Sidebar = ({ items }: { items: readonly NavItem[] }) => {
   const openLogin = useLoginModal((store) => store.openModal);
@@ -258,8 +259,7 @@ const useFoldedFit = (folded: boolean) => {
 
 /**
  * Settings, Theme Color, Report a bug, Discord and the bell; in a column (folded, or the folded menu's popup) the other
- * way up, the bell on top and Settings at the bottom (Sarah's board: "flip the order. settings on the bottom, notifs on
- * top").
+ * way up, the bell on top and Settings at the bottom.
  */
 const Tools = ({ placement, openSettings }: { placement?: "right"; openSettings: () => void }) => {
   // Settings glows until Add-ons has been seen, the first step of EmissaryRecomp's hint (use_emissary_hint.ts).
@@ -390,6 +390,7 @@ const SetupStatus = ({ onClick, folded }: { onClick: () => void; folded: boolean
     return 0;
   }, [installProgress]);
   const settingUp = installStatus === DolphinStatus.DOWNLOADING && installProgress?.phase !== undefined;
+  const gameJob = useSwitchedGameDownload();
   if (launcherUpdate && !settingUp) {
     return (
       <div className={styles.status}>
@@ -402,6 +403,17 @@ const SetupStatus = ({ onClick, folded }: { onClick: () => void; folded: boolean
     return (
       <div className={styles.status} data-testid="emissary-update-status">
         {folded ? <LauncherUpdateRing update={emissaryUpdate} /> : <LauncherUpdateButton {...emissaryUpdate} />}
+      </div>
+    );
+  }
+  if (gameJob && !settingUp) {
+    return (
+      <div className={styles.status} data-testid="game-download-status">
+        {folded ? (
+          <SetupRing phase={undefined} fillPercent={gameJob.fill} name={gameJob.label} />
+        ) : (
+          <UpdatingButton onClick={onClick} fillPercent={gameJob.fill} label={gameJob.label} />
+        )}
       </div>
     );
   }
@@ -418,6 +430,28 @@ const SetupStatus = ({ onClick, folded }: { onClick: () => void; folded: boolean
     </div>
   );
 };
+
+/**
+ * The download of a catalog game running (online_game_sync.tsx's of the switched-to mod, a chip's, the Games page's):
+ * its label by the catalog's short name ("Downloading Cobalt X") and how full; null while none runs. Any game's, not
+ * only the switched-to one's: main runs one download at a time, and the switched game's waiting behind another
+ * showed nothing at all.
+ */
+function useSwitchedGameDownload(): { label: string; fill: number } | null {
+  const job = useGames((s) => s.state?.job ?? null);
+  const name = useGames((s) => s.state?.games.find((e) => e.game.id === job?.id)?.game.name);
+  if (!job) {
+    return null;
+  }
+  const shown = name ?? job.id;
+  const label =
+    job.phase === "check"
+      ? PlayButtonMessages.checkingGame(shown)
+      : job.phase === "unpack"
+      ? PlayButtonMessages.unpackingGame(shown)
+      : PlayButtonMessages.downloadingGame(shown);
+  return { label, fill: job.total > 0 ? Math.min(1, job.done / job.total) : 0 };
+}
 
 /**
  * EmissaryRecomp's download or its game files' extraction while Play plays with it (Settings > Game), as P+'s first

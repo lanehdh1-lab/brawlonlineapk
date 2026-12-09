@@ -64,6 +64,10 @@ class MockReplayClient implements ReplayService {
     return;
   }
 
+  async versionCounts() {
+    return [];
+  }
+
   @delayAndMaybeError(SHOULD_ERROR)
   async findReplaysForMatches(_matchIds: string[], _folders: string[]): Promise<Record<string, MatchReplay[]>> {
     return {};
@@ -113,7 +117,7 @@ class MockReplayClient implements ReplayService {
     return () => void 0;
   }
 
-  onStatsPageRequest(_handle: (filePath: string) => void): () => void {
+  onStatsPageRequest(_handle: (filePath: string, play?: boolean) => void): () => void {
     return () => void 0;
   }
 }

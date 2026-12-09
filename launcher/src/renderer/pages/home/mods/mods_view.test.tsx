@@ -107,15 +107,16 @@ describe("ModsView", () => {
     expect(p.onAddBuild).toHaveBeenCalled();
   });
 
-  it("creates a room with the picked game; one code box joins by code", () => {
-    const p = props({ builds: [minus], running: false, status: null }, { onCreate: vi.fn(), onPlay: vi.fn() });
-    const { getByTestId, getAllByLabelText } = render(<ModsView {...p} />);
+  it("creates a room with the picked game, which has no Play; one code box joins by code", () => {
+    const p = props({ builds: [minus], running: false, status: null }, { onCreate: vi.fn() });
+    const { getByTestId, getAllByLabelText, queryByTestId } = render(<ModsView {...p} />);
     // The only game is the picked one: its name is the panel's.
     expect(within(getByTestId("game-panel")).getByText(minus.name)).toBeTruthy();
     fireEvent.click(getByTestId("game-create"));
     expect(p.onCreate).toHaveBeenCalledWith(expect.objectContaining({ build: minus }), true);
-    fireEvent.click(getByTestId("game-play"));
-    expect(p.onPlay).toHaveBeenCalledWith(expect.objectContaining({ build: minus }));
+    // Rooms only (2026-12-07): no Play for other games.
+    expect(queryByTestId("game-play")).toBeNull();
+    expect(queryByTestId("game-download-button")).toBeNull();
     // One box, by the public rooms (not one per game).
     const boxes = getAllByLabelText(Messages.roomCode());
     expect(boxes).toHaveLength(1);
@@ -132,9 +133,9 @@ describe("ModsView", () => {
     expect(p.onCreate).toHaveBeenCalledWith(expect.objectContaining({ build: minus }), false);
   });
 
-  it("sets Create room public or private with the switch in the rooms' bar, and Play does not read it", () => {
+  it("sets Create room public or private with the switch in the rooms' bar", () => {
     localStorage.setItem("MODS_HOST_PUBLIC", "true");
-    const p = props({ builds: [minus], running: false, status: null }, { onCreate: vi.fn(), onPlay: vi.fn() });
+    const p = props({ builds: [minus], running: false, status: null }, { onCreate: vi.fn() });
     const { getByTestId, getByText } = render(<ModsView {...p} />);
     expect(getByText(Messages.publicRooms())).toBeTruthy();
     const toggle = getByTestId("create-public").querySelector("input") as HTMLInputElement;
@@ -144,9 +145,6 @@ describe("ModsView", () => {
     expect(localStorage.getItem("MODS_HOST_PUBLIC")).toBe("false");
     fireEvent.click(getByTestId("game-create"));
     expect(p.onCreate).toHaveBeenCalledWith(expect.objectContaining({ build: minus }), false);
-    fireEvent.click(getByTestId("game-play"));
-    expect(p.onPlay).toHaveBeenCalledWith(expect.objectContaining({ build: minus }));
-    expect((p.onPlay as ReturnType<typeof vi.fn>).mock.calls[0]).toHaveLength(1);
   });
 
   it("picks a game from the sidebar, and remembers the pick", () => {
@@ -180,7 +178,7 @@ describe("ModsView", () => {
     // Most recent: the game last played from here.
     fireEvent.click(getByLabelText(Messages.orderRecent()));
     fireEvent.click(within(getByTestId("games-rail")).getByText(minus.name));
-    fireEvent.click(getByTestId("game-play"));
+    fireEvent.click(getByTestId("game-create"));
     expect(names()).toEqual(["game:z", "game:minus", "game:a"]);
   });
 
@@ -216,7 +214,6 @@ describe("ModsView", () => {
       {
         games: { catalog: "ready", coversUrl: "https://s/covers/", games: [entry], job: null, error: null },
         publicRooms: { kind: "ready", rooms },
-        onPlay: vi.fn(),
         onDownload: vi.fn(),
         onInstallAndJoin: vi.fn(),
       },
@@ -228,12 +225,11 @@ describe("ModsView", () => {
     expect(within(row).getByText("2.0 GB")).toBeTruthy();
     fireEvent.click(row);
     expect(getByTestId("game-status").textContent).toBe("2.0 GB");
-    // Download in Play's place: the download alone, no search.
+    // Download: the download alone.
     expect(queryByTestId("game-play")).toBeNull();
     expect(getByTestId("game-download-button").textContent).toBe(Messages.download());
     fireEvent.click(getByTestId("game-download-button"));
     expect(p.onDownload).toHaveBeenCalledWith(expect.objectContaining({ key: "catalog:rex", entry }));
-    expect(p.onPlay).not.toHaveBeenCalled();
     // Its room is not greyed out: Join downloads the game first.
     fireEvent.click(getByText("Dee's room"));
     expect(p.onInstallAndJoin).toHaveBeenCalledWith(rooms[0], entry);
@@ -434,7 +430,6 @@ describe("ModsView", () => {
     const { getByText, getByTestId } = render(<ModsView {...p} />);
     expect(getByText(Messages.checking(42))).toBeTruthy();
     expect((getByTestId("game-create") as HTMLButtonElement).disabled).toBe(true);
-    expect((getByTestId("game-play") as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("shows a check whose share is not known (DolphinTool on a compressed disc) without a percentage", () => {
@@ -455,6 +450,14 @@ describe("ModsView", () => {
     );
     const { getByText, queryByText } = render(<ModsView {...p} />);
     expect(getByText(Messages.checking(10))).toBeTruthy();
+    expect(queryByText(Messages.openingRoom())).toBeNull();
+  });
+
+  it("says the room is opening, not Dolphin, until Dolphin's room file says the room", () => {
+    // A lobby's Dolphin opens no window before the host's Start (board card, 2026-12-08).
+    const p = props({ builds: [minus], running: true, status: null });
+    const { getByText, queryByText } = render(<ModsView {...p} />);
+    expect(getByText(Messages.openingRoom())).toBeTruthy();
     expect(queryByText(Messages.opening())).toBeNull();
   });
 
@@ -473,9 +476,8 @@ describe("ModsView", () => {
     expect(p.onRequest).toHaveBeenCalledWith({ op: "slot", slot: 3, open: false });
     fireEvent.click(getByText(Messages.leave()));
     expect(p.onRequest).toHaveBeenCalledWith({ op: "leave" });
-    // Create room and Play are off while Dolphin runs a room.
+    // Create room is off while Dolphin runs a room.
     expect((getByTestId("game-create") as HTMLButtonElement).disabled).toBe(true);
-    expect((getByTestId("game-play") as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("moves the room's public switch at the click, before the room file says it", () => {
@@ -641,7 +643,7 @@ describe("ModsView", () => {
   });
 
   it("names a room's players over its count", async () => {
-    // Sarah's board, 2026-12-04: "let me hover this to see the names of the people in the room".
+    // 2026-12-04: hovering the count shows the names of the room's players.
     const p = props(
       { builds: [minus], running: false, status: null },
       {
@@ -721,7 +723,7 @@ describe("ModsView", () => {
   });
 
   it("says which game joins a room, and asks first when that is only a guess (Joins with)", async () => {
-    // Sarah's board, 2026-11-01: a REX room offered as "Start Dolphin with Project+ v3.2.1".
+    // 2026-11-01: a REX room offered as "Start Dolphin with Project+ v3.2.1".
     const disc = "d".repeat(40);
     const card = "5".repeat(64);
     const roomHash = "a".repeat(64);
@@ -848,7 +850,7 @@ describe("ModsView", () => {
   });
 
   it("joins a room of the plain disc with the disc of a game with a card, no SD card chip", () => {
-    // Sarah's board, 2026-10-30: "SD card: - x" on a plain Brawl room for a player with only P+.
+    // 2026-10-30: "SD card: - x" on a plain Brawl room for a player with only P+.
     const disc = "d".repeat(40);
     const plainHash = "a".repeat(64);
     const pplus: ModBuild = {
@@ -956,7 +958,7 @@ describe("ModsView", () => {
       builtIn: true,
       parts: { disc: "d".repeat(40), launcher: "l".repeat(64), sd: true, sdCard: "c".repeat(64) },
     };
-    // Only its whole-machine rooms count, not Unranked (Sarah's board, 2026-12-02: "count only whole machine players").
+    // Only its whole-machine rooms count, not Unranked.
     const of = { hash: pplus.hash!, name: pplus.name, disc: pplus.parts!.disc, sd: pplus.parts!.sdCard ?? "" };
     const rooms = [
       { code: "PPA1", build: of, hostName: "Dee", players: 1, open: 2 },
@@ -964,15 +966,13 @@ describe("ModsView", () => {
     ];
     const p = props(
       { builds: [pplus], running: false, status: null },
-      { publicRooms: { kind: "ready", rooms }, onPlay: vi.fn(), onCreate: vi.fn() },
+      { publicRooms: { kind: "ready", rooms }, onCreate: vi.fn() },
     );
     const { getByText, getByLabelText, getByTestId, queryByText } = render(<ModsView {...p} />);
-    // No words of ours under its name (Sarah's board, 2026-12-02: "we can get rid of that text").
+    // No words of ours under its name.
     expect(getByTestId("game-panel").textContent).not.toMatch(/Emissary/);
-    expect(getByTestId("game-status").textContent).toBe("1 in queue · 2 in game");
-    // Its Play is a search of its rooms and Create room opens a room of it, as for any game.
-    fireEvent.click(getByTestId("game-play"));
-    expect(p.onPlay).toHaveBeenCalledWith(expect.objectContaining({ pplus: true }));
+    expect(getByTestId("game-status").textContent).toBe("3 in game");
+    // Create room opens a room of it, as for any game.
     fireEvent.click(getByTestId("game-create"));
     expect(p.onCreate).toHaveBeenCalledWith(expect.objectContaining({ pplus: true }), true);
     fireEvent.click(getByLabelText(Messages.edit()));

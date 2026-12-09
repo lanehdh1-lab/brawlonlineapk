@@ -20,7 +20,7 @@ use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use chrono::{DateTime, Utc};
-use common::ranked::{self, GameReport, Timing, HIGH_PING_NOT_PLAYED, LEFT_BEFORE_STAGE_SELECT};
+use common::ranked::{self, GameReport, Leave, LeaveReport, Timing, HIGH_PING_NOT_PLAYED, LEFT_BEFORE_STAGE_SELECT};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -141,18 +141,20 @@ pub fn room_wins(players: &[Uuid], games: &BTreeMap<u32, BTreeMap<Uuid, u32>>) -
 
 /// Games won per player, in the order of `players`: [`ranked::resolve`]'s count for a ranked
 /// set (the rules that settle it, without what mm saw: a lone report counts after the grace
-/// period here), [`ranked::count_wins`] for the other modes.
+/// period here, or at once when the other player's game said it left: `leaves`),
+/// [`ranked::count_wins`] for the other modes.
 pub fn wins(
     mode: i16,
     players: &[Uuid],
     created: DateTime<Utc>,
     games: &[GameReport],
+    leaves: &[LeaveReport],
     now: DateTime<Utc>,
     timing: Timing,
 ) -> Vec<u32> {
     if mode == MODE_RANKED {
         if let Ok(p) = <[Uuid; 2]>::try_from(players) {
-            return ranked::resolve(p, created, games, &[], &Default::default(), now, timing).wins().to_vec();
+            return ranked::resolve(p, created, games, leaves, &Default::default(), now, timing).wins().to_vec();
         }
     }
     ranked::count_wins(players, games)
@@ -287,6 +289,10 @@ pub struct MatchItem {
     pub end_reason: Option<String>,
     /// A room's game: the room; null for the other modes.
     pub room: Option<MatchRoom>,
+    /// The build of the game it was played on when that is a mod of P+ (mm's id: `cobalt-1.34`):
+    /// its characters and stages are that build's, not P+'s. Absent for P+.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub game: String,
     /// A 2v2 match: its rated games (each player's `wins` are the ones their team won). Absent for
     /// the other modes.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -322,6 +328,7 @@ struct Row {
     ruleset_version: Option<i32>,
     room_set_id: Option<String>,
     room_set_best_of: Option<i16>,
+    game: String,
 }
 
 /// One page of `uid`'s matches older than `before` (newest first); with `players`, only those
@@ -343,7 +350,7 @@ pub async fn matches(
     let sql = format!(
         "SELECT m.match_id, m.mode, m.created_at, m.status, m.players, m.winner, m.end_reason,
                 m.room_code, m.room_mode, m.ports, m.teams, m.ruleset_code, m.ruleset_name, m.ruleset_version,
-                m.room_set_id, m.room_set_best_of
+                m.room_set_id, m.room_set_best_of, m.game
            FROM mm_matches m
           WHERE m.players @> ARRAY[$1]::uuid[]{}
             AND m.players @> $5::uuid[]
@@ -381,6 +388,20 @@ pub async fn matches(
     .bind(&ids)
     .fetch_all(&mut *tx)
     .await?;
+    // Ranked: each player's own "left" (a lone report of the other's counts at once, as in the
+    // settle; bug report #519).
+    let ranked_ids: Vec<&str> = rows.iter().filter(|r| r.mode == MODE_RANKED).map(|r| r.match_id.as_str()).collect();
+    let lefts: Vec<(String, Uuid, DateTime<Utc>, bool)> = if ranked_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as(
+            "SELECT match_id, reporter, created_at, before_stage_select FROM leave_reports
+              WHERE match_id = ANY($1) AND kind = 'left'",
+        )
+        .bind(&ranked_ids)
+        .fetch_all(&mut *tx)
+        .await?
+    };
     let room_ids: Vec<&str> = rows.iter().filter(|r| r.mode == MODE_ROOM).map(|r| r.match_id.as_str()).collect();
     let room_reports: Vec<(String, i32, Uuid, Option<serde_json::Value>)> = if room_ids.is_empty() {
         Vec::new()
@@ -407,43 +428,57 @@ pub async fn matches(
             .bind(&ids)
             .fetch_all(&mut *tx)
             .await?;
-    // Each player's rank as the match was made: their last rating change before it.
-    let (mut seat_matches, mut seat_uids, mut seat_times) = (vec![], vec![], vec![]);
+    // Each player's rank as the match was made: their last rating change before it, in the
+    // match's game (a mod's Ranked has ranks of its own).
+    let (mut seat_matches, mut seat_uids, mut seat_times, mut seat_games) = (vec![], vec![], vec![], vec![]);
     for r in &rows {
         for p in &r.players {
             seat_matches.push(r.match_id.clone());
             seat_uids.push(*p);
             seat_times.push(r.created_at);
+            seat_games.push(r.game.clone());
         }
     }
     let ranks: Vec<(String, Uuid, Option<i16>)> = sqlx::query_as(
         "SELECT s.match_id, s.uid, e.rank_after
-           FROM unnest($1::text[], $2::uuid[], $3::timestamptz[]) AS s (match_id, uid, at)
+           FROM unnest($1::text[], $2::uuid[], $3::timestamptz[], $4::text[]) AS s (match_id, uid, at, game)
            JOIN LATERAL (SELECT rank_after FROM rating_events
-                          WHERE uid = s.uid AND created_at < s.at
+                          WHERE uid = s.uid AND game = s.game AND created_at < s.at
                           ORDER BY created_at DESC LIMIT 1) e ON true",
     )
     .bind(&seat_matches)
     .bind(&seat_uids)
     .bind(&seat_times)
+    .bind(&seat_games)
     .fetch_all(&mut *tx)
     .await?;
     let mut uids: Vec<Uuid> = rows.iter().flat_map(|r| r.players.iter().copied()).collect();
     uids.sort();
     uids.dedup();
-    let users: Vec<(Uuid, String, Option<String>, i32)> = sqlx::query_as(
-        "SELECT u.uid, u.display_name, u.connect_code, coalesce(r.sets_played, 0)
-           FROM users u LEFT JOIN ratings r ON r.uid = u.uid
-          WHERE u.uid = ANY($1)",
-    )
-    .bind(&uids)
-    .fetch_all(&mut *tx)
-    .await?;
+    let users: Vec<(Uuid, String, Option<String>)> =
+        sqlx::query_as("SELECT uid, display_name, connect_code FROM users WHERE uid = ANY($1)")
+            .bind(&uids)
+            .fetch_all(&mut *tx)
+            .await?;
+    // Rated sets by player and game: a rating change shows once its player placed in that game.
+    let sets: HashMap<(Uuid, String), i32> =
+        sqlx::query_as::<_, (Uuid, String, i32)>("SELECT uid, game, sets_played FROM ratings WHERE uid = ANY($1)")
+            .bind(&uids)
+            .fetch_all(&mut *tx)
+            .await?
+            .into_iter()
+            .map(|(u, g, n)| ((u, g), n))
+            .collect();
     tx.commit().await?;
 
     let mut games: HashMap<String, Vec<GameReport>> = HashMap::new();
     for (id, g, reporter, winner, at) in reports {
         games.entry(id).or_default().push(GameReport { game_index: g.max(0) as u32, reporter, winner, at });
+    }
+    let mut leaves: HashMap<String, Vec<LeaveReport>> = HashMap::new();
+    for (id, reporter, at, before_stage_select) in lefts {
+        let l = LeaveReport { reporter, kind: Leave::Left, at, before_stage_select, early: None, cause: None };
+        leaves.entry(id).or_default().push(l);
     }
     let mut place_reports: HashMap<String, Vec<(u32, Uuid, serde_json::Value)>> = HashMap::new();
     for (id, g, reporter, players) in room_reports {
@@ -456,8 +491,8 @@ pub async fn matches(
     let ranks: HashMap<(String, Uuid), Option<i16>> = ranks.into_iter().map(|(m, u, r)| ((m, u), r)).collect();
     let events: HashMap<(String, Uuid), (f64, f64)> =
         events.into_iter().map(|(id, u, before, after)| ((id, u), (before, after))).collect();
-    let users: HashMap<Uuid, (String, Option<String>, bool)> =
-        users.into_iter().map(|(u, name, code, sets)| (u, (name, code, ranked::placed(sets.max(0) as u32)))).collect();
+    let users: HashMap<Uuid, (String, Option<String>)> =
+        users.into_iter().map(|(u, name, code)| (u, (name, code))).collect();
 
     let matches = rows
         .into_iter()
@@ -481,7 +516,9 @@ pub async fn matches(
             } else if let Some((wins, _)) = &twos {
                 wins.clone()
             } else {
-                wins(r.mode, &r.players, r.created_at, games.get(&r.match_id).map_or(&[], Vec::as_slice), now, timing)
+                let games = games.get(&r.match_id).map_or(&[][..], Vec::as_slice);
+                let leaves = leaves.get(&r.match_id).map_or(&[][..], Vec::as_slice);
+                wins(r.mode, &r.players, r.created_at, games, leaves, now, timing)
             };
             let last = places.values().next_back();
             // The room's slots and teams, one per player.
@@ -493,7 +530,13 @@ pub async fn matches(
                 .enumerate()
                 .map(|(i, (p, wins))| {
                     // A deleted account keeps its rating changes, as before.
-                    let (name, code, placed) = users.get(p).cloned().unwrap_or((String::new(), None, true));
+                    let (name, code, placed) = match users.get(p) {
+                        Some((name, code)) => {
+                            let n = sets.get(&(*p, r.game.clone())).copied().unwrap_or(0);
+                            (name.clone(), code.clone(), ranked::placed(n.max(0) as u32))
+                        }
+                        None => (String::new(), None, true),
+                    };
                     let rated = events.get(&(r.match_id.clone(), *p)).copied();
                     let event = rated.filter(|_| placed);
                     MatchPlayer {
@@ -541,6 +584,7 @@ pub async fn matches(
                 winner: r.winner,
                 end_reason: r.end_reason,
                 room,
+                game: r.game,
                 games: twos.map(|(_, games)| games),
             }
         })
@@ -810,10 +854,20 @@ mod tests {
         let lone = [GameReport { game_index: 1, reporter: p[0], winner: Some(p[0]), at: t0 }];
         let timing = Timing::default();
         // Ranked: a lone report waits for the grace period.
-        assert_eq!(wins(0, &p, t0, &lone, t0, timing), vec![0, 0]);
-        assert_eq!(wins(0, &p, t0, &lone, t0 + timing.report_grace, timing), vec![1, 0]);
+        assert_eq!(wins(0, &p, t0, &lone, &[], t0, timing), vec![0, 0]);
+        assert_eq!(wins(0, &p, t0, &lone, &[], t0 + timing.report_grace, timing), vec![1, 0]);
+        // Or not, when the other player's game said it left (bug report #519).
+        let left = [LeaveReport {
+            reporter: p[1],
+            kind: Leave::Left,
+            at: t0,
+            before_stage_select: false,
+            early: None,
+            cause: None,
+        }];
+        assert_eq!(wins(0, &p, t0, &lone, &left, t0, timing), vec![1, 0]);
         // Unranked and Direct count it at once.
-        assert_eq!(wins(1, &p, t0, &lone, t0, timing), vec![1, 0]);
-        assert_eq!(wins(2, &p, t0, &lone, t0, timing), vec![1, 0]);
+        assert_eq!(wins(1, &p, t0, &lone, &[], t0, timing), vec![1, 0]);
+        assert_eq!(wins(2, &p, t0, &lone, &[], t0, timing), vec![1, 0]);
     }
 }

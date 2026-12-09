@@ -2,14 +2,13 @@ import type { EmissaryStatus } from "@dolphin/emissary/types";
 
 export const AddonsSettingsMessages = {
   emissary: () => "EmissaryRecomp",
-  // Its short name: Home's version line and the sidebar's update (Sarah's board, 2026-12-01: "it should also say
-  // "Emissary", not "EmissaryRecomp"").
+  // Its short name: Home's version line and the sidebar's update.
   emissaryShort: () => "Emissary",
   beta: () => "BETA",
   by: () => "by",
   // Sarah's words (board, 2026-11-24).
   emissaryDescription: () =>
-    'Play P+ as a native PC program instead of Dolphin. Uses Brawl Online\'s netcode, you can cross-play with Dolphin players. "Other Games" rooms still use Dolphin.',
+    'Play P+ as a native PC program instead of Dolphin. Uses Brawl Online\'s netcode, you can cross-play with Dolphin players. "Games" rooms still use Dolphin.',
   madeBy: () => "Made by",
   // The card's "Play Project+ with" Dolphin | EmissaryRecomp bar: Settings > Game's choice, right = EmissaryRecomp.
   playWithEmissaryOn: () => "EmissaryRecomp",
@@ -27,6 +26,7 @@ export const AddonsSettingsMessages = {
   openFolder: () => "Open folder",
   autoUpdate: () => "Update automatically",
   noOnline: () => "This release can't play online yet: Play uses Dolphin until an update can.",
+  noMods: () => "This release can't play mods of Project+ online yet: they play in Dolphin until an update can.",
   // Play with EmissaryRecomp chosen, but Dolphin played: why (its state, or its update's error).
   usingDolphin: (why: string) => `EmissaryRecomp: ${why} Using Dolphin.`,
   chooseDisc: () => "Choose disc image",

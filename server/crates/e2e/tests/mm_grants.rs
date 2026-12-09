@@ -121,6 +121,8 @@ async fn mm_queries_work_as_pp_mm() {
     assert_eq!((room_game.mode, room_game.is_host), (3, a));
     assert_eq!((room_game.players.as_slice(), room_game.room_code.as_deref()), (&[a, b][..], Some("ABCD")));
     assert!((0..60_000).contains(&room_game.age_ms), "{}", room_game.age_ms);
+    // (with its build of the game: 0055_mm_reads_match_game.sql; P+'s is empty)
+    assert_eq!(room_game.game, "");
     assert!(recent.iter().any(|m| m.match_id.starts_with("mode.ranked-grants-") && m.room_code.is_none()));
 
     // Chat (0006_chat.sql): identity keys recorded (again, and pruned past 20), read, a report
@@ -225,8 +227,17 @@ async fn mm_queries_work_as_pp_mm() {
         .unwrap();
     assert_eq!(db::take_saved_rooms(&pool, within).await.unwrap(), None);
 
-    // A queue search that ended (0031, `pp-admin stats`): written, never read back.
-    let search = db::QueueSearchRecord { uid: a, mode: "unranked", waited_ms: 20_000, matched: true, requeue: false };
+    // A queue search that ended (0031, `pp-admin stats`), with its game (0060): written, never
+    // read back.
+    let search = db::QueueSearchRecord {
+        uid: a,
+        mode: "unranked",
+        waited_ms: 20_000,
+        matched: true,
+        requeue: false,
+        game: "cobalt-1.34".into(),
+        ladder: "cobalt".into(),
+    };
     db::record_queue_search(&pool, &search).await.unwrap();
     let err = sqlx::query("SELECT waited_ms FROM queue_searches").execute(&pool).await.unwrap_err();
     assert!(err.to_string().contains("permission denied"), "{err}");

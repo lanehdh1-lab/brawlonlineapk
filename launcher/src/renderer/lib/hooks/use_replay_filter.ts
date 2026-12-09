@@ -1,3 +1,4 @@
+import { gameFilterOf } from "@common/game_stages";
 import type { ReplayFilter } from "@database/filters/types";
 import type { ReplayPlayer } from "@replays/types";
 import { create } from "zustand";
@@ -24,6 +25,11 @@ export const useReplayFilter = create(
       sortBy: ReplaySortOption.DATE,
       sortDirection: SortDirection.DESC,
       hideShortGames: true,
+      /**
+       * The games whose replays are left out (mm's ids: the Replays page's unticked game chips). Kept as the ones
+       * left out, so a game new to the folder is listed, and a replay of a build no game names is never left out.
+       */
+      hiddenGames: [] as string[],
     },
     (set) => ({
       setSearchText: (text: string) => set((s) => ({ text, searchText: composeSearch(s.players, text) })),
@@ -31,6 +37,7 @@ export const useReplayFilter = create(
       setSortBy: (sortBy: ReplaySortOption) => set({ sortBy }),
       setSortDirection: (sortDirection: SortDirection) => set({ sortDirection }),
       setHideShortGames: (hideShortGames: boolean) => set({ hideShortGames }),
+      setHiddenGames: (hiddenGames: string[]) => set({ hiddenGames }),
       resetFilter: () => {
         set((s) => ({
           searchText: "",
@@ -54,9 +61,13 @@ export const buildReplayFilters = (
   hideShortGames: boolean,
   searchText: string,
   userId: string | undefined,
+  hiddenGames: readonly string[] = [],
 ): ReplayFilter[] => {
   console.log("Building filters for user:", userId);
   const filters: ReplayFilter[] = [];
+  if (hiddenGames.length > 0) {
+    filters.push({ ...gameFilterOf(hiddenGames), negate: true });
+  }
 
   // Parse the search text using the query language parser
   if (searchText && searchText.trim() !== "") {

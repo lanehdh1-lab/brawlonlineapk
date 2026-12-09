@@ -57,6 +57,8 @@ export type EmissaryRelease = EmissaryAsset & {
 export type EmissaryFallback =
   | { reason: "status"; status: EmissaryStatus }
   | { reason: "noOnline" }
+  /** A mod of Project+ (mods/plus_family.ts), and the release's core can't name its build to mm. */
+  | { reason: "noMods" }
   | { reason: "updateFailed"; message: string };
 
 export type EmissaryJob = {
@@ -98,6 +100,8 @@ export type EmissaryState = {
     playsOnline: boolean;
     /** The Brawl Online core it was built from (its manifest), null when unknown. */
     brawlOnline: string | null;
+    /** It plays a search of several games, switching to the game mm pairs the player in (EmissaryFeatures.gameSwitch). */
+    switchesGames: boolean;
   } | null;
   /** The disc's extracted files (how big), null when there are none. */
   gameFiles: { bytes: number } | null;

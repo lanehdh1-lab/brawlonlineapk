@@ -91,6 +91,13 @@ export type ReplayMeta = {
   dolphin: string;
   /** The Project+ release it was recorded on (common/pplus_releases.ts), or null when unknown. */
   pplusRelease: string | null;
+  /**
+   * The build of the game it was played on (INFO `build.gameBuild`, Dolphin's Online/GameBuild.h:
+   * "<folder on the SD card>:<hash>"), or null from recordings before the field. A mod of P+
+   * (docs/design/pplus-mods.md) has another folder than "Project+": its replay plays back only on
+   * that mod's card.
+   */
+  gameBuild: string | null;
 };
 
 /** The result (ENDG), or null while the game is in progress or after a crash. */
@@ -221,6 +228,7 @@ function parseMeta(info: Record<string, unknown>): ReplayMeta {
     game: text(build.game, 8),
     dolphin: text(build.dolphin, 64),
     pplusRelease: replayPPlusRelease({ pplus: text(build.pplus, 16), dolphin: text(build.dolphin, 64) }),
+    gameBuild: /^[^:\s]{1,48}:[0-9a-f]{32}$/.test(text(build.gameBuild, 96)) ? text(build.gameBuild, 96) : null,
   };
 }
 
@@ -334,6 +342,8 @@ export type ReplayFileInfo = {
   winnerIndices: number[];
   /** The Project+ release it was recorded on; null when unknown. */
   pplusRelease?: string | null;
+  /** The build it was played on (ReplayMeta `gameBuild`); null from recordings before the field. */
+  gameBuild?: string | null;
 };
 
 /** ReplayHeaderInfo in the shapes of Slippi's indexer (GameStartType, MetadataType). */
@@ -399,7 +409,14 @@ export async function readReplayFileInfo(folder: string, filename: string): Prom
   }
   try {
     const header = await readReplayHeader(fullPath);
-    return { filename, sizeBytes, birthTime, ...toSlippiShapes(header), pplusRelease: header.meta.pplusRelease };
+    return {
+      filename,
+      sizeBytes,
+      birthTime,
+      ...toSlippiShapes(header),
+      pplusRelease: header.meta.pplusRelease,
+      gameBuild: header.meta.gameBuild,
+    };
   } catch {
     // Not readable as a replay (damaged, or from a newer launcher): listed by name and date.
     return { filename, sizeBytes, birthTime, settings: undefined, metadata: undefined, winnerIndices: [] };

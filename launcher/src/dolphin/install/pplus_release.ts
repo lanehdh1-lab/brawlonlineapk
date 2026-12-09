@@ -92,7 +92,7 @@ export type PPlusTarget = {
   /** Where the release zip is downloaded to (deleted after extraction). */
   downloadDir: string;
   /** Before a card update writes: the old release's files are kept for its replays (pplus_versions.ts). */
-  beforeCardUpdate?: (card: string, paths: string[]) => Promise<unknown>;
+  beforeCardUpdate?: (card: string, paths: string[], update: { from: string; to: string }) => Promise<unknown>;
 };
 
 export type PPlusMarker = { version: string; sha256: string; installedAt: string };
@@ -127,6 +127,27 @@ export function sdCardPath(userFolder: string): string {
 
 export function netplaySaveStore(storeDir: string): string {
   return path.join(storeDir, NETPLAY_SAVE_DIR);
+}
+
+/**
+ * Written when the player removes Project+ (Settings > Mod Versions): start-up then gets only what the other games
+ * need of its release (pplus_boot_files.ts), not its card again. Anything that plays Project+ gets it again, which
+ * deletes this file.
+ */
+const REMOVED_NAME = "removed.json";
+
+export async function projectPlusRemoved(storeDir: string): Promise<boolean> {
+  return exists(path.join(storeDir, REMOVED_NAME));
+}
+
+export async function markProjectPlusRemoved(storeDir: string, release: string): Promise<void> {
+  await fs.promises.mkdir(storeDir, { recursive: true });
+  const note = { release, removedAt: new Date().toISOString() };
+  await fs.promises.writeFile(path.join(storeDir, REMOVED_NAME), JSON.stringify(note, null, 2) + "\n");
+}
+
+export async function clearProjectPlusRemoved(storeDir: string): Promise<void> {
+  await fs.promises.rm(path.join(storeDir, REMOVED_NAME), { force: true });
 }
 
 export async function readMarker(storeDir: string): Promise<PPlusMarker | null> {
@@ -171,6 +192,29 @@ export async function setAsideProjectPlusCard(userFolder: string, cardRelease: s
     await fs.promises.rm(launcherDolPath(userFolder, entry), { force: true });
   }
   return kept;
+}
+
+/** A card put aside by setAsideProjectPlusCard: its release (as its name says), where it is, its size. */
+export type AsideProjectPlusCard = { release: string; path: string; bytes: number };
+
+const ASIDE_CARD_NAME = /^sd \(Project\+ ([\w.+-]+)\)(?: \d+)?\.raw$/;
+
+/** The cards setAsideProjectPlusCard put next to the player's (`sd (Project+ v3.2.0).raw`, `... 2.raw`). */
+export async function asideProjectPlusCards(userFolder: string): Promise<AsideProjectPlusCard[]> {
+  const dir = path.dirname(sdCardPath(userFolder));
+  const names = await fs.promises.readdir(dir).catch(() => [] as string[]);
+  const out: AsideProjectPlusCard[] = [];
+  for (const name of names.sort()) {
+    const m = ASIDE_CARD_NAME.exec(name);
+    if (!m) {
+      continue;
+    }
+    const st = await fs.promises.stat(path.join(dir, name)).catch(() => null);
+    if (st?.isFile()) {
+      out.push({ release: m[1], path: path.join(dir, name), bytes: st.size });
+    }
+  }
+  return out;
 }
 
 /** Renames `card` to `<name>.raw` next to it (`<name> 2.raw`, ... when taken); returns the new path. */

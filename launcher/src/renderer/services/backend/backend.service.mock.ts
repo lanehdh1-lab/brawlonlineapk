@@ -2,6 +2,7 @@ import type { CooldownNotice } from "@accounts/types";
 import { Preconditions } from "@common/preconditions";
 import { defaultRuleset, normalizeRuleset, parseRulesetCode, rulesetProblem } from "@common/rulesets";
 import type { PlayKey } from "@dolphin/types";
+import type { LauncherSearchStatus } from "@social/types";
 
 import type { AuthService } from "../auth/types";
 import { delayAndMaybeError } from "../utils";
@@ -588,6 +589,18 @@ class MockBackendClient implements BackendService {
     return mockRoomList();
   }
 
+  async startSearch(_mode: "unranked" | "ranked", _games: string[]): Promise<void> {
+    return;
+  }
+
+  async cancelSearch(): Promise<void> {
+    return;
+  }
+
+  async searchStatus(): Promise<LauncherSearchStatus> {
+    return { state: "searching" };
+  }
+
   @delayAndMaybeError(SHOULD_ERROR)
   async setRoomName(_kind: RoomKind, name: string | null): Promise<string | null> {
     return name?.trim() || null;
@@ -650,7 +663,7 @@ class MockBackendClient implements BackendService {
   }
 
   @delayAndMaybeError(SHOULD_ERROR)
-  async fetchPublicRulesets(q: string, after?: string): Promise<RulesetPage> {
+  async fetchPublicRulesets(q: string, after?: string, game?: string): Promise<RulesetPage> {
     const text = q.trim().toLowerCase();
     // Each ruleset's newest visible version (same name and publisher in the mock), most played first.
     const latest = new Map<string, RulesetView>();
@@ -662,6 +675,7 @@ class MockBackendClient implements BackendService {
       }
     }
     const all = [...latest.values()]
+      .filter((r) => game === undefined || (r.ruleset.game || "pplus") === (game || "pplus"))
       .filter(
         (r) =>
           !text ||

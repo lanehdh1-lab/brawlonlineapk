@@ -29,6 +29,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -147,16 +148,38 @@ private fun Home(state: OnlineUiState, account: Account, games: List<GameChoice>
             )
         }
         item {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Touch controls", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "On-screen buttons in the game. Turn off to play with a controller. " +
+                            "Applies the next time the game starts (in the game: menu, Toggle Controls).",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Switch(checked = state.touchControls, onCheckedChange = vm::setTouchControls)
+            }
+        }
+        item {
             val game = games.firstOrNull { it.path == state.gamePath }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
-                    "Game: " + (game?.title ?: state.gamePath ?: "not chosen"),
+                    "Brawl disc: " + (game?.title
+                        ?: state.gamePath?.takeIf { it.endsWith(".dol", true) }?.let { "the one from Game setup" }
+                        ?: state.gamePath ?: "the one from Game setup"),
                     Modifier.weight(1f).padding(top = 8.dp),
                 )
                 TextButton(onClick = { pickGame = true }) { Text("Choose") }
             }
             if (state.gameRunning)
                 Text("The game is running.", style = MaterialTheme.typography.bodySmall)
+            Button(vm::startGame, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = !state.busy) {
+                Text(if (state.gameRunning) "Back to the game" else "Start Project+")
+            }
         }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -199,7 +222,7 @@ private fun Home(state: OnlineUiState, account: Account, games: List<GameChoice>
         AlertDialog(
             onDismissRequest = { pickGame = false },
             confirmButton = { TextButton({ pickGame = false }) { Text("Cancel") } },
-            title = { Text("Choose the Brawl game") },
+            title = { Text("Choose the Brawl disc") },
             text = {
                 if (games.isEmpty()) {
                     Text("No games found. Open Brawl Online game setup from the main menu first.")

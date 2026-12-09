@@ -1,0 +1,123 @@
+# Older releases of catalog mods: cards as files, kept releases, shared ladders
+
+Board card "Replays of older mod releases: keep old catalog releases + shared ladders" (from the card 1294 review,
+`games-review.md` section 6), 2026-12-07. After the first proposal: releases differ by the SD card's files rather
+than by blocks in their order, and a Cloudflare bucket is available.
+
+## 1. Why: card.index shares nothing between releases
+
+`card.index` (`play-anything.md` 6.2) cuts a card into 64 KiB chunks from its first byte. A mod's next release is
+a card made again, and its files start elsewhere, so no chunk lines up:
+
+| Raturdays 1.1.1 -> 1.2.0 BETA | new bytes |
+|---|---|
+| card.index chunks (64 KiB from byte 0) | 0 of 76,788 chunks shared: the whole 3.99 GB pack |
+| cluster-aligned blocks | 69% shared (but most mods' cards have 2 KiB clusters: too small to list) |
+| **whole files** | 9,377 of 10,461 files the same; 1.38 GB packed (mostly new music) |
+| 64 KiB pieces inside files | 60 MB less than whole files: not worth it |
+
+So every update so far downloaded the whole card, and the store had no way to keep a release cheaply.
+
+## 2. card.files (built)
+
+`tools/games/games.py` writes, per release, `card.files` beside `card.index`. The launcher reads it in
+`launcher/src/dolphin/games/card_files.ts`.
+
+- **Pieces:** each file of the card in 1 MiB pieces from the file's own first byte, wherever the file sits
+  (fragmented files are several runs). Whatever no file holds (FAT, folders, free space, the slack after a file's
+  last byte) is cut along the card's 64 KiB boundaries. A piece is named by its hash (SHA-256, first 16 bytes) and
+  lists every place on the card it goes. The places cover the card exactly once (the launcher checks), so a card made
+  from it is byte for byte the release's (its root, `DolphinTool sdhash`, is the same).
+- **Packs:** a release's folder packs only the pieces no earlier release of the game has (`files.pack.NNN`, a piece
+  never split between two). The catalog's `card.packs` lists every pack the release's pieces are in, its own and
+  older releases'.
+- **Making a card:** into `sd.raw.next` beside the card the player has (which stays whole until the new one is),
+  then renamed over it. Pieces already right in `sd.raw.next` are kept (a download that stopped), pieces the cards
+  here have are copied (the release before, the player's own copy, kept releases; read by walking their FAT, so
+  moved files are found), the rest fetched: from our packs, or from a makers' plain card file (`source` kind `card`)
+  by the piece's runs. Zip sources and launchers from before card.files still use card.index.
+- **Measured (2026-12-07, test store E:\brawl-online-testing\mod-releases):** 1.1.1 publishes 3.49 GB of pieces;
+  1.2.0 BETA adds 1.36 GB. A first install from card.files is 4.24 GB (card.index: 3.99 GB).
+
+## 3. Every release is kept (built)
+
+- **Catalog:** publishing a new release moves the one it replaces into the game's `releases` (newest first), with
+  its card.files (made then from its pack if it had none), and deletes that release's card.index pack (only
+  launchers from before card.files read it, and they only get the newest). `games.py files --id <game>` gives the
+  newest release a card.files without publishing again; `check` rebuilds every release from its pieces.
+- **Launcher:** `Games.installRelease(id, release)` gets an older release into
+  `<games>/<id>/releases/<release>/` (launcher file + `sd.raw`), its pieces copied from the game's own card where they
+  are the same. `releases()` lists them; a replay of that build plays on it (`DolphinManager._findPlusFamilyCard`).
+- **Replays:** mm's games table keeps the older release's entry with `"retired": true` and `"catalogRelease"`
+  (the catalog's release name). A replay of it without the files offers "Download and play" (card 1298's dialog),
+  which now gets that release instead of the newest.
+- **mm:** a retired entry plays nothing: `hello`/tickets with its key are an unknown build's, `modes` none. It may
+  share its codes with the release after it (a release that changed only card files).
+
+## 4. Shared ladders (built)
+
+A new release is a new id in mm's table. With `"ladder": "<older id>"` its Ranked sets rate the older release's
+ratings: mm reads a player's rating by the ladder, writes it into `mm_matches.ladder` (migration 0059), and accounts
+rates `ratings.game` / `rating_events.game` by it. The launcher asks for the leaderboard and profile with the
+ladder's id. Without `ladder`, the release is its own ladder, as before.
+
+## 5. A new release of a catalog mod, step by step
+
+1. `games.py publish --store <store> --id <game> --release <new> ...` (the old release goes to `releases`).
+2. In `server/config/games.json`: the old entry gets `"retired": true` and `"catalogRelease": "<old>"`; the new entry
+   (new id, its codes) gets `"ladder": "<old id>"` (or the old entry's own `ladder`).
+3. Upload the store's new files (the new release's folder; the old release's card.files and packs stay where they are).
+
+## 6. Not done
+
+- **The card root in a replay's INFO** (proposal step 4). A replay names its build by boot file + codesets only. Two
+  releases with the same codes (a release that changed only card files) are one key: such a replay maps to the
+  first matching entry of games.json, the newest. Recording `cardRoot` needs a core change (Config + ReplayRecorder)
+  and the launcher passing the catalog's root.
+- **Hosting:** the R2 bucket (`brawlonline`, cdn.brawlonline.net) mirrors prod's disk through pp-cdn-sync, which
+  deletes objects that left prod. Old releases' packs kept only in R2 need a prefix pp-cdn-sync leaves alone;
+  nothing is published yet.
+- **Size shown before an older release's download:** the replay dialog's "Download and play" has no size (the
+  catalog has `card.download`; a string is not added without review).
+
+## 7. Cobalt 1.35 (2026-12-08): a release that waits for the next launcher
+
+A new Cobalt card (board card 1388; a Google Drive file named `SD.raw`, 8 GiB, card root `78dc5d5f...`). Nothing on
+the card names its version: "1.35" is ours, after 1.34.
+
+**What changed** (file diff of the two cards, `tools/sdcard/fat32.py`): 25 files added, 12 removed, 47 changed.
+`NETPLAY.GCT` changed (eight pointer offsets moved by 0x20), so the build's keys are new: netplay
+`ddf5a650825fa98d7a81d83351f091aa` (P+'s Netplay Launcher), offline `76f206408cd31b2404112978161fe302` (the catalog's
+"Cobalt Launcher.dol", P+'s Offline Launcher). The netplay stage select (`pf/stage/switch/SwitchFF.rss`) is the same:
+same 61 stages, so mm's lists stay; two name images changed: 0x29 is "Entrance" (was Mementos; new icon, same stage
+files) and 0x52 is "Velvet Room" (`stageslot/52.asl` names Velvet where it named Venom; `STGVENOM*.pac` are gone).
+Fighters (Sora, Lyn, Isaac, Shadow, Marth's costume and more), music and menu archives changed besides.
+
+**In the repo:** games.json `cobalt-1.35` (the new keys, `"ladder": "cobalt-1.34"`, everything else 1.34's) before
+`cobalt-1.34`, now `"retired": true, "catalogRelease": "1.34"`; the launcher's stage table and Cobalt's War word
+for the new id (`game_stages.ts`, `game_special.ts`). Ruleset files keep their game's id: one made for
+`cobalt-1.34` is that release's, not 1.35's (none were ever published: mod rulesets ship with the same release).
+
+**Store:** `games.py publish --id cobalt-x --release 1.35` on the staging store. From 1.34 the update is 72 MB of new
+pieces (card.files); a first install 7.17 GB. 1.34 is kept in `releases` with its card.files (7.17 GB of pieces).
+
+**On the site, ahead of the launcher.** The site's catalog is read by released launchers at every start, and the
+release that plays 1.35 online is the next one (mm learns its keys with the same push). So 1.35 goes into the site's
+catalog before the push, in a form released launchers cannot read:
+
+- the new entry comes FIRST, as our launcher file, `card.index`, card.files and its packs, with no `card.parts` and no
+  makers' download. 0.2.34 (`origin/main` 68627b363) drops an entry with a launcher file and no parts
+  (`(launcherUrl !== null) !== parts.length > 0`); vBrawl's entry on the site relies on the same rule.
+- 1.34's entry stays after it, unchanged. Both launchers keep the first entry of an id they can read, so 0.2.34 keeps
+  1.34 (and its Other Games rooms), and the next release takes 1.35, updating from the player's 1.34 by its pieces.
+- Checked by running both parsers on the composed catalog (0.2.34's `catalog.ts` from `origin/main` and today's).
+
+Nothing is left to do after the push. Later (optional, once 0.2.34 is gone): drop the second `cobalt-x` entry and
+1.34's `card.index` pack (7.27 GB) from the server. Until the Mac build is out, Mac players on 0.2.34 stay on 1.34.
+
+The server's part: 1.34's card.files and packs are made on the server from its `card.index` pack (`games.py files`;
+zlib 1.3.1 here and there, so byte-identical; checked by SHA-256 before use), so only 1.35's own files go up
+(about 76 MB). Script: `run/scratch/cobalt-next/prod_publish.py` (`check` is read-only; `files`, `catalog`, `all`).
+
+**On the site since 2026-12-09 04:13 UTC** (before the push): 1.35 first, 1.34 after it; the catalog before it is
+`/var/backups/pp-games/catalog-20261209T041322Z.json`. 1.34's card.files made on the server matched ours byte for byte.

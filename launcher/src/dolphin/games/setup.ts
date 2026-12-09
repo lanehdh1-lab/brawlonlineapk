@@ -15,8 +15,11 @@ import {
   ipc_gamesCancel,
   ipc_gamesGetState,
   ipc_gamesInstall,
+  ipc_gamesInstallRelease,
+  ipc_gamesOnDisk,
   ipc_gamesOpenFolder,
   ipc_gamesRemove,
+  ipc_gamesRemoveRelease,
   ipc_gamesState,
 } from "./ipc";
 
@@ -61,6 +64,8 @@ export default function setupGamesIpc({
     }
     return store;
   };
+  // Replays of an older release play on it where it is kept (games.ts `releases`).
+  dolphinManager.gameReleases = () => games().releases();
   // A game the player adds that is a catalog game file for file becomes that game: looked for whenever the games'
   // files or hashes change (a game added, or checked).
   let ownCopiesKey = "";
@@ -113,11 +118,23 @@ export default function setupGamesIpc({
 
   ipc_gamesInstall.main!.handle(async ({ id }) => {
     try {
-      // Its files are open in Dolphin while a room plays it.
-      if (mods.runningCatalogId() === id) {
+      // Its files are open in Dolphin while a room or online mod plays it.
+      if (mods.runningCatalogId() === id || dolphinManager.runningCatalogId() === id) {
         throw new Error("Close the game first.");
       }
       return { ok: true as const, state: await games().install(id) };
+    } catch (err) {
+      return {
+        ok: false as const,
+        cancelled: err instanceof GamesCancelled,
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  });
+
+  ipc_gamesInstallRelease.main!.handle(async ({ id, release, reason }) => {
+    try {
+      return { ok: true as const, state: await games().installRelease(id, release, reason) };
     } catch (err) {
       return {
         ok: false as const,
@@ -133,12 +150,20 @@ export default function setupGamesIpc({
   });
 
   ipc_gamesRemove.main!.handle(async ({ id }) => {
-    if (mods.runningCatalogId() === id) {
+    if (mods.runningCatalogId() === id || dolphinManager.runningCatalogId() === id) {
       throw new Error("Close the game first.");
     }
     await games().remove(id);
     return { success: true };
   });
+
+  ipc_gamesRemoveRelease.main!.handle(async ({ id, release }) => {
+    // (a replay plays on a copy of its card, _preparePlusFamilySdCard: nothing of it is open)
+    await games().removeRelease(id, release);
+    return { success: true };
+  });
+
+  ipc_gamesOnDisk.main!.handle(async () => games().onDisk());
 
   ipc_gamesOpenFolder.main!.handle(async ({ id }) => {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) {

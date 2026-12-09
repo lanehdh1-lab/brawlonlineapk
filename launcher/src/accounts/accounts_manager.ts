@@ -1,3 +1,5 @@
+import type { LauncherSearchStatus } from "@social/types";
+
 import type { AccountsHttpClient } from "./client";
 import { AccountsHttpError } from "./client";
 import type { SessionStore } from "./session_store";
@@ -152,7 +154,11 @@ export class AccountsManager {
     return this._withSession(uid, (token) => this.client.rename(token, displayName));
   }
 
-  async publicUser(uid: string): Promise<AccountsResult<AccountsPublicUser>> {
+  /** `game`: a mod's Ranked (start-up's early answer is P+'s, so only taken without one). */
+  async publicUser(uid: string, game?: string): Promise<AccountsResult<AccountsPublicUser>> {
+    if (game) {
+      return wrap(() => this.client.publicUser(uid, game));
+    }
     const early = await this.takeStart(uid, "publicUser");
     return early && serverAnswered(early) ? early : this._publicUser(uid);
   }
@@ -165,8 +171,8 @@ export class AccountsManager {
     return this._withSession(uid, (token) => this.client.updateProfile(token, update));
   }
 
-  profile(id: string): Promise<AccountsResult<PlayerProfile>> {
-    return wrap(() => this.client.profile(id));
+  profile(id: string, game?: string): Promise<AccountsResult<PlayerProfile>> {
+    return wrap(() => this.client.profile(id, game));
   }
 
   cooldownNotice(uid: string): Promise<AccountsResult<CooldownNotice | null>> {
@@ -197,7 +203,12 @@ export class AccountsManager {
     return wrap(() => this.client.launcherSettings());
   }
 
-  leaderboard(query: { limit?: number; after?: string; q?: string }): Promise<AccountsResult<LeaderboardPage>> {
+  leaderboard(query: {
+    limit?: number;
+    after?: string;
+    q?: string;
+    game?: string;
+  }): Promise<AccountsResult<LeaderboardPage>> {
     return wrap(() => this.client.leaderboard(query));
   }
 
@@ -212,12 +223,24 @@ export class AccountsManager {
     return this._withSession(uid, (token) => this.client.opponents(token, q));
   }
 
-  friendsLeaderboard(uid: string): Promise<AccountsResult<LeaderboardPage>> {
-    return this._withSession(uid, (token) => this.client.friendsLeaderboard(token));
+  friendsLeaderboard(uid: string, game?: string): Promise<AccountsResult<LeaderboardPage>> {
+    return this._withSession(uid, (token) => this.client.friendsLeaderboard(token, game));
   }
 
   rooms(uid: string): Promise<AccountsResult<RoomList>> {
     return this._withSession(uid, (token) => this.client.rooms(token));
+  }
+
+  startSearch(uid: string, mode: "unranked" | "ranked", games: string[]): Promise<AccountsResult<void>> {
+    return this._withSession(uid, (token) => this.client.startSearch(token, mode, games));
+  }
+
+  cancelSearch(uid: string): Promise<AccountsResult<void>> {
+    return this._withSession(uid, (token) => this.client.cancelSearch(token));
+  }
+
+  searchStatus(uid: string): Promise<AccountsResult<LauncherSearchStatus>> {
+    return this._withSession(uid, (token) => this.client.searchStatus(token));
   }
 
   setRoomName(uid: string, kind: RoomKind, name: string | null): Promise<AccountsResult<string | null>> {
@@ -288,7 +311,12 @@ export class AccountsManager {
     return wrap(() => this.client.changelogs(query));
   }
 
-  browseRulesets(query: { q?: string; limit?: number; after?: string }): Promise<AccountsResult<RulesetPage>> {
+  browseRulesets(query: {
+    q?: string;
+    game?: string;
+    limit?: number;
+    after?: string;
+  }): Promise<AccountsResult<RulesetPage>> {
     return wrap(() => this.client.browseRulesets(query));
   }
 

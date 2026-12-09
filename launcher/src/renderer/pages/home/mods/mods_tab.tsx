@@ -22,7 +22,7 @@ import Dialog from "@mui/material/Dialog";
 import DialogActions from "@mui/material/DialogActions";
 import DialogContent from "@mui/material/DialogContent";
 import DialogTitle from "@mui/material/DialogTitle";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import {
@@ -52,14 +52,22 @@ import { AddBuildDialog, formatSaveSummary } from "./add_build_dialog";
 import type { DatabaseCodes } from "./codes_dialog";
 import { CodesDialog } from "./codes_dialog";
 import type { GameItem } from "./game_items";
-import { roomMod, roomToJoin } from "./game_items";
+import { buildGameItems, roomMod } from "./game_items";
 import { ModsMessages as Messages } from "./mods.messages";
 import type { ModsPublicRooms } from "./mods_view";
 import { JoinWarningDialog, ModsView, SD_BIG_DIFFERENCE_BYTES, SdCardDialog } from "./mods_view";
 
 /** What Home's tile hands the page: the game to pick (a GameItem key); an accepted invite: the room to join by its
  * code (bug report #470). */
-export type OtherGamesLocationState = { game?: string; join?: string } | null;
+/** What another page asks of this one: a game picked, a room code to join, or one of the two Add dialogs (Home's
+ * chips' "+" panel, docs/design/every-game.md §1). */
+export type OtherGamesLocationState = {
+  game?: string;
+  join?: string;
+  add?: "game" | "folder";
+  /** With `game`: open a room of it (Home's Create room) or play it offline (Home's Launch). */
+  play?: "create" | "offline";
+} | null;
 
 /** How long a list stays shown while polls fail (as Home > Overview). */
 const STALE_AFTER_MS = 15_000;
@@ -114,8 +122,7 @@ export const ModsTab = React.memo(function ModsTab() {
   // The game whose save is being read: an answer for another one (opened before) is dropped.
   const saveFor = useRef<string | null>(null);
   // The page is open: a Play that downloads first starts its room only if the player is still here once the
-  // download is whole (Sarah's board, 2026-12-02: "the download should probably continue when you leave and come
-  // back, but the play should not").
+  // download is whole (the download goes on when the player leaves and comes back, the Play does not).
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -134,9 +141,7 @@ export const ModsTab = React.memo(function ModsTab() {
     roomName?: string;
   } | null>(null);
   // Joining loads the host's game (docs/design/room-lobby.md): asked before Dolphin starts.
-  const [warnAsk, setWarnAsk] = useState<
-    (Extract<ModsJoinResult, { outcome: "warning" }> & { search?: boolean }) | null
-  >(null);
+  const [warnAsk, setWarnAsk] = useState<Extract<ModsJoinResult, { outcome: "warning" }> | null>(null);
   // The Codes dialog (docs/design/room-codes.md): the game, its codes as last kept, its lists.
   const [codesFor, setCodesFor] = useState<string | null>(null);
   const [codes, setCodes] = useState<ModBuildCodes>({ on: [], yours: [] });
@@ -163,9 +168,7 @@ export const ModsTab = React.memo(function ModsTab() {
     watchGames();
     void refreshGames(true);
   }, []);
-  const [starting, setStarting] = useState<{ key: string; action: "play" | "create" | "offline" | "download" } | null>(
-    null,
-  );
+  const [starting, setStarting] = useState<{ key: string; action: "create" | "offline" | "download" } | null>(null);
   const location = useLocation();
   const initialGame = (location.state as OtherGamesLocationState)?.game ?? null;
   useEffect(() => {
@@ -187,10 +190,25 @@ export const ModsTab = React.memo(function ModsTab() {
     publicRooms = { kind: "loading" };
   }
   // The rooms as they are now, for a Play that waited for a download (its own render's list is old by then).
-  const latestRooms = useRef(publicRooms);
-  latestRooms.current = publicRooms;
   // The disc the catalog's mods are on (Brawl Online's own Brawl), as the room list matches them.
   const catalogDisc = state?.builds.find((b) => b.builtIn && !b.catalogId && b.parts)?.parts?.disc ?? null;
+  // The list as the page shows it, for a Play another page asked for (Home's chips).
+  const listItems = useMemo(
+    () =>
+      buildGameItems({
+        builds: state?.builds ?? [],
+        games,
+        rooms: publicRooms.kind === "ready" ? publicRooms.rooms : [],
+        starred: [],
+        recent: {},
+        order: "players",
+        catalogDisc,
+        discAlone: state?.discAlone,
+        roomGames: state?.roomGames,
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [state, games, query.data, catalogDisc],
+  );
 
   useEffect(() => {
     let alive = true;
@@ -247,7 +265,7 @@ export const ModsTab = React.memo(function ModsTab() {
     async (build: ModBuild, run: () => Promise<void>) => {
       setError(null);
       // A file the player picked that is gone (moved, renamed): the game's edit window, that field red, to pick it
-      // again (Sarah's board, 2026-12-02), not a line over the page.
+      // again, not a line over the page.
       const files = build.builtIn ? null : await checkFiles(build);
       if (files && files.missing.length > 0) {
         openEdit(files.build, undefined, files.missing);
@@ -275,13 +293,11 @@ export const ModsTab = React.memo(function ModsTab() {
   );
 
   // Joins a room; one whose SD card differs comes back to ask first (Dolphin starts on Yes).
-  // `search`: Play's join of a player waiting; a room gone by then opens the player's own search room instead.
   const joinRoom = async (
     buildId: string,
     code: string,
     sdSync?: ModsSdChoice,
     discOnly?: boolean,
-    search?: boolean,
     trustHost?: boolean,
   ) => {
     const result = await modsService.join({
@@ -290,13 +306,12 @@ export const ModsTab = React.memo(function ModsTab() {
       uid: uid ?? undefined,
       sdSync,
       discOnly,
-      ...(search ? { search: true } : {}),
       ...(trustHost ? { trustHost: true } : {}),
     });
     if (result.outcome === "sd-card") {
       setSdAsk({ buildId: result.buildId, code: result.code, check: result.check, roomName: result.roomName });
     } else if (result.outcome === "warning") {
-      setWarnAsk({ ...result, ...(search ? { search: true } : {}) });
+      setWarnAsk(result);
     }
   };
 
@@ -355,39 +370,21 @@ export const ModsTab = React.memo(function ModsTab() {
   };
 
   /**
-   * Play: a search made of rooms (docs/design/play-anything.md section 5), Project+'s too: not Unranked, only its
-   * whole-machine rooms (Sarah's board, 2026-12-02: "this shouldn't queue you into unranked"). It joins the public
-   * room of the game where a player waits, else opens a public room and waits in the game. Create room opens the
-   * player's own.
+   * Create room: the player's own room of the game, after its download if it needs one. Other games are rooms only
+   * (2026-12-07): no search of rooms any more.
    */
-  const playGame = async (item: GameItem, action: "play" | "create", isPublic: boolean) => {
+  const createRoom = async (item: GameItem, isPublic: boolean) => {
     if (starting) {
       return;
     }
     setError(null);
-    setStarting({ key: item.key, action });
+    setStarting({ key: item.key, action: "create" });
     try {
       const build = await readyBuild(item.entry, item.build);
       if (!build || !mounted.current) {
         return;
       }
-      const rooms = latestRooms.current;
-      const waiting =
-        action === "play" && rooms.kind === "ready"
-          ? roomToJoin({ ...item, build }, rooms.rooms, state?.status?.room?.code ?? null, uid)
-          : null;
-      // A search that opens its own room: a room for two (main closes its other slots once it is open).
-      const host = () =>
-        modsService.host({
-          buildId: build.id,
-          public: action === "play" ? true : isPublic,
-          uid: uid ?? undefined,
-          ...(action === "play" ? { search: true } : {}),
-        });
-      // The player waiting there left before the join (the room is gone): the search goes on in a room of its own.
-      await start(build, () =>
-        waiting ? joinRoom(build.id, waiting.code, undefined, undefined, true).catch(host) : host(),
-      );
+      await start(build, () => modsService.host({ buildId: build.id, public: isPublic, uid: uid ?? undefined }));
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -412,7 +409,7 @@ export const ModsTab = React.memo(function ModsTab() {
   };
 
   /**
-   * "Play offline" (the games sidebar's right click; Sarah's board, 2026-12-02): the game alone, nothing online, so no
+   * "Play offline" (the games sidebar's right click): the game alone, nothing online, so no
    * login. Project+ is the Play offline of the sidebar's Play (P+'s own card and save); any other game plays on its
    * rooms' save (mods_manager.ts playOffline), what is here as it is, a catalog game not here downloaded first.
    */
@@ -450,16 +447,13 @@ export const ModsTab = React.memo(function ModsTab() {
     }
   };
 
-  // Two searches waiting alone in their own rooms of the same game become one room: main does it
-  // (mods_manager.ts findSearchToJoin), as the launcher's window is behind Dolphin's then.
-
   /** Join on a room of a catalog game the player does not have: its download, then the join. */
   const installAndJoin = async (room: PublicModRoom, entry: GameEntry) => {
     if (starting) {
       return;
     }
     setError(null);
-    setStarting({ key: `catalog:${entry.game.id}`, action: "play" });
+    setStarting({ key: `catalog:${entry.game.id}`, action: "download" });
     try {
       const build = await readyBuild(entry, undefined);
       if (build && mounted.current) {
@@ -485,6 +479,47 @@ export const ModsTab = React.memo(function ModsTab() {
     void joinCode(join);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.key]);
+
+  // Home's "+" panel: Add game or Add mod folder opens here, once per arrival.
+  const addAsked = useRef<string | null>(null);
+  useEffect(() => {
+    const add = (location.state as OtherGamesLocationState)?.add;
+    if (!add || addAsked.current === location.key) {
+      return;
+    }
+    addAsked.current = location.key;
+    navigate(location.pathname, { replace: true, state: null });
+    if (add === "folder") {
+      void onAddFolder();
+    } else {
+      setEditingId(null);
+      setAdding({ kind: "game", name: "", discPath: null, launcherPath: null, sdPath: null, brawlDisc: isoPath });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.key]);
+
+  // Home's Create room or Launch of a machine game (docs/design/every-game.md): done here, once per arrival, when the
+  // list has it.
+  const playAsked = useRef<string | null>(null);
+  const playWanted = (location.state as OtherGamesLocationState)?.play;
+  const playKey = (location.state as OtherGamesLocationState)?.game;
+  useEffect(() => {
+    if (!playWanted || !playKey || playAsked.current === location.key) {
+      return;
+    }
+    const item = listItems.find((i) => i.key === playKey);
+    if (!item) {
+      return;
+    }
+    playAsked.current = location.key;
+    navigate(location.pathname, { replace: true, state: { game: playKey } });
+    if (playWanted === "offline") {
+      void playOffline(item);
+    } else {
+      void createRoom(item, true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.key, listItems]);
 
   const openGameFolder = (item: GameItem) => {
     const file = item.build?.sdPath ?? item.build?.launcherPath ?? item.build?.discPath;
@@ -518,7 +553,7 @@ export const ModsTab = React.memo(function ModsTab() {
     if (!ask || !build || !yes) {
       return;
     }
-    void start(build, () => joinRoom(ask.buildId, ask.code, undefined, false, ask.search, true));
+    void start(build, () => joinRoom(ask.buildId, ask.code, undefined, false, true));
   };
 
   // The Add a game dialog's codes line: the codesets on a mod's SD card (stable, so the dialog looks once a card).
@@ -766,10 +801,9 @@ export const ModsTab = React.memo(function ModsTab() {
         games={games}
         initialGame={initialGame}
         starting={starting}
-        onPlay={(item) => void playGame(item, "play", true)}
         onPlayOffline={(item) => void playOffline(item)}
         onDownload={(item) => void downloadGame(item)}
-        onCreate={(item, isPublic) => void playGame(item, "create", isPublic)}
+        onCreate={(item, isPublic) => void createRoom(item, isPublic)}
         onCancelDownload={cancelGameDownload}
         onDeleteGame={(item) => {
           if (item.build?.catalogId) {

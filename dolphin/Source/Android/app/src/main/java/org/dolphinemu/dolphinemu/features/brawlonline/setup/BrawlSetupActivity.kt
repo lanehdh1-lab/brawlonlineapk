@@ -50,6 +50,10 @@ class BrawlSetupActivity : AppCompatActivity(), ThemeProvider {
                     }
                 }
 
+                val saveReport = rememberLauncherForActivityResult(
+                    ActivityResultContracts.CreateDocument("text/plain")
+                ) { uri -> if (uri != null) viewModel.saveReport(uri) }
+
                 BrawlSetupScreen(
                     state = state,
                     onBack = { finish() },
@@ -57,6 +61,7 @@ class BrawlSetupActivity : AppCompatActivity(), ThemeProvider {
                     onInstallPlugin = viewModel::installPlugin,
                     onCancel = viewModel::cancel,
                     onPickDisc = { pickDisc.launch(arrayOf("*/*")) },
+                    onSaveReport = { saveReport.launch("brawl-online-report.txt") },
                 )
             }
         }

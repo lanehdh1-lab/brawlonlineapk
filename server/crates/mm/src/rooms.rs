@@ -70,9 +70,42 @@ pub struct RoomsConfig {
     pub request_windows: Vec<Window>,
     /// Stages and items sent with a room's game (Direct's: rooms play like Direct).
     pub rules: ModeRules,
+    /// P+'s casual list (Unranked's stages): what a room on P+ default's stage lists draws its
+    /// single games' random stages from ([`RoomBook::random_stages`]; empty: the lists themselves).
+    pub casual: Vec<u16>,
+    /// The same for a room of a mod of P+ (`crate::games`), by the game's id: its name, its
+    /// Direct rules and the stages of its default ruleset (none: P+'s).
+    pub games: HashMap<String, GameDefaults>,
     /// Rooms put back after a restart ([`RoomBook::restore`]) keep each member's slot this long for
     /// their game to join again.
     pub restore_grace: Duration,
+}
+
+/// A mod's default ruleset's name: "<game> default" as P+'s "P+ default" ("Default" when that is
+/// longer than a ruleset's name can be).
+fn default_name(game: &str) -> String {
+    let name = format!("{game} default");
+    if name.chars().count() <= common::rules::MAX_RULESET_NAME_LEN {
+        name
+    } else {
+        "Default".into()
+    }
+}
+
+/// What a room of a mod of P+ plays until its host picks a ruleset ([`RoomsConfig::games`]).
+#[derive(Debug, Clone, Default)]
+pub struct GameDefaults {
+    pub name: String,
+    pub rules: ModeRules,
+    pub starters: Vec<u16>,
+    pub counterpicks: Vec<u16>,
+    /// Its casual list (its Unranked stages), as [`RoomsConfig::casual`].
+    pub casual: Vec<u16>,
+    /// What its stages can do with hazards (`common::rooms::Layout::hazards`): a room's rules are
+    /// played as they can be ([`common::rooms::hazards_for`]).
+    pub hazards: u8,
+    /// Every stage its stage select offers (`crate::games::Game::stage_select`; empty: not known).
+    pub stage_select: Vec<u16>,
 }
 
 impl Default for RoomsConfig {
@@ -87,6 +120,8 @@ impl Default for RoomsConfig {
             join_windows: vec![Window::new(10, minute), Window::new(60, Duration::from_secs(3600))],
             request_windows: vec![Window::new(40, Duration::from_secs(10))],
             rules: ModeRules::default(),
+            casual: Vec::new(),
+            games: HashMap::new(),
             restore_grace: Duration::from_secs(60),
         }
     }
@@ -133,6 +168,10 @@ pub struct MemberInfo {
     /// before the field: the member's `hello` puts it back when they are back.
     #[serde(default = "netcode_before_field")]
     pub netcode: u32,
+    /// The build of the game the member's Dolphin runs (`crate::games`: a mod's id, empty for
+    /// P+): a room takes only members of its own.
+    #[serde(default)]
+    pub game: String,
 }
 
 fn netcode_before_field() -> u32 {
@@ -283,6 +322,9 @@ struct Room {
     /// players search the 2v2 queue together once all are ready ([`Room::party_status`]).
     #[serde(default)]
     twos: bool,
+    /// The build of the game the room plays: its creator's ([`MemberInfo::game`]; empty: P+).
+    #[serde(default)]
+    game: String,
 }
 
 impl Room {
@@ -311,14 +353,14 @@ impl Room {
         m.sitting_out || self.set.as_ref().is_some_and(|s| s.on() && s.side_of(m.info.uid).is_none())
     }
     /// Played the room's game going on: one who is back on the CSS before the others (`room-back`,
-    /// no longer `in_game`) still never watches it (the user, 2026-10-24: "my room game ended and
-    /// then suddenly i was spectating my own room").
+    /// no longer `in_game`) still never watches it (2026-10-24: a player whose room game ended
+    /// was suddenly spectating their own room).
     fn played_game(&self, m: &Member) -> bool {
         matches!(&self.phase, Phase::InGame { players, .. } if players.iter().any(|(_, uid)| *uid == m.info.uid))
     }
     /// The slots of the members who play the next game.
     /// A member watching the room's game (a few seconds behind its players) is not waited for (the
-    /// user's, 2026-10-19: "finish, never block"): the next game starts without them.
+    /// user's, 2026-10-19: a game never blocks on them): the next game starts without them.
     fn playing(&self) -> Vec<usize> {
         self.members().filter(|(_, m)| !self.sits_out(m) && m.watching.is_none()).map(|(i, _)| i).collect()
     }
@@ -354,7 +396,7 @@ impl Room {
     /// a random partner, two random colours of red, blue and green): two players on a colour each,
     /// three as a random two against one (P+ gives each their own team), four as a random two
     /// against two. Two who are teammates now (the last game's, or the last deal's) are never dealt
-    /// together again (Sarah's board, 2026-11-30: "you never get the same partner twice in a row").
+    /// together again (Sarah's board, 2026-11-30).
     fn deal_teams(&mut self) {
         if !(self.teams && self.random_teams) {
             return;
@@ -812,7 +854,7 @@ impl Room {
         })
     }
 
-    fn public_entry(&self) -> PublicRoom {
+    fn public_entry(&self, games: &HashMap<String, GameDefaults>) -> PublicRoom {
         let host = self.slots[self.host].as_ref().map(|m| m.info.display_name.clone()).unwrap_or_default();
         PublicRoom {
             code: self.code.clone(),
@@ -837,6 +879,8 @@ impl Room {
             },
             name: self.name.clone(),
             friends: self.friends && !self.public,
+            game: (!self.game.is_empty()).then(|| self.game.clone()),
+            game_name: games.get(&self.game).map(|g| g.name.clone()),
         }
     }
 }
@@ -862,6 +906,8 @@ pub struct RoomRecord {
     pub host: Uuid,
     pub stages: Vec<u16>,
     pub room: common::db::MatchRoom,
+    /// The build of the game the room plays ([`MemberInfo::game`]).
+    pub game: String,
 }
 
 pub struct RoomBook {
@@ -1057,7 +1103,7 @@ impl RoomBook {
     /// then older.
     pub fn public_rooms(&self, limit: usize) -> Vec<PublicRoom> {
         let mut list: Vec<(&Room, PublicRoom)> =
-            self.rooms.values().filter(|r| r.public).map(|r| (r, r.public_entry())).collect();
+            self.rooms.values().filter(|r| r.public).map(|r| (r, r.public_entry(&self.cfg.games))).collect();
         list.sort_by(|(ra, a), (rb, b)| {
             b.joinable
                 .cmp(&a.joinable)
@@ -1072,8 +1118,12 @@ impl RoomBook {
     /// Friends-only rooms ([`MmStatus::friend_rooms`](common::rooms::MmStatus::friend_rooms)), in
     /// the order of [`Self::public_rooms`]: accounts lists each to the friends of its players.
     pub fn friend_rooms(&self, limit: usize) -> Vec<PublicRoom> {
-        let mut list: Vec<(&Room, PublicRoom)> =
-            self.rooms.values().filter(|r| !r.public && r.friends && !r.twos).map(|r| (r, r.public_entry())).collect();
+        let mut list: Vec<(&Room, PublicRoom)> = self
+            .rooms
+            .values()
+            .filter(|r| !r.public && r.friends && !r.twos)
+            .map(|r| (r, r.public_entry(&self.cfg.games)))
+            .collect();
         list.sort_by(|(ra, a), (rb, b)| {
             b.joinable
                 .cmp(&a.joinable)
@@ -1090,7 +1140,7 @@ impl RoomBook {
     pub fn member_rooms(&self, limit: usize) -> Vec<RoomMember> {
         let mut list = Vec::new();
         for room in self.rooms.values() {
-            let entry = room.public_entry();
+            let entry = room.public_entry(&self.cfg.games);
             for (i, m) in room.members() {
                 if list.len() >= limit {
                     return list;
@@ -1119,8 +1169,69 @@ impl RoomBook {
     /// match rules and P+'s alternate stages on, as Direct (the user's, 2026-10-27, bug report #164:
     /// players hold L/R/Z on the loser's pick). Not in `Ruleset::default`, which fills a published
     /// ruleset's missing keys: every ruleset written without `alternateStages` keeps it off.
-    fn pplus_default(&self) -> Ruleset {
-        Ruleset { rules: self.cfg.rules.rules.clone(), alternate_stages: true, ..Default::default() }
+    /// A room of a mod of P+ (`game`, `crate::games`) plays that mod's Direct rules, and its own
+    /// starters and counterpicks when it has some (the strikes then fit its starters), under the
+    /// mod's name ("Cobalt 1.34 default", as the launcher's "Cobalt 1.34 default rules").
+    /// Its stage lists are the game's Ranked ones (a set on it strikes and counterpicks as P+'s
+    /// always did); its single games' random stages come from the game's casual list
+    /// ([`RoomBook::random_stages`]).
+    fn pplus_default(&self, game: &str) -> Ruleset {
+        let Some(g) = self.cfg.games.get(game) else {
+            return Ruleset {
+                rules: self.cfg.rules.rules.clone(),
+                alternate_stages: true,
+                game: game.into(),
+                ..Default::default()
+            };
+        };
+        let mut r = Ruleset {
+            name: default_name(&g.name),
+            rules: g.rules.rules.clone(),
+            alternate_stages: true,
+            game: game.into(),
+            ..Default::default()
+        };
+        if !g.starters.is_empty() {
+            r.strikes = room_set::default_strikes(g.starters.len());
+            r.stages = StageLists { starters: g.starters.clone(), counterpicks: g.counterpicks.clone() };
+        }
+        r
+    }
+
+    /// The stages a room's game draws a random stage from (its ticket's `stages`): its ruleset's
+    /// lists, but a room on its game's default stage lists (no published ruleset, the lists as the
+    /// default has them) draws its single games' stages from the game's casual list, as Unranked
+    /// and Direct do (Sarah's board, 2026-12-08: a room's random stages are the casual ones; a set
+    /// on the default keeps the Ranked lists, as P+'s always did). A set, strikes and a loser who
+    /// picks from the list play the lists themselves.
+    fn random_stages(&self, room: &Room) -> Vec<u16> {
+        let r = &room.ruleset;
+        let lists: Vec<u16> = r.stages.all().collect();
+        let single = r.best_of == 0
+            && !room.set.as_ref().is_some_and(|s| s.on())
+            && matches!(r.stage_choice, StageChoice::LoserPicks | StageChoice::Random | StageChoice::AnyonePicks);
+        if !single || room.ruleset_code.is_some() || room.based_on.is_some() {
+            return lists;
+        }
+        if r.stages != self.pplus_default(&room.game).stages {
+            return lists;
+        }
+        let casual = self.cfg.games.get(&room.game).map_or(&self.cfg.casual, |g| &g.casual);
+        if casual.is_empty() {
+            lists
+        } else {
+            casual.clone()
+        }
+    }
+
+    /// The build of the game a room plays (empty: P+).
+    pub fn game_of(&self, code: &str) -> Option<&str> {
+        self.rooms.get(code).map(|r| r.game.as_str())
+    }
+
+    /// A room's items bitfield: its game's.
+    fn items_of(&self, game: &str) -> u32 {
+        self.cfg.games.get(game).map_or(self.cfg.rules.items, |g| g.rules.items)
     }
 
     fn settle_pickers(&mut self, code: &str, before: Option<u8>) {
@@ -1159,7 +1270,8 @@ impl RoomBook {
         let result = match req {
             RoomRequest::Create { public, ruleset, remembered } => {
                 self.create(now, conn, who, public, false, out).map(|()| {
-                    // The room is there at once with P+'s default; the ruleset follows its lookup.
+                    // The room is there at once with its build's default; the ruleset follows its
+                    // lookup (one of the room's build: apply_ruleset).
                     if ruleset.is_some() || remembered {
                         if let Some(room) = self.member_of.get(&conn).cloned() {
                             out.push(Output::FetchRuleset(RulesetFetch {
@@ -1169,6 +1281,7 @@ impl RoomBook {
                                 code: ruleset,
                                 op: rooms::ROOM_CREATE,
                                 remember: false,
+                                game: who.game.clone(),
                             }));
                         }
                     }
@@ -1264,7 +1377,7 @@ impl RoomBook {
                 phase: Phase::Waiting,
                 created: now,
                 serial: self.room_counter,
-                ruleset: self.pplus_default(),
+                ruleset: self.pplus_default(&who.game),
                 ruleset_code: None,
                 based_on: None,
                 set: None,
@@ -1275,6 +1388,7 @@ impl RoomBook {
                 pick_draw: 0,
                 game_over_at: None,
                 twos,
+                game: who.game.clone(),
             },
         );
         self.changed.push((code.clone(), self.room_counter));
@@ -1318,6 +1432,10 @@ impl RoomBook {
         // The 2V2 character select's partner panel takes 2v2 party codes only.
         if in_party && !room.twos {
             return Err(msg::NOT_A_PARTY);
+        }
+        // A room plays one build of the game: its creator's.
+        if room.game != who.game {
+            return Err(msg::ROOM_OTHER_GAME);
         }
         if room.slot_of(conn).is_some() {
             // Already in it: the answer is the state, as for a join.
@@ -2206,9 +2324,10 @@ impl RoomBook {
         if room.set_on() {
             return Err(msg::SET_ON);
         }
+        let game = room.game.clone();
         match code {
             None => {
-                let default = self.pplus_default();
+                let default = self.pplus_default(self.game_of(&room_code).unwrap_or_default());
                 self.apply_ruleset(&room_code, default, None, out)?;
                 // P+'s default becomes the remembered choice too (decision 12).
                 out.push(Output::FetchRuleset(RulesetFetch {
@@ -2218,6 +2337,7 @@ impl RoomBook {
                     code: None,
                     op: rooms::ROOM_RULESET,
                     remember: true,
+                    game,
                 }));
                 Ok(())
             }
@@ -2229,6 +2349,7 @@ impl RoomBook {
                     code: Some(code),
                     op: rooms::ROOM_RULESET,
                     remember: true,
+                    game,
                 }));
                 Ok(())
             }
@@ -2275,6 +2396,20 @@ impl RoomBook {
         }
         if room.set_on() {
             return Err(msg::SET_ON);
+        }
+        // A ruleset's stage ids are of one build of the game (`Ruleset::game`): a room plays its
+        // own build's only.
+        if ruleset.game != room.game {
+            return Err(msg::RULESET_OTHER_GAME);
+        }
+        // ... and only stages that build's stage select has: a ruleset marked as the build's that
+        // holds another build's numbers (P+'s) is another game's too.
+        if let Some(select) = self.cfg.games.get(&room.game).map(|g| &g.stage_select).filter(|s| !s.is_empty()) {
+            let stages = ruleset.stages.starters.iter().chain(&ruleset.stages.counterpicks);
+            if let Some(s) = stages.chain(&ruleset.rules.hazard_stages).find(|s| !select.contains(s)) {
+                tracing::info!(code = %room_code, game = %room.game, stage = s, "room ruleset: a stage the build lacks");
+                return Err(msg::RULESET_OTHER_GAME);
+            }
         }
         tracing::info!(code = %room_code, ruleset = ?code, name = %ruleset.name, "room ruleset");
         room.ruleset = ruleset;
@@ -2337,8 +2472,8 @@ impl RoomBook {
     /// The connection's `room-watch` `want` in the room it is in now. A member who goes straight
     /// from one room to another keeps it: the game sends `want` once per connection, so a new
     /// member's `false` left a player who joined a room from inside another never watching its
-    /// games (Sarah's board, 2026-11-24: "im sitting out in a room, and im not automatically
-    /// brought in to spectate when their game starts?").
+    /// games (Sarah's board, 2026-11-24: a player sitting out was not brought in to spectate
+    /// when the others' game started).
     fn wants_watch(&self, conn: ConnId) -> bool {
         let Some(room) = self.member_of.get(&conn).and_then(|c| self.rooms.get(c)) else { return false };
         room.slot_of(conn).and_then(|i| room.slots[i].as_ref()).is_some_and(|m| m.watch)
@@ -2450,6 +2585,9 @@ impl RoomBook {
         uid: Uuid,
         code: &str,
     ) -> Result<TicketOutcome, &'static str> {
+        let items = self.items_of(self.game_of(code).unwrap_or_default());
+        let stages = self.rooms.get(code).map(|r| self.random_stages(r)).unwrap_or_default();
+        let hazards = self.game_of(code).and_then(|g| self.cfg.games.get(g)).map_or(0, |g| g.hazards);
         let room = self.rooms.get_mut(code).ok_or(msg::ROOM_NOT_FOUND)?;
         let slot = room.members().find(|(_, m)| m.info.uid == uid).map(|(i, _)| i).ok_or(msg::NOT_A_MEMBER)?;
         let (match_id, tickets, old, member_slots, host) = {
@@ -2514,9 +2652,9 @@ impl RoomBook {
                     match_id: Some(match_id.clone()),
                     is_host: Some(*i == host),
                     players: Some(ps),
-                    stages: Some(room.ruleset.stages.all().collect()),
-                    items: Some(self.cfg.rules.items),
-                    rules: Some(room.ruleset.rules.clone()),
+                    stages: Some(stages.clone()),
+                    items: Some(items),
+                    rules: Some(common::rooms::hazards_for(hazards, &room.ruleset.rules)),
                     set: set_ticket.clone(),
                     pick_from_stages: room.ruleset.pick_from_stages().then_some(true),
                     alternate_stages: room.ruleset.alternate_stages.then_some(true),
@@ -2544,7 +2682,8 @@ impl RoomBook {
             match_id: match_id.clone(),
             players: in_game.iter().map(|(_, m)| m.info.uid).collect(),
             host: room.slots[host].as_ref().map_or(Uuid::nil(), |m| m.info.uid),
-            stages: room.ruleset.stages.all().collect(),
+            stages,
+            game: room.game.clone(),
             room: common::db::MatchRoom {
                 code: code.to_string(),
                 mode: match mode {
@@ -2722,6 +2861,7 @@ mod tests {
             room_name: None,
             pair_room: true,
             netcode: common::client_engine::NETCODE,
+            game: String::new(),
         }
     }
 
@@ -3229,6 +3369,154 @@ mod tests {
         assert_eq!(last_state(&out, 1)["status"], "waiting");
         let set = play(&mut t, &code, 103);
         assert_eq!((set.game, set.wins), (1, [0, 0]));
+    }
+
+    /// A ruleset's stage ids are of one build of the game (`Ruleset::game`): a room plays its own
+    /// build's rulesets only, a mod's room as a P+ room.
+    #[test]
+    fn a_room_plays_rulesets_of_its_own_build() {
+        let mut t = T::new();
+        let cobalt = MemberInfo { game: "cobalt-1.34".into(), ..info(1) };
+        let fetch = |out: &[Output]| {
+            out.iter().find_map(|o| match o {
+                Output::FetchRuleset(f) => Some(f.clone()),
+                _ => None,
+            })
+        };
+        // The game's own Create Room asks for the remembered ruleset: looked up for the room's build.
+        let mut out = vec![];
+        let create = RoomRequest::Create { public: true, ruleset: None, remembered: true };
+        t.book.request(t.now, 1, &cobalt, create, &mut out);
+        let f = fetch(&out).expect("the remembered ruleset's lookup");
+        assert_eq!((f.code.as_deref(), f.game.as_str(), f.remember), (None, "cobalt-1.34", false));
+        let room = last_state(&out, 1)["code"].as_str().unwrap().to_string();
+        assert_eq!(t.book.game_of(&room), Some("cobalt-1.34"));
+        // A published P+ ruleset is refused; the room keeps its own.
+        let mut out = vec![];
+        t.book.request(t.now, 1, &cobalt, RoomRequest::Ruleset { code: Some("BCDFGH".into()) }, &mut out);
+        let f = fetch(&out).expect("the ruleset's lookup");
+        assert_eq!((f.game.as_str(), f.remember), ("cobalt-1.34", true));
+        let pplus = Ruleset { name: "Weekly".into(), version: 1, ..Default::default() };
+        let mut out = vec![];
+        t.book.ruleset_fetched(f.clone(), Ok(Some(("BCDFGH".into(), pplus.clone()))), &mut out);
+        assert_eq!(msgs(&out, 1)[0]["error"], msg::RULESET_OTHER_GAME);
+        // One made for Cobalt is played.
+        let own = Ruleset { name: "Cobalt Weekly".into(), version: 1, game: "cobalt-1.34".into(), ..Default::default() };
+        let mut out = vec![];
+        t.book.ruleset_fetched(f, Ok(Some(("CDFGHJ".into(), own.clone()))), &mut out);
+        let s = last_state(&out, 1);
+        assert_eq!((s["ruleset"]["code"].as_str(), s["ruleset"]["name"].as_str()), (Some("CDFGHJ"), Some("Cobalt Weekly")));
+        // Back to the build's default.
+        let mut out = vec![];
+        t.book.request(t.now, 1, &cobalt, RoomRequest::Ruleset { code: None }, &mut out);
+        let s = last_state(&out, 1);
+        assert_eq!((s["ruleset"]["name"].as_str(), s["ruleset"]["code"].as_str()), (Some("P+ default"), None));
+        // And a P+ room does not play Cobalt's ruleset.
+        let code = create_room_of(&mut t, 2);
+        let f = fetch(&t.req(2, RoomRequest::Ruleset { code: Some("CDFGHJ".into()) })).unwrap();
+        assert_eq!(f.game, "");
+        let mut out = vec![];
+        t.book.ruleset_fetched(f, Ok(Some(("CDFGHJ".into(), own))), &mut out);
+        assert_eq!(msgs(&out, 2)[0]["error"], msg::RULESET_OTHER_GAME);
+        assert!(t.book.game_of(&code).is_some_and(str::is_empty));
+    }
+
+    /// A mod's room starts with its own default under its own name, and takes only rulesets whose
+    /// stages its stage select has (card 1297: a ruleset marked vBrawl's that holds P+'s numbers).
+    /// A room on its game's default lists (2026-12-08): its single games draw their random stage from
+    /// the game's casual list; a set on it, or other lists, play its own lists (the Ranked ones for
+    /// the default, as P+'s always did).
+    #[test]
+    fn a_default_rooms_random_stages_are_the_casual_list_but_a_set_keeps_its_lists() {
+        let p_casual = vec![1, 2, 4, 5, 6, 9, 12, 13, 28, 31, 33, 35, 45, 46];
+        let vb_casual = vec![1, 2, 33, 13, 46, 19, 25, 3, 14, 12, 20];
+        let mut cfg = RoomsConfig { casual: p_casual.clone(), ..RoomsConfig::default() };
+        cfg.games.insert(
+            "vbrawl-v4".into(),
+            GameDefaults {
+                name: "vBrawl V4".into(),
+                starters: vec![1, 2, 33, 13, 46],
+                counterpicks: vec![19, 25, 3, 14, 12],
+                casual: vb_casual.clone(),
+                ..Default::default()
+            },
+        );
+        let mut t = T { book: RoomBook::new(cfg), now: Instant::now() };
+        let create = RoomRequest::Create { public: true, ruleset: None, remembered: false };
+        let mut out = vec![];
+        t.book.request(t.now, 1, &info(1), create.clone(), &mut out);
+        let p = last_state(&out, 1)["code"].as_str().unwrap().to_string();
+        let vb = MemberInfo { game: "vbrawl-v4".into(), ..info(2) };
+        t.book.request(t.now, 2, &vb, create, &mut out);
+        let v = last_state(&out, 2)["code"].as_str().unwrap().to_string();
+        let random = |t: &T, code: &str| t.book.random_stages(&t.book.rooms[code]);
+        assert_eq!(random(&t, &p), p_casual);
+        assert_eq!(random(&t, &v), vb_casual);
+        // The default's lists are Ranked's nine.
+        let nine: Vec<u16> = t.book.rooms[&p].ruleset.stages.all().collect();
+        assert_eq!(nine.len(), 9);
+        // A set on the default: its lists.
+        t.book.rooms.get_mut(&p).unwrap().ruleset.best_of = 3;
+        assert_eq!(random(&t, &p), nine);
+        t.book.rooms.get_mut(&p).unwrap().ruleset.best_of = 0;
+        // Loser picks from the list: the list.
+        t.book.rooms.get_mut(&p).unwrap().ruleset.stage_choice = StageChoice::LoserPicksList;
+        assert_eq!(random(&t, &p), nine);
+        t.book.rooms.get_mut(&p).unwrap().ruleset.stage_choice = StageChoice::LoserPicks;
+        // Other lists (the host's STAGE SWITCH): those.
+        t.book.rooms.get_mut(&p).unwrap().ruleset.stages.counterpicks.pop();
+        assert_eq!(random(&t, &p).len(), 8);
+    }
+
+    #[test]
+    fn a_mods_room_takes_only_stages_of_its_stage_select() {
+        let mut cfg = RoomsConfig::default();
+        cfg.games.insert(
+            "vbrawl-v4".into(),
+            GameDefaults {
+                name: "vBrawl V4".into(),
+                rules: ModeRules::default(),
+                starters: vec![1, 2, 33, 13, 46],
+                counterpicks: vec![19, 25, 3, 14, 12],
+                casual: vec![1, 2, 33, 13, 46, 19, 25, 3, 14, 12, 20],
+                hazards: 0,
+                stage_select: vec![1, 2, 3, 12, 13, 14, 19, 20, 25, 33, 46],
+            },
+        );
+        let mut t = T { book: RoomBook::new(cfg), now: Instant::now() };
+        let vb = MemberInfo { game: "vbrawl-v4".into(), ..info(1) };
+        let mut out = vec![];
+        t.book.request(t.now, 1, &vb, RoomRequest::Create { public: true, ruleset: None, remembered: false }, &mut out);
+        let s = last_state(&out, 1);
+        assert_eq!((s["ruleset"]["name"].as_str(), s["ruleset"]["code"].as_str()), (Some("vBrawl V4 default"), None));
+        let code = s["code"].as_str().unwrap().to_string();
+        let ruleset = |starters: Vec<u16>, counterpicks: Vec<u16>, hazards: Vec<u16>| Ruleset {
+            name: "Weekly".into(),
+            version: 1,
+            game: "vbrawl-v4".into(),
+            stages: StageLists { starters, counterpicks },
+            rules: MatchRules { hazard_stages: hazards, ..MatchRules::default() },
+            ..Default::default()
+        };
+        // A starter, a counterpick or a hazard stage that is not on the stage select.
+        for bad in [
+            ruleset(vec![1, 2, 33, 13, 0x40], vec![19], vec![]),
+            ruleset(vec![1, 2, 33, 13, 46], vec![0x40], vec![]),
+            ruleset(vec![1, 2, 33, 13, 46], vec![19], vec![0x1F]),
+        ] {
+            let mut out = vec![];
+            assert_eq!(t.book.apply_ruleset(&code, bad, Some("BCDFGH".into()), &mut out), Err(msg::RULESET_OTHER_GAME));
+        }
+        let mut out = vec![];
+        t.book.apply_ruleset(&code, ruleset(vec![1, 2, 33, 13, 46], vec![19, 20], vec![3]), Some("BCDFGH".into()), &mut out).unwrap();
+        assert_eq!(last_state(&out, 1)["ruleset"]["name"], "Weekly");
+        // A name too long for a ruleset's is not cut mid-word.
+        assert_eq!(default_name("vBrawl V4"), "vBrawl V4 default");
+        assert_eq!(default_name("A Very Long Mod Name 1.2.3 BETA"), "Default");
+    }
+
+    fn create_room_of(t: &mut T, conn: ConnId) -> String {
+        create(t, conn)
     }
 
     #[test]
@@ -3831,7 +4119,7 @@ mod tests {
     }
 
     /// A room of four open slots with two players starts as soon as both are ready (the user's,
-    /// 2026-10-18: "you can always play with open slots"); a third who joins during the game plays
+    /// 2026-10-18: open slots never hold a game back); a third who joins during the game plays
     /// the next one, which waits for them.
     #[test]
     fn two_players_start_with_open_slots_empty() {
@@ -3957,7 +4245,7 @@ mod tests {
 
     /// A member who is not in the room's game and wants it (`room-watch`) is a watch target with
     /// the game's match (the live book sends it); one watching it is not waited for: the next game
-    /// starts without them (the user's, 2026-10-19: "finish, never block"), and once they are back
+    /// starts without them (the user's, 2026-10-19: never block), and once they are back
     /// they are waited for again. Stopping or leaving ends the watch.
     #[test]
     fn a_member_watching_the_game_is_not_waited_for() {

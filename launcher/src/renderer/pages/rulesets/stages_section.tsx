@@ -1,11 +1,13 @@
+import type { GameRef } from "@common/game_stages";
+import { gameCompetitiveLists, gameStages, isPPlus, knowsGameStages } from "@common/game_stages";
 import type { StageLists } from "@common/rulesets";
 import { MAX_HAZARD_STAGES, PPLUS_LEGAL_STAGES, stageName } from "@common/rulesets";
-import { PPLUS_STAGES } from "@common/stages";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import WarningAmberRoundedIcon from "@mui/icons-material/WarningAmberRounded";
 import WarningRoundedIcon from "@mui/icons-material/WarningRounded";
 import { clsx } from "clsx";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { create } from "zustand";
 
 import { assetUrl, useGameAssets } from "@/styles/game_theme";
 
@@ -25,12 +27,59 @@ export function stageRole(stages: StageLists, id: number): StageRole {
   return stages.starters.includes(id) ? "starter" : stages.counterpicks.includes(id) ? "counterpick" : "off";
 }
 
-/** The stage's icon from the user's P+ files (src/brawl_assets/stages.ts), or undefined before they are extracted. */
-export const useStageIcon = () => {
+/**
+ * Other plugin games' stage icons (common/game_stages.ts), read from the player's card of each when first shown:
+ * undefined until asked, null for none (no card of it). Asked again after a new extraction, which empties the cache.
+ */
+const useGameStageIconStore = create<{
+  extractedAt: string | null;
+  byGame: Record<string, Record<string, string> | null | "loading">;
+}>(() => ({ extractedAt: null, byGame: {} }));
+
+function askGameStageIcons(game: string, extractedAt: string) {
+  const store = useGameStageIconStore;
+  if (store.getState().extractedAt !== extractedAt) {
+    store.setState({ extractedAt, byGame: {} });
+  }
+  if (store.getState().byGame[game] !== undefined) {
+    return;
+  }
+  store.setState((s) => ({ byGame: { ...s.byGame, [game]: "loading" } }));
+  const api = window.electron?.gameAssets;
+  void (api ? api.gameStageIcons(game) : Promise.resolve(null))
+    .catch(() => null)
+    .then((icons) => {
+      if (store.getState().extractedAt === extractedAt) {
+        store.setState((s) => ({ byGame: { ...s.byGame, [game]: icons } }));
+      }
+    });
+}
+
+/**
+ * The stage's icon in its game's stage select (none: Project+'s), from the user's files (src/brawl_assets/stages.ts;
+ * a mod's from its own card), or undefined before they are extracted or without them.
+ */
+export const useStageIcon = (game?: GameRef) => {
+  const pplus = isPPlus(game);
+  // (null: an unknown game, no icons)
+  const known = knowsGameStages(game);
   const icons = useGameAssets((s) => s.state?.manifest?.stages);
+  const extractedAt = useGameAssets((s) => s.state?.manifest?.extractedAt ?? null);
+  const modIcons = useGameStageIconStore((s) =>
+    pplus || !known || !game || s.extractedAt !== extractedAt ? undefined : s.byGame[game],
+  );
+  useEffect(() => {
+    if (!pplus && known && game && extractedAt) {
+      askGameStageIcons(game, extractedAt);
+    }
+  }, [pplus, known, game, extractedAt]);
   return (id: number): string | undefined => {
-    const e = icons?.[String(id)];
-    return e ? assetUrl(e.file) : undefined;
+    if (pplus) {
+      const e = icons?.[String(id)];
+      return e ? assetUrl(e.file) : undefined;
+    }
+    const file = modIcons && modIcons !== "loading" ? modIcons[String(id)] : undefined;
+    return file ? assetUrl(file) : undefined;
   };
 };
 
@@ -82,12 +131,14 @@ const HazardButton = ({ id, hazards }: { id: number; hazards: StageHazards }) =>
 
 const StageTile = ({
   id,
+  game,
   role,
   icon,
   onRole,
   hazards,
 }: {
   id: number;
+  game?: string;
   role: StageRole;
   icon?: string;
   onRole: (role: StageRole) => void;
@@ -96,10 +147,10 @@ const StageTile = ({
   <div className={clsx(styles.tile, styles[role])} data-stage={id} data-role={role}>
     <div className={styles.banner}>
       {icon && <img className={styles.art} src={icon} alt="" draggable={false} />}
-      <span className={styles.name}>{stageName(id)}</span>
+      <span className={styles.name}>{stageName(id, game)}</span>
       {hazards && <HazardButton id={id} hazards={hazards} />}
     </div>
-    <div className={styles.roles} role="group" aria-label={stageName(id)}>
+    <div className={styles.roles} role="group" aria-label={stageName(id, game)}>
       {ROLES.map((r) => (
         <button
           key={r}
@@ -118,29 +169,38 @@ const StageTile = ({
 
 /**
  * The ruleset's stages as tiles: each stage's name on its stage select icon, and Starter / Counterpick / Off under
- * it. P+'s legal stages first; the rest of P+'s stage select (and any other id a file brought) under "Other stages",
- * collapsed unless one of them is on.
+ * it. Its game's legal stages first (P+'s, or a mod's lists in mm's games table); the rest of the game's stage select
+ * (and any other id a file brought) under "Other stages", collapsed unless one of them is on.
  */
 export const StagesSection = ({
   stages,
+  game,
   onRole,
   icon,
   hazards,
 }: {
   stages: StageLists;
+  /** The ruleset's game (Ruleset `game`): whose stages the ids are. None: Project+. */
+  game?: string;
   onRole: (id: number, role: StageRole) => void;
   /** Per-stage hazards (the editor's); none: the tiles show no hazards. */
   hazards?: StageHazards;
-  /** The stage's icon URL; the extracted P+ icons by default. */
+  /** The stage's icon URL; the game's extracted icons by default. */
   icon?: (id: number) => string | undefined;
 }) => {
-  const extracted = useStageIcon();
+  const extracted = useStageIcon(game);
   const iconOf = icon ?? extracted;
-  const legalIds = PPLUS_LEGAL_STAGES.map((s) => s.id);
+  const all = gameStages(game).map((s) => s.id);
+  const lists = gameCompetitiveLists(game);
+  const legalIds = lists
+    ? [...lists.starters, ...lists.counterpicks].sort((a, b) => all.indexOf(a) - all.indexOf(b))
+    : isPPlus(game)
+    ? PPLUS_LEGAL_STAGES.map((s) => s.id)
+    : [];
   const listed = [...stages.starters, ...stages.counterpicks];
   const otherIds = [
-    ...PPLUS_STAGES.map((s) => s.id).filter((id) => !legalIds.includes(id)),
-    ...listed.filter((id) => !legalIds.includes(id) && !PPLUS_STAGES.some((s) => s.id === id)),
+    ...all.filter((id) => !legalIds.includes(id)),
+    ...listed.filter((id) => !legalIds.includes(id) && !all.includes(id)),
   ];
   const otherOn = otherIds.filter((id) => listed.includes(id)).length;
   const otherOwnHazards = otherIds.some((id) => hazards?.stages.includes(id));
@@ -152,6 +212,7 @@ export const StagesSection = ({
         <StageTile
           key={id}
           id={id}
+          game={game}
           role={stageRole(stages, id)}
           icon={iconOf(id)}
           onRole={(role) => onRole(id, role)}

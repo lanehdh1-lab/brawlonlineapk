@@ -2,7 +2,7 @@
 export const ShellMessages = {
   // The Home tab names they replace (pages/home/home_page.messages.ts, mods.messages.ts) and Play's name.
   play: () => "Play",
-  otherGames: () => "Other Games",
+  otherGames: () => "Games",
   spectate: () => "Spectate",
   // The rail's fold buttons: the Online / Friends panel's own words.
   showPlayers: () => "Online",
@@ -12,4 +12,6 @@ export const ShellMessages = {
   openSidebar: () => "Expand",
   // The folded sidebar's tools in a short window (new word, for Sarah's review).
   toolsMenu: () => "Menu",
+  // The logo's game menu (docs/design/pplus-mods.md §8; new words, for Sarah's review): the games the
+  // whole client switches to.
 };

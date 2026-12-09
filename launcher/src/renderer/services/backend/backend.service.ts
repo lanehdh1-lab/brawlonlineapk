@@ -25,6 +25,7 @@ import type {
 } from "@accounts/types";
 import { Preconditions } from "@common/preconditions";
 import type { DolphinService, PlayKey } from "@dolphin/types";
+import type { LauncherSearchStatus } from "@social/types";
 import log from "electron-log";
 
 import type { AuthService } from "../auth/types";
@@ -129,12 +130,12 @@ class AccountsBackendClient implements BackendService {
     };
   }
 
-  async fetchRankedNetplayProfile(userId: string): Promise<RankedProfile | undefined> {
-    return mapRankedProfile(await this._api.publicUser(userId));
+  async fetchRankedNetplayProfile(userId: string, game?: string): Promise<RankedProfile | undefined> {
+    return mapRankedProfile(await this._api.publicUser(userId, game));
   }
 
-  async fetchProfile(id: string): Promise<PlayerProfile> {
-    return await this._api.profile(id);
+  async fetchProfile(id: string, game?: string): Promise<PlayerProfile> {
+    return await this._api.profile(id, game);
   }
 
   async updateProfile(update: ProfileUpdate): Promise<PlayerProfile> {
@@ -169,8 +170,8 @@ class AccountsBackendClient implements BackendService {
     return (await this._api.launcherSettings()).tournamentsUrl;
   }
 
-  async fetchLeaderboard(after?: string, search?: string): Promise<LeaderboardPage> {
-    return await this._api.leaderboard({ limit: LEADERBOARD_PAGE_SIZE, after, q: search });
+  async fetchLeaderboard(after?: string, search?: string, game?: string): Promise<LeaderboardPage> {
+    return await this._api.leaderboard({ limit: LEADERBOARD_PAGE_SIZE, after, q: search, game });
   }
 
   async fetchMatchHistory(
@@ -191,12 +192,24 @@ class AccountsBackendClient implements BackendService {
     return await this._api.opponents(this._activeUid(), q);
   }
 
-  async fetchFriendsLeaderboard(): Promise<LeaderboardPage> {
-    return await this._api.friendsLeaderboard(this._activeUid());
+  async fetchFriendsLeaderboard(game?: string): Promise<LeaderboardPage> {
+    return await this._api.friendsLeaderboard(this._activeUid(), game);
   }
 
   async fetchRooms(): Promise<RoomList> {
     return await this._api.rooms(this._activeUid());
+  }
+
+  async startSearch(mode: "unranked" | "ranked", games: string[]): Promise<void> {
+    await this._api.startSearch(this._activeUid(), mode, games);
+  }
+
+  async cancelSearch(): Promise<void> {
+    await this._api.cancelSearch(this._activeUid());
+  }
+
+  async searchStatus(): Promise<LauncherSearchStatus> {
+    return await this._api.searchStatus(this._activeUid());
   }
 
   async setRoomName(kind: RoomKind, name: string | null): Promise<string | null> {
@@ -235,8 +248,8 @@ class AccountsBackendClient implements BackendService {
     return await this._api.ruleset(code);
   }
 
-  async fetchPublicRulesets(q: string, after?: string): Promise<RulesetPage> {
-    return await this._api.browseRulesets({ q: q.trim() || undefined, limit: PUBLIC_RULESETS_PAGE_SIZE, after });
+  async fetchPublicRulesets(q: string, after?: string, game?: string): Promise<RulesetPage> {
+    return await this._api.browseRulesets({ q: q.trim() || undefined, game, limit: PUBLIC_RULESETS_PAGE_SIZE, after });
   }
 
   async fetchMyRulesets(): Promise<MyRulesets> {

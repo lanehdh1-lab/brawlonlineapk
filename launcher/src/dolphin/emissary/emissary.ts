@@ -61,6 +61,12 @@ export const EMISSARY_FOLDER = "emissary-recomp";
  */
 export const EMISSARY_PLAYBACK_FOLDER = "playback";
 /**
+ * `<emissary-recomp>/snapshot-maker/`: the program that makes a game switch's snapshots, hidden
+ * (prepareForSnapshotMaker, docs/design/game-switch.md §4.7), with a portable root of its own as
+ * the playback program has.
+ */
+export const EMISSARY_MAKER_FOLDER = "snapshot-maker";
+/**
  * `<emissary-recomp>/program/` and `playback/program/`: the folder the game starts from, the same
  * one for every version (linkProgram).
  */
@@ -69,6 +75,12 @@ export const EMISSARY_PROGRAM_FOLDER = "program";
 const MIRROR_DONE = ".brawl-online-linked";
 export const EMISSARY_API = `https://api.github.com/repos/${EMISSARY_REPO}/releases`;
 const DOWNLOAD_PREFIX = `https://github.com/${EMISSARY_REPO}/releases/download/`;
+/**
+ * github.com's page of the latest release, which redirects to `/releases/tag/<tag>`: the tag
+ * without the API (releaseFromPages).
+ */
+export const EMISSARY_LATEST_PAGE = `https://github.com/${EMISSARY_REPO}/releases/latest`;
+const TAG_PAGE_PREFIX = `https://github.com/${EMISSARY_REPO}/releases/tag/`;
 
 const MAX_ARCHIVE = 1024 * 1024 * 1024;
 const RELEASE_TTL_MS = 10 * 60 * 1000;
@@ -227,6 +239,34 @@ export function parseRelease(v: unknown, platform: Platform, arch: string = proc
   };
 }
 
+/**
+ * Release `tag` as GitHub's API would describe it (for parseRelease), from its manifest.json:
+ * EmissaryRecomp's tools/release.py lists every download there (`platforms.<name>.asset`, `size`,
+ * `sha256`), in the same release. For when the API refuses (releaseFromPages).
+ */
+export function releaseFromManifest(tag: string, manifest: unknown): unknown {
+  const platforms = (manifest as { platforms?: unknown } | null)?.platforms;
+  if (!platforms || typeof platforms !== "object") {
+    throw new EmissaryError(`EmissaryRecomp ${tag}'s manifest.json lists no downloads.`);
+  }
+  const assets: { name: string; size: unknown; browser_download_url: string; digest?: string }[] = [
+    { name: "manifest.json", size: 1, browser_download_url: `${DOWNLOAD_PREFIX}${tag}/manifest.json` },
+  ];
+  for (const p of Object.values(platforms as Record<string, unknown>)) {
+    const { asset, size, sha256 } = (p ?? {}) as { asset?: unknown; size?: unknown; sha256?: unknown };
+    if (typeof asset !== "string" || !/^[\w.+-]{1,120}$/.test(asset)) {
+      continue;
+    }
+    assets.push({
+      name: asset,
+      size,
+      browser_download_url: `${DOWNLOAD_PREFIX}${tag}/${asset}`,
+      digest: typeof sha256 === "string" ? `sha256:${sha256}` : undefined,
+    });
+  }
+  return { tag_name: tag, assets };
+}
+
 /** Asks a loader which engine it starts on this computer (askEngine, or a test double). */
 export type EngineQuery = (exe: string) => Promise<string | null>;
 
@@ -333,7 +373,10 @@ export function parseExtractProgress(line: string): number | null {
   return m ? Math.min(100, Number(m[1])) : null;
 }
 
-type Fetch = (url: string, init?: { signal?: AbortSignal; headers?: Record<string, string> }) => Promise<Response>;
+type Fetch = (
+  url: string,
+  init?: { signal?: AbortSignal; headers?: Record<string, string>; method?: string; redirect?: RequestRedirect },
+) => Promise<Response>;
 
 type Current = {
   v: 1;
@@ -368,6 +411,26 @@ export type EmissaryFeatures = {
    * no extracted copy of the game. Absent in records from before it was read.
    */
   discImages?: boolean;
+  /**
+   * Its core names a mod of Project+ to mm as Dolphin does (BRAWL_ONLINE_BOOT_FILE: the file the
+   * netplay Dolphin would boot, docs/design/pplus-mods.md §2). A core before it says nothing of
+   * the build, which mm takes as Project+: a mod is never started in it. Absent in records from
+   * before it was read.
+   */
+  plusFamily?: boolean;
+  /**
+   * It plays a search of several games (docs/design/game-switch.md §4.7): it keeps a snapshot of each build it runs at
+   * its menus and, when mm pairs the player in another of the list's builds, becomes that build from it (its
+   * RecompEngine's AtMenus / SwitchGame, whose log line is the marker). Before it, the launcher searches the games
+   * itself. Absent in records from before it was read.
+   */
+  gameSwitch?: boolean;
+  /**
+   * It makes a game switch's snapshot unseen (docs/design/game-switch.md §4.7): its window never shows when
+   * AURORA_HIDDEN_WINDOW=1 (and it runs on, where a hidden window pauses the game), and its core stops it once the
+   * snapshot is kept (BRAWL_ONLINE_SNAPSHOT_MAKER). Absent in records from before it was read.
+   */
+  snapshotMaker?: boolean;
 };
 
 const FEATURE_MARKERS: Record<keyof EmissaryFeatures, string> = {
@@ -375,6 +438,9 @@ const FEATURE_MARKERS: Record<keyof EmissaryFeatures, string> = {
   core: "BRAWL_ONLINE_CORE",
   playback: "BRAWL_ONLINE_REPLAY_COMM",
   discImages: "--probe-disc",
+  plusFamily: "BRAWL_ONLINE_BOOT_FILE",
+  gameSwitch: "game switch: kept a snapshot of",
+  snapshotMaker: "AURORA_HIDDEN_WINDOW",
 };
 
 /** Whether `file` holds each of `markers` (read in chunks: the program is about 240 MB). */
@@ -402,7 +468,15 @@ async function fileHolds(file: string, markers: string[]): Promise<boolean[]> {
 
 /** Scans the program's files (CI's WiiCompiled, v0.6.0's engine DLLs or Linux program) for the feature switches' names. */
 export async function releaseFeatures(programDir: string): Promise<EmissaryFeatures> {
-  const found: Required<EmissaryFeatures> = { readOnlyCard: false, core: false, playback: false, discImages: false };
+  const found: Required<EmissaryFeatures> = {
+    readOnlyCard: false,
+    core: false,
+    playback: false,
+    discImages: false,
+    plusFamily: false,
+    gameSwitch: false,
+    snapshotMaker: false,
+  };
   const names = await fs.promises.readdir(programDir).catch(() => [] as string[]);
   const targets = names.filter((n) =>
     // Emissary: the macOS program, in Emissary.app/Contents/MacOS.
@@ -519,6 +593,12 @@ export class EmissaryRecomp {
   private readonly discImagesFeature = new Map<string, boolean>();
   /** Images a program refused (`--probe-disc`): program, image, its size and time; not asked again. */
   private readonly probeRefused = new Set<string>();
+  /** Whether a version plays mods of Project+, for records from before current.json said (prepareForPlay). */
+  private readonly plusFamilyFeature = new Map<string, boolean>();
+  /** The snapshotMaker feature of releases whose record is from before it was read (by version). */
+  private readonly makerFeature = new Map<string, boolean>();
+  /** A snapshot maker runs from EMISSARY_MAKER_FOLDER: not removed or relinked meanwhile. */
+  private makerRunning = false;
   /**
    * The engine this computer's loader names (missingEngine), asked once while the launcher runs:
    * never written down, so an install moved to another computer is asked again there.
@@ -632,19 +712,11 @@ export class EmissaryRecomp {
     if (this.release && !refresh && Date.now() - this.releaseAt < RELEASE_TTL_MS) {
       return this.release;
     }
-    const url = this.opts.tag ? `${EMISSARY_API}/tags/${encodeURIComponent(this.opts.tag)}` : `${EMISSARY_API}/latest`;
     try {
-      const res = await fetchRetrying(
-        this.fetchImpl,
-        url,
-        { headers: { Accept: "application/vnd.github+json", "User-Agent": "BrawlOnline-Launcher" } },
-        (err) => this.log(`EmissaryRecomp: no answer from GitHub, asking again (${fetchErrorMessage(err)})`),
-      );
-      if (!res.ok) {
-        throw new EmissaryError(`GitHub answered HTTP ${res.status}`);
+      const release = await this.readRelease(this.opts.tag ?? null);
+      if (!release.manifest) {
+        release.manifest = await this.readManifest(release);
       }
-      const release = parseRelease(await res.json(), this.platform, this.arch);
-      release.manifest = await this.readManifest(release);
       this.release = release;
       this.releaseAt = Date.now();
       this.releaseError = null;
@@ -662,20 +734,82 @@ export class EmissaryRecomp {
       return latest;
     }
     try {
-      const res = await fetchRetrying(
-        this.fetchImpl,
-        `${EMISSARY_API}/tags/${encodeURIComponent(version)}`,
-        { headers: { Accept: "application/vnd.github+json", "User-Agent": "BrawlOnline-Launcher" } },
-        (err) => this.log(`EmissaryRecomp: no answer from GitHub, asking again (${fetchErrorMessage(err)})`),
-      );
-      if (!res.ok) {
-        throw new EmissaryError(`GitHub answered HTTP ${res.status}`);
-      }
-      return parseRelease(await res.json(), this.platform, this.arch);
+      return await this.readRelease(version);
     } catch (err) {
       this.log(`EmissaryRecomp ${version}: could not read its release (${fetchErrorMessage(err)})`);
       return null;
     }
+  }
+
+  /**
+   * Release `tag` (the latest when null) from GitHub's API, or from github.com's pages when the
+   * API refuses. The API allows 60 calls an hour per address without a login: behind
+   * carrier-grade NAT many players share one address, and every launcher there was told
+   * HTTP 403 for hours and never updated (bug report #500, stuck on v0.7.12).
+   */
+  private async readRelease(tag: string | null): Promise<EmissaryRelease> {
+    const url = tag ? `${EMISSARY_API}/tags/${encodeURIComponent(tag)}` : `${EMISSARY_API}/latest`;
+    const res = await fetchRetrying(
+      this.fetchImpl,
+      url,
+      { headers: { Accept: "application/vnd.github+json", "User-Agent": "BrawlOnline-Launcher" } },
+      (err) => this.log(`EmissaryRecomp: no answer from GitHub, asking again (${fetchErrorMessage(err)})`),
+    );
+    if (res.ok) {
+      return parseRelease(await res.json(), this.platform, this.arch);
+    }
+    const refused = `GitHub answered HTTP ${res.status}`;
+    try {
+      const release = await this.releaseFromPages(tag);
+      this.log(
+        `EmissaryRecomp: ${refused} to its API; read ${release.version} from the release's manifest.json instead`,
+      );
+      return release;
+    } catch (err) {
+      throw new EmissaryError(`${refused}; the release page: ${fetchErrorMessage(err)}`);
+    }
+  }
+
+  /**
+   * Release `tag` (the latest when null) without GitHub's API: the latest tag from where
+   * github.com's latest-release page redirects, the downloads from the release's manifest.json
+   * (releaseFromManifest). Neither counts against the API's limit.
+   */
+  private async releaseFromPages(wanted: string | null): Promise<EmissaryRelease> {
+    const headers = { "User-Agent": "BrawlOnline-Launcher" };
+    let tag = wanted;
+    if (!tag) {
+      const res = await fetchRetrying(this.fetchImpl, EMISSARY_LATEST_PAGE, {
+        method: "HEAD",
+        redirect: "manual",
+        headers,
+      });
+      const where = res.headers.get("location") ?? (res.ok ? res.url : "");
+      let to = "";
+      try {
+        to = where ? new URL(where, EMISSARY_LATEST_PAGE).href : "";
+      } catch {
+        // not an address
+      }
+      const found = to.startsWith(TAG_PAGE_PREFIX) ? decodeURIComponent(to.slice(TAG_PAGE_PREFIX.length)) : "";
+      if (!/^[\w.+-]{1,40}$/.test(found)) {
+        throw new EmissaryError(`HTTP ${res.status}, to no release${where ? ` (${where.slice(0, 120)})` : ""}`);
+      }
+      tag = found;
+    }
+    const res = await fetchRetrying(this.fetchImpl, `${DOWNLOAD_PREFIX}${tag}/manifest.json`, { headers });
+    if (!res.ok) {
+      throw new EmissaryError(`its manifest.json: HTTP ${res.status}`);
+    }
+    const text = await res.text();
+    const json: unknown = text.length <= MAX_MANIFEST_BYTES ? JSON.parse(text) : null;
+    const manifest = parseManifest(json);
+    if (!manifest || manifest.version !== tag) {
+      throw new EmissaryError(`its manifest.json is not ${tag}'s`);
+    }
+    const release = parseRelease(releaseFromManifest(tag, json), this.platform, this.arch);
+    release.manifest = manifest;
+    return release;
   }
 
   /** A release's manifest.json (the same one again for the same release); null without one or when unreadable. */
@@ -765,6 +899,7 @@ export class EmissaryRecomp {
             installedAt: program.installedAt,
             playsOnline: playsOnline(program),
             brawlOnline: program.manifest?.brawlOnline ?? null,
+            switchesGames: program.features?.gameSwitch === true,
           }
         : null,
       gameFiles: files ? { bytes: files.image ? 0 : files.bytes } : null,
@@ -807,10 +942,13 @@ export class EmissaryRecomp {
    * a release downloaded while the game ran is switched to, and a newer one is downloaded now
    * (`onJob`: its progress, for the Play button) before the game starts. Only ever before a start:
    * a running game is never stopped for an update (it is staged and played next time, setup.ts).
-   * Resolves to the program to start, or to why Dolphin plays instead.
+   * Resolves to the program to start, or to why Dolphin plays instead. `opts.plusFamily`: the game
+   * is a mod of Project+ (launchPlusFamilyDolphin), which only a release whose core names its build
+   * plays (EmissaryFeatures.plusFamily).
    */
   async prepareForPlay(
     onJob?: (job: EmissaryJob) => void,
+    opts: { plusFamily?: boolean } = {},
   ): Promise<{ exe: string; version: string } | { fallback: EmissaryFallback }> {
     if (!this.supported) {
       return { fallback: { reason: "status", status: this.unsupportedStatus } };
@@ -875,10 +1013,89 @@ export class EmissaryRecomp {
       if (!s.installed.playsOnline) {
         return { fallback: { reason: "noOnline" } };
       }
+      if (opts.plusFamily && !(await this.playsPlusFamily(s.installed.version, exe))) {
+        this.log(`EmissaryRecomp ${s.installed.version}: its core can't name a mod's build to mm, Dolphin plays`);
+        return { fallback: { reason: "noMods" } };
+      }
       return { exe: await this.programToStart(exe, this.file(EMISSARY_PROGRAM_FOLDER)), version: s.installed.version };
     } finally {
       this.onJob = null;
     }
+  }
+
+  /** Whether the installed `version` (its program `exe`) plays mods of Project+: its record, else read once. */
+  private async playsPlusFamily(version: string, exe: string): Promise<boolean> {
+    const current = await this.readJson<Current>("current.json");
+    let plays = current?.version === version ? current.features?.plusFamily : undefined;
+    plays ??= this.plusFamilyFeature.get(version);
+    if (plays === undefined) {
+      plays = (await releaseFeatures(path.dirname(exe))).plusFamily === true;
+      this.plusFamilyFeature.set(version, plays);
+    }
+    return plays;
+  }
+
+  /** The snapshot maker's portable root (EMISSARY_MAKER_FOLDER). */
+  get makerRoot(): string {
+    return path.join(this.opts.root, EMISSARY_MAKER_FOLDER);
+  }
+
+  /** The snapshot maker's settings, save and logs. */
+  get makerUserData(): string {
+    return path.join(this.makerRoot, "UserData");
+  }
+
+  /** A snapshot maker started (true) or ended (false). */
+  setMakerRunning(running: boolean) {
+    this.makerRunning = running;
+  }
+
+  /**
+   * The program for a game switch snapshot maker (manager._makeEmissarySnapshot, docs/design/game-switch.md §4.7),
+   * or why none runs: the installed version as it is (never a download), when it plays online and makes snapshots
+   * unseen (EmissaryFeatures.snapshotMaker). Hard links in `snapshot-maker/` with a portable root of its own, as a
+   * replay's program has, so it never touches the open game's NAND, card or settings.
+   */
+  async prepareForSnapshotMaker(): Promise<{ exe: string; version: string } | { why: string }> {
+    if (!this.supported) {
+      return { why: "it isn't made for this computer" };
+    }
+    if (this.job || this.installing) {
+      return { why: "it is being downloaded" };
+    }
+    const current = await this.readJson<Current>("current.json");
+    const exe = await this.engine();
+    if (!current || !exe) {
+      return { why: "it isn't installed" };
+    }
+    if (!(await this.gameFilesCurrent(await this.readJson<GameFiles>("game.json")))) {
+      return { why: "its game files aren't the Settings disc's" };
+    }
+    if (!playsOnline(current)) {
+      return { why: `${current.version} can't play online` };
+    }
+    let makes = current.features?.snapshotMaker ?? this.makerFeature.get(current.version);
+    if (makes === undefined) {
+      makes = (await releaseFeatures(path.dirname(exe))).snapshotMaker === true;
+      this.makerFeature.set(current.version, makes);
+    }
+    if (!makes) {
+      return { why: `${current.version} can't make game switch snapshots` };
+    }
+    const versionDir = this.versionDir(current.version);
+    const program = path.relative(versionDir, exe);
+    const need = await this.missingEngine(versionDir, program);
+    if (need) {
+      return { why: `${current.version} has no ${need} for this computer yet` };
+    }
+    await fs.promises.mkdir(this.makerUserData, { recursive: true });
+    await fs.promises.writeFile(path.join(this.makerRoot, "portable.txt"), PORTABLE_TEXT);
+    const linked = path.join(this.makerRoot, EMISSARY_PROGRAM_FOLDER);
+    const done = await this.linkStamp(current, path.dirname(exe));
+    if (!(await this.linkProgram(versionDir, linked, done, this.makerRunning))) {
+      return { why: `${current.version} could not be linked for the snapshot maker` };
+    }
+    return { exe: path.join(linked, program), version: current.version };
   }
 
   /** The playback program's portable root (EMISSARY_PLAYBACK_FOLDER). */
@@ -903,7 +1120,9 @@ export class EmissaryRecomp {
    * Play's game is open: it runs from `playback/` (hard links of that version's files, with a
    * portable root of its own), so two of them never share a UserData.
    */
-  async prepareForPlayback(): Promise<{ exe: string; version: string } | { why: string }> {
+  async prepareForPlayback(
+    opts: { plusFamily?: boolean } = {},
+  ): Promise<{ exe: string; version: string } | { why: string }> {
     if (!this.supported) {
       return {
         why: this.opts.missingCpu?.length
@@ -934,6 +1153,9 @@ export class EmissaryRecomp {
     }
     if (!playback) {
       return { why: `${current.version} can't play replays` };
+    }
+    if (opts.plusFamily && !(await this.playsPlusFamily(current.version, exe))) {
+      return { why: `${current.version} can't play mods of Project+` };
     }
     const versionDir = this.versionDir(current.version);
     const program = path.relative(versionDir, exe);
@@ -981,8 +1203,8 @@ export class EmissaryRecomp {
    * `dest` holds `versionDir`'s files as hard links (linkTree), linked from `done` (linkStamp);
    * false when it can't be made so now. The game starts from the same folder whatever its version:
    * Windows keeps a program's volume in its mixer by the program's path, so a folder of its own
-   * per version started every update at full volume again (Sarah's board: "every time we update
-   * emissary either on staging or on prod it resets window's stored per-app volume for it").
+   * per version started every update at full volume again (Windows' stored per-app volume was reset
+   * on every update, staging or prod).
    * Never relinked while a game may run from it (`inUse` and it exists: false, nothing touched;
    * Windows renames a folder whose program runs, and deleting its files would pull them from under
    * the game), and otherwise linked beside it and swapped in by renames, so it is always whole.
@@ -1312,7 +1534,8 @@ export class EmissaryRecomp {
     };
     this.log(
       `EmissaryRecomp ${release.version}: ${program}, read-only card ${record.features?.readOnlyCard}, ` +
-        `Brawl Online core ${record.features?.core}, playback ${record.features?.playback}` +
+        `Brawl Online core ${record.features?.core}, playback ${record.features?.playback}, ` +
+        `mods of Project+ ${record.features?.plusFamily}, game switch ${record.features?.gameSwitch}` +
         (release.manifest
           ? `, built from Brawl Online ${release.manifest.brawlOnline}, protocol ${release.manifest.protocol}`
           : ", no manifest"),
@@ -1627,7 +1850,7 @@ export class EmissaryRecomp {
 
   /** Deletes the program, the disc's files, its settings and saves. */
   async remove(): Promise<void> {
-    if (this.running || this.playbackRunning > 0) {
+    if (this.running || this.playbackRunning > 0 || this.makerRunning) {
       throw new EmissaryError("Close EmissaryRecomp first.");
     }
     if (this.job) {
@@ -1638,6 +1861,7 @@ export class EmissaryRecomp {
       await unlinkBrawlSave(path.join(this.userData, "NAND"));
       await unlinkBrawlSave(path.join(this.playbackUserData, "NAND"));
       await unlinkShared(this.playbackUserData);
+      await unlinkBrawlSave(path.join(this.makerUserData, "NAND"));
       await removeTree(this.opts.root);
     });
     this.lastError = null;

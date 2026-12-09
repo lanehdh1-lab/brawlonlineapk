@@ -22,6 +22,7 @@
 #include <OS/OSCache.h>
 #include <string.h>
 
+#include "build.h"
 #include "labels.h"
 #include "online.h"
 #include "ppom.h"
@@ -169,7 +170,8 @@ namespace RulesPages {
     }
 
     static bool strikesUsed() { return s.bestOf > 0 || s.choice == PPOM::CHOICE_STRIKE; }
-    static bool regen() { return SpecialBox::row(PPOM::SR_ATTACK) == 2; }
+    // (P+'s Regen and its FRAME CONTROL; ATTACK 2 is Brawl's Bunny Hood on vBrawl)
+    static bool regen() { return SpecialBox::row(PPOM::SR_ATTACK) == 2 && Build::pplusSpecial(); }
 
     // ---- The values as text ------------------------------------------------------------------
     static void strikeText(char* out)
@@ -439,11 +441,14 @@ namespace RulesPages {
         if (isPtr((u32)s.footMsg) && s.footMsbin) ((PrintIndexFn)0x800B91B8)(s.footMsg, 0, s.footLine, s.footMsbin);
     }
 
-    // MORE RULES' own descriptions (P+'s rules msbin, lines 17-26).
+    // MORE RULES' own descriptions (P+'s rules msbin, lines 17-26; Brawl's own, vBrawl's: "Set a
+    // time limit for stock matches.", "...midmatch pausing...", "...scores on the screen.", "...damage
+    // percentages...", "Exclude stages from random selection.").
     static bool moreRulesLine(const void* msbin, u32 line)
     {
         static const char* const KEYS[] = {"one-minute", "teammates", "pause", "Pause", "L-cancel",
-                                           "landing-lag", "input", "Adjust stages"};
+                                           "landing-lag", "input", "Adjust stages", "time limit for stock",
+                                           "midmatch", "scores on", "damage percentages", "Exclude stages"};
         for (u32 i = 0; i < sizeof(KEYS) / sizeof(KEYS[0]); i++) {
             if (Online::msbinLineContains(msbin, (int)line, KEYS[i])) return true;
         }
@@ -488,8 +493,8 @@ namespace RulesPages {
     // P+'s rows turn with CHR animations of their own (MenMainIcon01xx_TopN__0..__5, slot +0x0C of
     // the MuObject's animations): __0 / __2 come in from the right, __1 / __3 go out to the left,
     // and there are none the other way, so its turn back (MORE RULES -> RULES) moves the same way
-    // as its turn forward (Sarah's board, 2026-10-27: "pressing L to go back ALSO plays the same
-    // swipe-right animation"). Mirrored here: right after P+ gave each model its __0 (coming in)
+    // as its turn forward (Sarah's board, 2026-10-27: L back played the same swipe-right
+    // animation). Mirrored here: right after P+ gave each model its __0 (coming in)
     // or __1 (going out), each gets the other, played backwards (frame from its last to 0, the
     // rate 0 and the frame ours): RULES comes in from the left, MORE RULES goes out to the right.
     typedef void (*ChangeAnimFn)(u8* obj, const char* name);

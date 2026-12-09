@@ -16,6 +16,7 @@ import androidx.lifecycle.flowWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import org.dolphinemu.dolphinemu.NativeLibrary
 import org.dolphinemu.dolphinemu.activities.EmulationActivity
 import org.dolphinemu.dolphinemu.services.GameFileCacheManager
 import org.dolphinemu.dolphinemu.ui.main.ThemeProvider
@@ -35,7 +36,16 @@ class BrawlOnlineActivity : AppCompatActivity(), ThemeProvider {
 
         viewModel.launchGame
             .flowWithLifecycle(lifecycle, Lifecycle.State.STARTED)
-            .onEach { EmulationActivity.launch(this, it, false) }
+            .onEach { path ->
+                if (NativeLibrary.IsRunning()) {
+                    // The game is still running behind this screen: show it, with the request waiting.
+                    startActivity(
+                        Intent(this, EmulationActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    )
+                } else if (path.isNotEmpty()) {
+                    EmulationActivity.launch(this, path, false)
+                }
+            }
             .launchIn(lifecycleScope)
 
         setContent {

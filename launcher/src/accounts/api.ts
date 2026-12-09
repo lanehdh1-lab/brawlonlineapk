@@ -8,6 +8,7 @@ import {
   ipc_accountsAdminUpdateUser,
   ipc_accountsAdminUser,
   ipc_accountsBrowseRulesets,
+  ipc_accountsCancelSearch,
   ipc_accountsChangeEmail,
   ipc_accountsChangelogs,
   ipc_accountsCooldownNotice,
@@ -36,11 +37,13 @@ import {
   ipc_accountsResendVerification,
   ipc_accountsRooms,
   ipc_accountsRuleset,
+  ipc_accountsSearchStatus,
   ipc_accountsServiceUrls,
   ipc_accountsSetRememberedRuleset,
   ipc_accountsSetRoomName,
   ipc_accountsSetRulesetHidden,
   ipc_accountsSignUp,
+  ipc_accountsStartSearch,
   ipc_accountsTwitchConnect,
   ipc_accountsTwitchDisconnect,
   ipc_accountsTwitchLink,
@@ -90,14 +93,14 @@ const accountsApi: AccountsApi = {
   async rename(uid, displayName) {
     return unwrap(await ipc_accountsRename.renderer!.trigger({ uid, displayName }));
   },
-  async publicUser(uid) {
-    return unwrap(await ipc_accountsPublicUser.renderer!.trigger({ uid }));
+  async publicUser(uid, game) {
+    return unwrap(await ipc_accountsPublicUser.renderer!.trigger({ uid, game }));
   },
   async updateProfile(uid, update) {
     return unwrap(await ipc_accountsUpdateProfile.renderer!.trigger({ uid, update }));
   },
-  async profile(id) {
-    return unwrap(await ipc_accountsProfile.renderer!.trigger({ id }));
+  async profile(id, game) {
+    return unwrap(await ipc_accountsProfile.renderer!.trigger({ id, game }));
   },
   async launcherSettings() {
     return unwrap(await ipc_accountsLauncherSettings.renderer!.trigger({}));
@@ -126,14 +129,23 @@ const accountsApi: AccountsApi = {
   async opponents(uid, q) {
     return unwrap(await ipc_accountsOpponents.renderer!.trigger({ uid, q }));
   },
-  async friendsLeaderboard(uid) {
-    return unwrap(await ipc_accountsFriendsLeaderboard.renderer!.trigger({ uid }));
+  async friendsLeaderboard(uid, game) {
+    return unwrap(await ipc_accountsFriendsLeaderboard.renderer!.trigger({ uid, game }));
   },
   async matchHistory(uid, query) {
     return unwrap(await ipc_accountsMatchHistory.renderer!.trigger({ uid, ...query }));
   },
   async rooms(uid) {
     return unwrap(await ipc_accountsRooms.renderer!.trigger({ uid }));
+  },
+  async startSearch(uid, mode, games) {
+    return unwrap(await ipc_accountsStartSearch.renderer!.trigger({ uid, mode, games }));
+  },
+  async cancelSearch(uid) {
+    return unwrap(await ipc_accountsCancelSearch.renderer!.trigger({ uid }));
+  },
+  async searchStatus(uid) {
+    return unwrap(await ipc_accountsSearchStatus.renderer!.trigger({ uid }));
   },
   async setRoomName(uid, kind, name) {
     return unwrap(await ipc_accountsSetRoomName.renderer!.trigger({ uid, kind, name }));

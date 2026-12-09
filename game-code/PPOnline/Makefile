@@ -14,6 +14,8 @@ include $(TOPDIR)/lib/base_rules
 # SOURCES is a list of directories containing source code
 # INCLUDES is a list of directories containing extra header files
 #---------------------------------------------------------------------------------
+# One plugin for every build of the game (include/variant.h; until 2026-12-06 a VARIANT built
+# one per kind of build).
 TARGET		:=	PPOnlineMain
 RELID		:=  20560
 BUILD		:=	build
@@ -178,12 +180,20 @@ room_css.o room_rules.o room_play.o rules_button.o: CXXFLAGS += -Oz
 # no longer loaded (test_online_big_costumes.py). Not stage_switch.o then: at -Oz its cursor frame's
 # place came out wrong (test_room_stage_switch.py; below).
 sss_cursors.o sss_portraits.o labels.o: CXXFLAGS += -Oz
+# P+'s "(X) STRIKE" on a stage select without P+'s legend (2026-12-08): the same.
+sss_strike_hint.o: CXXFLAGS += -Oz
 # Potato mode (2026-11-01): -Oz from the start, for the same heap room.
 potato.o: CXXFLAGS += -Oz
 # Any screen shape (2026-11-13): the same.
 local_aspect.o: CXXFLAGS += -Oz
 # Gecko Codes (2026-11-28 screen shake, 11-30 red flash on a missed L-cancel): the same.
 screen_shake.o red_flash.o: CXXFLAGS += -Oz
+# The build's own tables and layout (2026-11-14): -Oz from the start, for heap room.
+build.o layout.o: CXXFLAGS += -Oz
+# What only some kinds of build have (source/variant, include/variant.h; 2026-11-17): the same.
+brawlex.o old_stage_select.o models_by_name.o other_fonts.o rebuild_rules.o restore_online.o word_buttons.o: CXXFLAGS += -Oz
+# P+'s stage soundbanks' tables put back (2026-12-06, bug #481): the same.
+sound_groups.o: CXXFLAGS += -Oz
 # The waiting room (2026-11-03): -O0 until a 2v2 party's pair room grew the plugin about 3.5 KB and
 # the biggest costume no longer loaded (test_online_big_costumes.py); at -Oz the plugin is back to
 # its size before (test_waiting_room.py, test_twos_pair_room.py).

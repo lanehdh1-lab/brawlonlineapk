@@ -26,6 +26,7 @@ from test_room_rules import session_rules
 from test_room_stage_list import FD, STAGES
 from test_rooms_game import (ART, CSS, _all, launcher_answer, lock_of, pick, room_view, to_join_room, type_room_code,
                              until_view, write_create)
+import mod_adapt  # noqa: E402
 import online_set  # noqa: E402
 import ppom  # noqa: E402
 
@@ -266,14 +267,18 @@ def test_all_star_costume_files(backend: OnlineBackend, dolphin: Callable[..., D
                                ruleset_with("All-Star files", special={"other": "all-star"}))
     samus, falcon = B.CSS_ID["samus"], B.CSS_ID["captain_falcon"]
     files = {css: costume_files(a, css) for css in (samus, falcon)}
-    assert len(files[samus]) > 9 and len(files[falcon]) > 17, files
-    want_a, want_b = files[falcon][17], files[samus][9]
-    assert (want_a, want_b) == (44, 27), (want_a, want_b)   # P+ v3.2.1
+    assert len(files[samus]) > 9 and len(files[falcon]) > 1, files
+    # Falcon's costume whose file number is the highest of his list (P+'s 17, FitCaptain44.pac:
+    # a file past 31, and not its costume number), by the build's own list: a mod has other
+    # costumes (Cobalt's Falcon has 17, numbered 0-16).
+    falcon_costume = max(range(len(files[falcon])), key=lambda k: files[falcon][k])
+    want_a, want_b = files[falcon][falcon_costume], files[samus][9]
+    assert mod_adapt.active() or (falcon_costume, want_a, want_b) == (17, 44, 27), (falcon_costume, want_a, want_b)   # P+ v3.2.1
     falcon_kind, samus_kind = B.CSS_TO_CHAR_KIND[falcon], B.CSS_TO_CHAR_KIND[samus]
     all_star_roster(a, [])
-    costume_on_css(a, falcon, 17)
+    costume_on_css(a, falcon, falcon_costume)
     # A's roster as P+'s CSS made it: Falcon, his costume's file and its number.
-    assert a.c.read_mem(ALL_STAR_TABLE, 4) == bytes((falcon_kind, want_a, 17, 0xCC)), a.c.read_mem(ALL_STAR_TABLE, 4).hex()
+    assert a.c.read_mem(ALL_STAR_TABLE, 4) == bytes((falcon_kind, want_a, falcon_costume, 0xCC)), a.c.read_mem(ALL_STAR_TABLE, 4).hex()
     costume_on_css(b, samus, 9)
     all_star_roster(b, [])   # none placed since All-Star came on
     players = [a, b]
@@ -288,7 +293,7 @@ def test_all_star_costume_files(backend: OnlineBackend, dolphin: Callable[..., D
     a.steps("wait 200")
     for g in players:
         se = ppom.read_session(g.c, ppom.find_block(g.c))
-        assert [x["roster"] for x in se["extra"][:2]] == [[(falcon_kind, want_a, 17, falcon)], [(samus_kind, want_b, 9, samus)]],             se["extra"][:2]
+        assert [x["roster"] for x in se["extra"][:2]] == [[(falcon_kind, want_a, falcon_costume, falcon)], [(samus_kind, want_b, 9, samus)]],             se["extra"][:2]
         mm = g.c.read_mem(u32(g, u32(g, GG) + MODE_MELEE) + MM_PLAYERS, 2 * PLAYER_SIZE)
         assert [mm[i * PLAYER_SIZE + 5] for i in range(2)] == [want_a, want_b], (g.name, mm[5], mm[PLAYER_SIZE + 5])
         g.shot("match")
@@ -369,10 +374,9 @@ def css_fps(g: Game, secs: float = 4.0) -> float:
 def test_all_star_room_css_and_next_game(backend: OnlineBackend, dolphin: Callable[..., DolphinInstance],
                                          gpu_backend: str) -> None:
     """The All-Star room CSS runs at full speed, and the next game starts from each player's own
-    roster (Sarah's board, 2026-10-29: "why am i 45 fps after one game in all-star mode", "we also
-    ended up as the same character next game, like even though he never picked kirby"): the one
-    they kept, or the new one the first coin placed after the game starts ("picking 4 new
-    characters starts that game with those 4"). P+'s
+    roster (board, 2026-10-29: 45 fps after one All-Star game, and both players on the same
+    character the next game): the one they kept, or the new one the first coin placed after the
+    game starts (four new characters picked start that game with those four). P+'s
     All-Star code in the CSS's setChar leaves 0xAC in r15, where RoomCss kept the other panel's
     view: every frame that panel was set up again, and P+'s AsyncRSP copied its portrait (0.9 MB,
     byte by byte); the CSS ran at about 47 frames a second before and after a game. The match
@@ -410,8 +414,8 @@ def test_all_star_room_css_and_next_game(backend: OnlineBackend, dolphin: Callab
         assert g.c.read_mem(ALL_STAR_TWIN, 0x70) == own[g.name][1]
         g.shot("back-on-css")
     # Game 2: A keeps its roster (no new coin); B places Pikachu then Roy, a new roster of those two,
-    # after locking in with the kept one and taking it back with B (Sarah's board, 2026-10-30: Roy
-    # kept, locked in, B, then Game & Watch: "got half g&w half roy").
+    # after locking in with the kept one and taking it back with B (board, 2026-10-30: Roy
+    # kept, locked in, B, then Game & Watch played half Game & Watch, half Roy).
     b.steps("tap START 8")
     _wait(lambda: lock_of(b)["ready"], 20, "B locked in with its kept roster")
     b.steps("wait 30", "tap B 8")
@@ -441,9 +445,9 @@ def test_all_star_room_css_and_next_game(backend: OnlineBackend, dolphin: Callab
 
 def test_all_star_next_game_where_anyone_picks(backend: OnlineBackend, dolphin: Callable[..., DolphinInstance],
                                                gpu_backend: str) -> None:
-    """Where anyone picks, the next All-Star game starts from each player's own roster too (Sarah's
-    board, 2026-10-30: "i SWEAR we already fixed the all-star character selection stuff. yet in game
-    2, he got my picks"; every game of her room was anyone picks). Both players go to the stage
+    """Where anyone picks, the next All-Star game starts from each player's own roster too (board,
+    2026-10-30: in game 2 the other player got this player's picks; every game of that room was
+    anyone picks). Both players go to the stage
     select and A's pick is played: B comes back from its stage select to the CSS without locking in
     again, and that return used up B's saved tables, so after the match nothing put them back and
     B's next roster was A's (P1's, from the match setup). Two games, B never the picker."""

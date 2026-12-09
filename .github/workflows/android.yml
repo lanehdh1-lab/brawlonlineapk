@@ -7,8 +7,8 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Brawl Online release this build reports to the servers (major.minor.patch)"
-        default: "0.2.34"
+        description: "Brawl Online release to report (major.minor.patch). Empty: the desktop launcher's current release"
+        default: ""
   pull_request:
     paths:
       - ".github/workflows/android.yml"
@@ -39,7 +39,19 @@ jobs:
       - name: Stamp the Brawl Online version
         # The servers hold a client to the current release: unstamped, the core reports 0.1.0 and
         # matchmaking answers "update required". Stamped in this checkout only, never committed.
-        run: .github/scripts/stamp-version.sh "${{ inputs.version || '0.2.34' }}"
+        # Empty input: the version the desktop launchers update to (their electron-updater feed), so
+        # this build is the release desktop players have. Sync the code too (tools/android/sync-upstream.sh).
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          v="$INPUT_VERSION"
+          if [ -z "$v" ]; then
+            v=$(curl -fsSL --retry 3 https://brawlonline.net/updates/launcher/latest.yml | sed -n 's/^version: *//p' | tr -d "\"'\r ")
+          fi
+          echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::No Brawl Online version (got '$v')"; exit 1; }
+          echo "Brawl Online version: $v"
+          echo "BRAWL_ONLINE_VERSION=$v" >> "$GITHUB_ENV"
+          .github/scripts/stamp-version.sh "$v"
       - uses: actions/setup-java@v5
         with:
           distribution: temurin

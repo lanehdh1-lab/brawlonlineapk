@@ -6,6 +6,14 @@ import type { EmissaryFallback } from "./emissary/types";
 import type { DolphinVersionResponse } from "./install/fetch_latest_version";
 import type { RoomHandOffResult } from "./room_handoff";
 
+/** A game's look on a game switch's banner (docs/design/game-switch.md §4.8): its chip's picture and colour. */
+export type SearchGameLook = {
+  /** Its picture's address, as its chip shows it (a catalog picture, a disc's box art, Project+'s logo). */
+  art?: string;
+  /** Its chip's colour, "#rrggbb". */
+  color?: string;
+};
+
 export type ReplayCommunication = {
   /**
    * Ours, `highlights`: the queue's replays from each item's startFrame to its endFrame (ReplayPlayback.h);
@@ -249,12 +257,15 @@ export type ReplayListPlay = { commandId: string; nav: HighlightListView["nav"] 
 export type ReplayPlayResult =
   | { status: "playing"; release: string | null; skipped: number; skippedRelease?: string }
   | { status: "needs-files"; release: string; current: string; downloadBytes: number }
-  | { status: "unplayable"; release: string; current: string };
+  // `mod`: a replay of a mod of Project+ (`release` is the mod's name). It plays on that mod's
+  // card only, so not on the launcher's release either: no "play anyway" for it. `game`: mm's id
+  // of a listed mod's build (the catalog may have it to download).
+  | { status: "unplayable"; release: string; current: string; mod?: true; game?: string };
 
 /** `auto`: on the replays' own release when it is ready; `current`: on the launcher's release anyway. */
 export type ReplayPlayChoice = "auto" | "current";
 
-/** An older Project+ release on this PC (Settings > Replays, the replay version dialog). */
+/** An older Project+ release on this PC (Settings > Mod Versions, the replay version dialog). */
 /** A failed prepare says why (`offline`, `card-unknown`, ...: PPlusVersionError's codes). */
 export type PPlusPrepareResult = { ok: true; state: PPlusVersionInfo } | { ok: false; code: string; message: string };
 
@@ -267,6 +278,21 @@ export type PPlusVersionInfo = {
   downloadBytes: number;
   filesBytes: number;
   cardBytes: number;
+  /** How its files came here (pplus_versions.ts `KeptNote`). */
+  kept?: { reason: "update" | "replay" | "download" | "import"; at: string; to?: string };
+};
+
+/** How a prepare was asked for: from a replay (the replay dialog) or Settings > Mod Versions' Download. */
+export type PPlusPrepareReason = "replay" | "download";
+
+/** The Project+ releases on this PC: the launcher's, the older ones, and cards of others put aside. */
+export type PPlusVersionsInfo = {
+  current: string;
+  states: PPlusVersionInfo[];
+  /** The player's own card (on `current`) and the copy Play boots: their size (0: Project+ is not here). */
+  currentCardBytes?: number;
+  /** Cards of another release put aside next to the player's (`sd (Project+ v3.2.0).raw`): each is its release's. */
+  asideCards?: { release: string; path: string; bytes: number }[];
 };
 
 export type PPlusPrepareProgressEvent = {
@@ -363,7 +389,9 @@ export type DolphinDownloadStartEvent = {
  * - `downloadProjectPlus`, `verifyProjectPlus`, `extractProjectPlus`: P+'s release zip (bytes);
  * - `updateProjectPlus`: an installed SD card brought to a newer P+ release (bytes);
  * - `prepareSdCard`: the first Play's copy of the 2 GB SD card (bytes);
- * - `moveGameFiles`: Settings moving the netplay folder to another drive (bytes; nothing on one drive).
+ * - `moveGameFiles`: Settings moving the netplay folder to another drive (bytes; nothing on one drive);
+ * - `downloadGameFiles`: switched to a mod (the logo's menu), only P+'s launcher files and save template out of
+ *   P+'s release zip (packed bytes; pplus_boot_files.ts).
  */
 export type DolphinSetupPhase =
   | "installDolphin"
@@ -374,6 +402,7 @@ export type DolphinSetupPhase =
   | "updateProjectPlus"
   | "prepareSdCard"
   | "moveGameFiles"
+  | "downloadGameFiles"
   /** EmissaryRecomp's update, downloaded before it plays (the sidebar says "Updating Emissary"). */
   | "updateEmissary";
 
@@ -441,6 +470,19 @@ export type NetplayLaunchResult =
   | { status: "wrongPPlusBuild"; cardRelease: string; release: string };
 
 /**
+ * A mod of Project+ started in the P+ online flow (DolphinManager.launchPlusFamilyDolphin): which
+ * supported build it is (mm's id and its name), or `unsupported` when the build's SD card is not
+ * a release mm lets play (mods/plus_family.ts).
+ */
+export type PlusFamilyLaunchResult = { status: "started"; id: string; name: string } | { status: "unsupported" };
+
+/**
+ * Play of a mod the client is switched to (mods_playOnlineGame, the logo's game menu): started, or
+ * `notSetUp` when none of the player's games in Other Games is a supported release of it.
+ */
+export type OnlineGameLaunchResult = PlusFamilyLaunchResult | { status: "notSetUp" };
+
+/**
  * Settings > Dolphin's Brawl Online folder move (DolphinManager.moveMainFolder): where everything
  * is now, whether the replays moved (`kept`: a replay folder the player chose, or already there;
  * `failed`: they stay where they were, `replaysError` says why) and old folders some of whose
@@ -505,13 +547,18 @@ export interface DolphinService {
   /** Windows: the DLLs that kept this Dolphin from starting (exit 0xC0000135 / 0xC000007B). */
   findMissingDlls(dolphinType: DolphinLaunchType): Promise<MissingDll[]>;
   /** The launcher's Project+ release and the older ones for replays. */
-  getPPlusVersions(): Promise<{ current: string; states: PPlusVersionInfo[] }>;
+  getPPlusVersions(): Promise<PPlusVersionsInfo>;
   /**
    * Gets an older release ready for replays: downloaded, or taken from `importFrom` (a Project+
    * folder or sd.raw of that release on this PC). Progress: PPLUS_PREPARE_PROGRESS events.
+   * `reason`: noted as how its files came (default "replay").
    */
-  preparePPlusRelease(release: string, importFrom?: string): Promise<PPlusPrepareResult>;
+  preparePPlusRelease(release: string, importFrom?: string, reason?: PPlusPrepareReason): Promise<PPlusPrepareResult>;
   removePPlusRelease(release: string): Promise<void>;
+  /** Removes Project+'s own release: its SD card and the copy Play boots (Settings > Mod Versions). */
+  removeProjectPlus(): Promise<void>;
+  /** Gets Project+'s files again after removeProjectPlus, as start-up gets them. */
+  getProjectPlus(): Promise<void>;
   /**
    * `bootGame`: boot P+ even when the Play button is set to open Dolphin only. Not started when the
    * SD card is on another Project+ release (`wrongPPlusBuild`): replaceProjectPlusCard first.
@@ -529,6 +576,16 @@ export interface DolphinService {
   joinRoomInGame(code: string, ruleset?: string, isPrivate?: boolean): Promise<RoomHandOffResult>;
   /** Closes the netplay Dolphin if it is open without a game; true when none is open now. */
   closeNetplayIfIdle(): Promise<boolean>;
+  /**
+   * The games an Unranked / Ranked search from the game plays (docs/design/game-switch.md §4.6), by mm's ids: each
+   * one's card is set up and the list written for the game; empty clears it. `looks`: each one's picture and colour
+   * for a game switch's banner (§4.8), by id. Returns the games' names.
+   */
+  prepareSearchGames(ids: readonly string[], looks?: Readonly<Record<string, SearchGameLook>>): Promise<string[]>;
+  /** A search's match in a game the running one could not switch to by itself (game-status `switchTo`), or null. */
+  gameSwitchRequest(): Promise<{ gameId: string; mode: "unranked" | "ranked"; at: string } | null>;
+  /** Closes the netplay game for that switch. */
+  closeNetplayForSwitch(): Promise<void>;
   /** Leaves a room request (a create with its ruleset code, if any) for the game that Play is about to start. */
   prepareRoomLaunch(code: string, ruleset?: string, isPrivate?: boolean): Promise<{ id: string }>;
   /** Takes a prepared room request back. */

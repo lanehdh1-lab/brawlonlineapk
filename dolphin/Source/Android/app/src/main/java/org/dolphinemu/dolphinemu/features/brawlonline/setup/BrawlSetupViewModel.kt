@@ -37,6 +37,8 @@ class BrawlSetupViewModel(app: Application) : AndroidViewModel(app) {
     private var job: Job? = null
 
     init {
+        // The emulator's log is the way to see why a game does not start.
+        runCatching { BrawlDiagnostics.enableLogging() }
         refresh()
     }
 
@@ -82,6 +84,24 @@ class BrawlSetupViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) { installer.useDisc(path) }
             _state.value = _state.value.copy(discMessage = check.message, discGood = true)
             finish()
+        }
+    }
+
+    /** Writes the diagnostic report (setup state and the emulator's log) to the file the person chose. */
+    fun saveReport(uri: android.net.Uri) {
+        viewModelScope.launch {
+            val message = withContext(Dispatchers.IO) {
+                try {
+                    val text = BrawlDiagnostics.report(getApplication(), installer)
+                    getApplication<Application>().contentResolver.openOutputStream(uri, "wt")!!.use {
+                        it.write(text.toByteArray(Charsets.UTF_8))
+                    }
+                    "Report saved. Send that file."
+                } catch (e: Exception) {
+                    "Could not save the report: ${e.message}"
+                }
+            }
+            _state.value = _state.value.copy(notice = message)
         }
     }
 

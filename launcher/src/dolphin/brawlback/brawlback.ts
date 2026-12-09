@@ -18,7 +18,7 @@ import path from "path";
 import { throttleProgress } from "utils/copy_file";
 
 import { SignInCancelled, SignInListener, signInWithBrowser } from "./auth";
-import { controllerIsHeldByOurGame, NO_TAG, ourPad, ourTag } from "./controls";
+import { controllerIsHeldByOurGame, NO_TAG, ourPad, ourTag, padNeedsOurGameToLetGo } from "./controls";
 import type { BrawlbackRelease, CardImage, InstalledGame, InstallState, PlatformPackage } from "./install";
 import {
   BrawlbackCancelled,
@@ -93,15 +93,14 @@ export const MAX_MATCH_PING_MS = BRAWLBACK_DEFAULT_MAX_PING_MS;
 const RECONNECT_MS = [1000, 2000, 5000, 10_000];
 /**
  * How long a look at Brawlback's latest release counts: a search or a room join later than this
- * looks again first (Sarah, 2026-12-01: "you should never be allowed to queue brawlback without
- * updating to their latest version").
+ * looks again first: nobody queues Brawlback on an older version than its latest (2026-12-01).
  */
 export const LATEST_FRESH_MS = 60 * 1000;
 /** How long until a look that failed is tried again while a search waits for it. */
 export const LATEST_RETRY_MS = 15 * 1000;
 /**
  * How long our own Unranked search runs alone before Brawlback's queue is joined too, so that our
- * players first have a chance to meet each other (Sarah, 2026-12-02: "i'd wait like 10 seconds").
+ * players first have a chance to meet each other (2026-12-02).
  */
 export const OUR_QUEUE_HEAD_START_MS = 10 * 1000;
 /** How often the room list is asked for while a page shows it. */
@@ -144,8 +143,11 @@ export type BrawlbackOptions = {
   music?: () => boolean;
   /** Settings `brawlbackDelay`, `brawlbackBuffer`, `brawlbackMaxPing` (their Dolphin's own and 150 ms when not given). */
   latency?: () => BrawlbackLatency;
-  /** Closes our own game, whatever it is doing; resolves once it is gone. */
-  closeOurGame: () => Promise<void>;
+  /**
+   * Closes our own game, whatever it is doing; resolves once it is gone. `patient`: it gets several
+   * seconds to close by itself before it is ended, not a second and a half (padNeedsOurGameToLetGo).
+   */
+  closeOurGame: (opts?: { patient?: boolean }) => Promise<void>;
   /** Extra arguments for Brawlback's Dolphin (tests). */
   dolphinArgs?: readonly string[];
   /** Dolphin.ini settings written over everything else before a match (tests and staging: no sound). */
@@ -1555,7 +1557,15 @@ export class Brawlback {
       // Brawlback's Dolphin needs about as long to show its window, so the two run side by side
       // unless the player's controller is one only one program can hold (the GameCube adapter, a
       // real Wii Remote): then Brawlback's Dolphin waits for ours to be gone.
-      const closing = this.opts.closeOurGame();
+      const patient = await padNeedsOurGameToLetGo(
+        this.opts.netplayUserFolder(),
+        kind,
+        this.install.dolphin?.version,
+      ).catch(() => false);
+      if (patient) {
+        this.opts.log("Our game closes by itself: SDL gives the Switch Pro Controller back to Windows as it closes");
+      }
+      const closing = this.opts.closeOurGame({ patient });
       const held = await controllerIsHeldByOurGame(this.opts.netplayUserFolder(), kind).catch(() => true);
       if (held) {
         await closing;
@@ -1571,6 +1581,7 @@ export class Brawlback {
       const video = await carryOverSettings(this.opts.netplayUserFolder(), this.files.user, this.opts.dolphinIni, {
         kind,
         log: this.opts.log,
+        release: this.install.dolphin?.version,
       });
       const run = await (this.opts.startMatch ?? runMatch)({
         files: this.files,

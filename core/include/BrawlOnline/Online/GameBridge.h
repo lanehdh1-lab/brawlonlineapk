@@ -98,11 +98,19 @@ bool DrawsForWindow();
 bool DrawsForScreen();
 // A new boot: forget the block.
 void Reset();
+// Another build was loaded into the running machine from a state (Online/GameSwitch.h): forget
+// the block and the build, as a boot does, but keep the online connection and the login (Rooms
+// connects again under the new build's key once the plugin is found). CPU thread, or with it held.
+void OnGameSwitched();
 
 // Servicing on/off (on by default; the harness can turn it off to play Dolphin's part itself).
 void SetEnabled(bool enabled);
 // Whether FIND_OPPONENT hands the connected match to the session backend (default true).
 void SetHandOff(bool hand_off);
+
+// The character (gmCharacterKind) of the player's last lock-in, 0xFF none: a game switch places it
+// on the new game's character select (docs/design/game-switch.md §4.3). Any thread.
+u8 LastLockKind();
 
 // For the harness (`game_bridge_status`).
 picojson::object Status();

@@ -25,11 +25,20 @@ import { DEFAULT_THEME_COLOR, normalizeThemeColor, paletteFromThemeColor } from 
  */
 export const useThemeColorDraft = create<{ draft: string | undefined }>(() => ({ draft: undefined }));
 
-/** The theme colour the launcher shows: the picker's draft, else the setting, else the default (PM's blue). */
+/**
+ * The colour shown while the player has chosen none: PM's blue, whichever game is picked (a game no longer changes
+ * the launcher's colour; its colour is its chip's alone).
+ */
+export function useDefaultThemeColor(): string {
+  return DEFAULT_THEME_COLOR;
+}
+
+/** The theme colour the launcher shows: the picker's draft, else the setting, else the default (the game's). */
 export function useShownThemeColor(): string {
   const [setting] = useThemeColor();
   const draft = useThemeColorDraft((s) => s.draft);
-  return normalizeThemeColor(draft ?? setting) ?? DEFAULT_THEME_COLOR;
+  const fallback = useDefaultThemeColor();
+  return normalizeThemeColor(draft ?? setting) ?? fallback;
 }
 
 /** How long the picker's colour rests before the MUI theme takes it (game_theme_provider's second effect). */

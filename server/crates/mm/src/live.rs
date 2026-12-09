@@ -278,6 +278,8 @@ pub struct RestoredMatch {
     pub room: Option<String>,
     /// How long ago it was made.
     pub age: Duration,
+    /// The build of the game it is played on (`mm_matches.game`: empty for P+).
+    pub game: String,
 }
 
 /// [`LiveBook::match_progress`].
@@ -307,6 +309,11 @@ struct MatchInfo {
     /// 2v2: who queued together (`MatchRecord::pairs`, in `players` order); zeros otherwise and
     /// for a match read back after a restart.
     pairs: [u8; 4],
+    /// The build of the game it is played on ([`MatchRecord::game`], mm's id; empty for P+). A
+    /// mod's stream is listed with it (`LiveEntry::build`), and a spectator's launcher plays it on
+    /// that build's card (docs/design/every-game.md; until 2026-12-06 a mod's stream was never
+    /// listed, a spectator's Dolphin having P+'s card only).
+    game: String,
 }
 
 #[derive(Debug, Clone)]
@@ -664,6 +671,11 @@ impl LiveBook {
     /// How far match `match_id`'s set is, for the launcher's queue box (`MmStatus::matched`):
     /// `None` when its stream is over (the set can't go on); game 1 at 0-0 for a match not
     /// streamed (yet).
+    /// The build a match is played on (mm's id; empty for P+), when the match is known.
+    pub fn match_game(&self, match_id: &str) -> Option<&str> {
+        self.matches.get(match_id).map(|m| m.game.as_str())
+    }
+
     pub fn match_progress(&self, match_id: &str) -> Option<MatchProgress> {
         let Some(m) = self.matches.get(match_id) else {
             return Some(MatchProgress { game: 1, ..Default::default() });
@@ -748,6 +760,7 @@ impl LiveBook {
                 made: now,
                 stream,
                 pairs: m.pairs,
+                game: m.game.clone(),
             },
         );
     }
@@ -794,6 +807,7 @@ impl LiveBook {
                 made,
                 stream: String::new(),
                 pairs: [0; 4],
+                game: r.game.clone(),
             },
         );
     }
@@ -1018,7 +1032,8 @@ impl LiveBook {
         if game.match_id != o.match_id {
             return Err(errors::NOT_YOUR_MATCH);
         }
-        // Spectators may see the stream once a player of it lets others watch.
+        // Spectators may see the stream once a player of it lets others watch (a mod's too, with its
+        // build: LiveEntry::build).
         if o.listed && self.cfg.mode == SpectateMode::On {
             let stream = game.stream.clone();
             if let Some(b) = self.streams.get_mut(&stream).filter(|b| !b.public) {
@@ -1444,6 +1459,7 @@ impl LiveBook {
             game: LiveGame { number, place: 0, started_at: rfc3339(wall), stage_id: 0, state: GameState::Playing },
             players: Vec::new(),
             spectators: None,
+            build: m.as_ref().map(|m| m.game.clone()).filter(|g| !g.is_empty()),
         };
         if let Some(v) = info {
             entry.is_teams = v.get("isTeams").and_then(|t| t.as_bool()).unwrap_or(false);
@@ -2155,6 +2171,8 @@ mod tests {
                 stages: vec![],
                 region: String::new(),
                 room: None,
+                game: String::new(),
+                ladder: String::new(),
                 pairs: [0; 4],
             };
             let names = HashMap::from([(a, ("alice".into(), "ALI#1".into())), (b, ("bob".into(), "BOB#2".into()))]);
@@ -2329,6 +2347,68 @@ mod tests {
         assert_eq!(role(&t.offer(B, b, 1, 0), B).unwrap()["role"], "none");
     }
 
+    /// A match on a mod of P+ (`MatchRecord::game`): listed for spectators as any other, with its
+    /// build (`LiveEntry::build`), so a spectator's launcher plays it on that build's card
+    /// (docs/design/every-game.md). A match of such a build read back after a restart too.
+    #[test]
+    fn a_mods_match_is_listed_with_its_build() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let names = || HashMap::from([(a, ("alice".into(), "ALI#1".into())), (b, ("bob".into(), "BOB#2".into()))]);
+        for restored in [false, true] {
+            let mut book = LiveBook::new(LiveConfig { mode: SpectateMode::On, ..Default::default() });
+            let now = Instant::now();
+            if restored {
+                let r = RestoredMatch {
+                    match_id: MATCH.into(),
+                    mode: Mode::Unranked,
+                    players: vec![a, b],
+                    host: a,
+                    room: None,
+                    age: Duration::from_secs(60),
+                    game: "cobalt-1.34".into(),
+                };
+                book.restore_match(now, r, names(), &mut vec![]);
+            } else {
+                let rec = MatchRecord {
+                    match_id: MATCH.into(),
+                    mode: Mode::Unranked,
+                    players: vec![a, b],
+                    host: a,
+                    stages: vec![],
+                    region: String::new(),
+                    room: None,
+                    game: "cobalt-1.34".into(),
+                    ladder: "cobalt-1.34".into(),
+                    pairs: [0; 4],
+                };
+                book.register_match(now, &rec, names(), &mut vec![]);
+            }
+            let mut t = T { book, now, a, b };
+            // Both let others watch.
+            t.offer_with(A, a, 1, 0, true);
+            let out = t.offer_with(B, b, 1, 1, true);
+            let ra = role(&out, A).unwrap();
+            assert_eq!(ra["role"], "primary", "restored {restored}");
+            let slot = ra["slot"].as_u64().unwrap() as u32;
+            let info = t.info(1);
+            t.send_chunk(A, slot, 0, &info);
+            t.send_chunk(A, slot, 1, &encode_chunk(b"SETP", b"{}", false));
+            t.send_chunk(A, slot, 2, &encode_chunk(b"FRMS", &frms(120, 60, 1), true));
+            let entries = t.book.store.entries();
+            assert_eq!(entries.len(), 1, "restored {restored}");
+            assert_eq!(entries[0].build.as_deref(), Some("cobalt-1.34"), "restored {restored}");
+        }
+        // The same on P+ is listed.
+        let mut t = T::with_match_mode(SpectateMode::On, Mode::Unranked);
+        let (a, b) = (t.a, t.b);
+        t.offer_with(A, a, 1, 0, true);
+        let out = t.offer_with(B, b, 1, 1, true);
+        let slot = role(&out, A).unwrap()["slot"].as_u64().unwrap() as u32;
+        let info = t.info(1);
+        t.send_chunk(A, slot, 0, &info);
+        assert_eq!(t.book.store.entries().len(), 1);
+    }
+
     fn presence(out: &[Output]) -> Vec<(Uuid, bool)> {
         out.iter()
             .filter_map(|o| match o {
@@ -2362,6 +2442,8 @@ mod tests {
             stages: vec![],
             region: String::new(),
             room: None,
+            game: String::new(),
+            ladder: String::new(),
             pairs: [0; 4],
         };
         // Only A has an online connection when the set is made.
@@ -2430,6 +2512,7 @@ mod tests {
             host: players[0],
             room: room.map(str::to_string),
             age: Duration::from_secs(age),
+            game: String::new(),
         };
         // A fresh book: mm restarted. Only A's game is online again when the matches are read.
         let mut t = T::new(SpectateMode::On);
@@ -3385,6 +3468,8 @@ mod tests {
             host: t.a,
             stages: vec![],
             region: String::new(),
+            game: String::new(),
+            ladder: String::new(),
             room: Some(common::db::MatchRoom {
                 code: "TLSZ".into(),
                 mode: "1v1".into(),

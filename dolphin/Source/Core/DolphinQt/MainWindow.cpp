@@ -11,6 +11,13 @@
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QFontDatabase>
+#include <QLabel>
+#include <QLinearGradient>
+#include <QPainter>
+#include <QPixmap>
+#include <QPolygonF>
+#include <QRadialGradient>
 #include <QFileInfo>
 #include <QIcon>
 #include <QMimeData>
@@ -40,6 +47,7 @@
 #endif
 
 #include "Common/Config/Config.h"
+#include "Common/CommonPaths.h"
 #include "Common/FileUtil.h"
 #include "Common/ScopeGuard.h"
 #include "Common/Version.h"
@@ -73,6 +81,8 @@
 #include "Core/NetPlayClient.h"
 #include "Core/NetPlayProto.h"
 #include "Core/NetPlayServer.h"
+#include "BrawlOnline/Online/GameSwitchKept.h"
+#include "Core/Online/GameSwitch.h"
 #include "Core/Online/ModsRoom.h"
 #include "Core/Online/NetPlaySession.h"
 #include "BrawlOnline/Online/OnlineClient.h"
@@ -288,6 +298,15 @@ MainWindow::MainWindow(Core::System& system, std::unique_ptr<BootParameters> boo
   if (m_mods_boot_waits)
     m_mods_boot_waits = Online::ModsRoom::DefersBoot();
   ConnectHotkeys();
+
+  // A search's match in a build with no snapshot yet (docs/design/game-switch.md §4.3): that build
+  // boots in this window (Online/GameSwitch RebootInto), on the host thread (this one).
+  Online::GameSwitch::SetRebootHandler([this](const std::string& file) {
+    StartGame(BootParameters::GenerateFromFile(file));
+    // The new game draws the card itself from its first frames.
+    QTimer::singleShot(1000, this, [this] { ShowSwitchCardGap(false); });
+    return true;
+  });
 
   // The launcher's controller menu asked for the Controllers settings over a Brawl Mods room's
   // game ("Configure", Online::ModsRoom).
@@ -1054,6 +1073,205 @@ void MainWindow::TogglePause()
   }
 }
 
+namespace
+{
+// The game switch's card as core/ui OSD::DrawGameSwitchCard draws it once it is in (the banner
+// across a dark screen, the game's picture on it, its name in its corner), `size` pixels.
+QImage SwitchCardPicture(const Online::GameSwitchKept::Card& card, QSize size)
+{
+  static const QString family = [] {
+    const int id = QFontDatabase::addApplicationFont(QString::fromStdString(
+        File::GetSysDirectory() + RESOURCES_DIR DIR_SEP "BarlowCondensed-BlackItalic.ttf"));
+    const QStringList families = id >= 0 ? QFontDatabase::applicationFontFamilies(id) : QStringList();
+    return families.isEmpty() ? QString() : families.front();
+  }();
+  const qreal W = size.width(), H = size.height();
+  QImage out(size, QImage::Format_ARGB32_Premultiplied);
+  QPainter p(&out);
+  p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform | QPainter::TextAntialiasing);
+  const QColor game = card.has_color ? QColor::fromRgb(card.color) : QColor(61, 74, 107);
+  const auto scaled = [](const QColor& c, qreal k) {
+    return QColor::fromRgbF(c.redF() * k, c.greenF() * k, c.blueF() * k);
+  };
+  const auto mix = [](const QColor& a, const QColor& b, qreal t) {
+    return QColor::fromRgbF(a.redF() + (b.redF() - a.redF()) * t, a.greenF() + (b.greenF() - a.greenF()) * t,
+                            a.blueF() + (b.blueF() - a.blueF()) * t);
+  };
+  const QColor black(0, 0, 0), white(255, 255, 255);
+  const QColor bright = mix(game, white, 0.30);
+
+  // The dark, lighter in the middle.
+  p.fillRect(QRectF(0, 0, W, H), mix(black, game, 0.05));
+  {
+    p.save();
+    p.translate(W * 0.5, H * 0.5);
+    p.scale(W * 0.75, H * 0.95);
+    QRadialGradient glow(QPointF(0, 0), 1.0);
+    glow.setColorAt(0, mix(black, game, 0.16));
+    QColor edge = mix(black, game, 0.16);
+    edge.setAlphaF(0);
+    glow.setColorAt(1, edge);
+    p.fillRect(QRectF(-1, -1, 2, 2), glow);
+    p.restore();
+  }
+
+  // The banner and its stripes.
+  const qreal cy = H * 0.5, half = H * 0.165, slope = -0.09, cut = H * 0.22;
+  const auto edge_y = [&](qreal x, qreal dy) { return cy + dy + slope * (x - W * 0.5); };
+  const auto strip = [&](qreal top, qreal bottom, const QColor& ct, const QColor& cb) {
+    const qreal l = -cut, r = W + cut;
+    const qreal lean = (bottom - top) / (2.0 * half) * cut;
+    QPolygonF poly;
+    poly << QPointF(l + lean, edge_y(l + lean, top)) << QPointF(r, edge_y(r, top))
+         << QPointF(r - lean, edge_y(r - lean, bottom)) << QPointF(l, edge_y(l, bottom));
+    QLinearGradient g(QPointF(W * 0.5, edge_y(W * 0.5, top)), QPointF(W * 0.5, edge_y(W * 0.5, bottom)));
+    g.setColorAt(0, ct);
+    g.setColorAt(1, cb);
+    p.setPen(Qt::NoPen);
+    p.setBrush(g);
+    p.drawPolygon(poly);
+  };
+  const qreal stripe = H * 0.011, gap = H * 0.014;
+  strip(-half - gap - stripe, -half - gap, bright, game);
+  strip(half + gap, half + gap + stripe, game, scaled(game, 0.7));
+  strip(-half, half, scaled(game, 0.42), scaled(game, 0.2));
+  QColor fade = bright;
+  fade.setAlphaF(0);
+  QColor line = bright;
+  line.setAlphaF(0.9f);
+  strip(-half, -half + H * 0.004, line, fade);
+
+  QFont font = family.isEmpty() ? QFont() : QFont(family);
+  const QString name = QString::fromStdString(card.name);
+  const auto text = [&](qreal px, const QPointF& at_top_left, const QColor& colour, qreal shadow) {
+    font.setPixelSize(std::max(8, static_cast<int>(px)));
+    p.setFont(font);
+    const QFontMetricsF m(font);
+    const QPointF base(at_top_left.x(), at_top_left.y() + m.ascent());
+    p.setPen(QColor(0, 0, 0, 160));
+    p.drawText(base + QPointF(shadow * 0.75, shadow), name);
+    p.setPen(colour);
+    p.drawText(base, name);
+  };
+  const auto text_width = [&](qreal px) {
+    font.setPixelSize(std::max(8, static_cast<int>(px)));
+    return QFontMetricsF(font).horizontalAdvance(name);
+  };
+
+  QImage art = card.art.empty() ? QImage() : QImage(QString::fromStdString(card.art));
+  const qreal cx = W * 0.5;
+  if (!art.isNull() && art.height() > 0)
+  {
+    art = art.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    QImage silhouette = art;
+    {
+      QPainter s(&silhouette);
+      s.setCompositionMode(QPainter::CompositionMode_SourceIn);
+      s.fillRect(silhouette.rect(), black);
+    }
+    const qreal aspect = static_cast<qreal>(art.width()) / art.height();
+    const QPointF c(cx, edge_y(cx, 0) - H * 0.01);
+    if (aspect < 0.9)
+    {
+      const qreal h = 2.0 * half * 1.3, w = h * aspect;
+      const auto turned = [&](const QImage& img, QPointF at, qreal opacity) {
+        p.save();
+        p.translate(at);
+        p.rotate(-0.07 * 180.0 / 3.14159265);
+        p.setOpacity(opacity);
+        p.drawImage(QRectF(-w * 0.5, -h * 0.5, w, h), img);
+        p.restore();
+      };
+      turned(silhouette, c + QPointF(H * 0.012, H * 0.016), 140.0 / 255.0);
+      turned(art, c, 1.0);
+    }
+    else
+    {
+      qreal h = 2.0 * half * 0.78, w = h * aspect;
+      if (w > W * 0.5)
+      {
+        w = W * 0.5;
+        h = w / aspect;
+      }
+      p.save();
+      p.translate(c);
+      p.scale(w * 0.75, h * 0.95);
+      QRadialGradient glow(QPointF(0, 0), 1.0);
+      QColor in = bright;
+      in.setAlphaF(0.45f);
+      glow.setColorAt(0, in);
+      glow.setColorAt(1, fade);
+      p.fillRect(QRectF(-1, -1, 2, 2), glow);
+      p.restore();
+      const QRectF r(c.x() - w * 0.5, c.y() - h * 0.5, w, h);
+      p.setOpacity(120.0 / 255.0);
+      p.drawImage(r.translated(H * 0.006, H * 0.009), silhouette);
+      p.setOpacity(1.0);
+      p.drawImage(r, art);
+    }
+    const qreal px = H * 0.052;
+    const qreal tw = text_width(px);
+    const QFontMetricsF m(font);
+    const qreal x = W * 0.96 - tw - cut * 0.5;
+    const qreal y = edge_y(x + tw, half) - m.height() - H * 0.018;
+    text(px, QPointF(x, y), mix(white, game, 0.12), H * 0.004);
+  }
+  else
+  {
+    const qreal px = H * 0.13;
+    const qreal tw = text_width(px);
+    const QFontMetricsF m(font);
+    text(px, QPointF(cx - tw * 0.5, edge_y(cx, 0) - m.height() * 0.5), white, H * 0.007);
+  }
+  return out;
+}
+}  // namespace
+
+void MainWindow::ShowSwitchCardGap(bool show)
+{
+  if (!show)
+  {
+    if (m_switch_card)
+      m_switch_card->hide();
+    return;
+  }
+#ifdef __APPLE__
+  // No label on macOS: a child of the render widget paints on screen (its window has
+  // WA_PaintOnScreen) with no paint engine, and QMacStyle's painting dereferences that engine
+  // (QMacCGContext), so Dolphin crashed in the label's first paint (board card, 2026-12-08: Ranked's
+  // match in vBrawl, no vBrawl snapshot yet, Dolphin crashed as the queue popped). The window keeps
+  // the old game's last frame, its card faded in, until the new game draws its own.
+  return;
+#endif
+  const Online::GameSwitchKept::Card card = Online::GameSwitchKept::GetCard();
+  if (card.name.empty() || !m_render_widget || !m_render_widget->isVisible())
+    return;
+  if (!m_switch_card)
+  {
+    m_switch_card = new QLabel(m_render_widget);
+    // A window of its own over the game's: the render widget paints nothing itself (the video
+    // backend draws into it), so a plain child would not show.
+    m_switch_card->setAttribute(Qt::WA_NativeWindow);
+    m_switch_card->setAutoFillBackground(true);
+    m_switch_card->setAlignment(Qt::AlignCenter);
+    m_switch_card->setStyleSheet(QStringLiteral("background: black;"));
+  }
+  else if (m_switch_card->parent() != m_render_widget)
+  {
+    m_switch_card->setParent(m_render_widget);
+  }
+  // As core/ui OSD::DrawGameSwitchCard draws it, at the screen's own pixels.
+  const qreal dpr = m_render_widget->devicePixelRatioF();
+  QImage picture = SwitchCardPicture(card, (QSizeF(m_render_widget->size()) * dpr).toSize());
+  picture.setDevicePixelRatio(dpr);
+  m_switch_card->setPixmap(QPixmap::fromImage(picture));
+  m_switch_card->setGeometry(m_render_widget->rect());
+  m_switch_card->raise();
+  m_switch_card->show();
+  m_switch_card->repaint();
+  NOTICE_LOG_FMT(CORE, "GameSwitch: the card over the window while the next game boots");
+}
+
 void MainWindow::OnStopComplete()
 {
   m_stop_requested = false;
@@ -1063,6 +1281,13 @@ void MainWindow::OnStopComplete()
   // Dolphin, 2026-10-21). Dolphin closes with its game, and the launcher starts it again.
   if (Gprb::Replay::Playback::Following() && m_pending_boot == nullptr)
     m_exit_requested = true;
+  // A game switch's reboot (Online/GameSwitch RebootInto): the next game boots in this window, as it
+  // is (fullscreen or not), its card still on it; Dolphin does not close for it in batch mode.
+  if (Online::GameSwitch::RebootPending() && !m_exit_requested)
+  {
+    ShowSwitchCardGap(true);
+    return;
+  }
   HideRenderWidget(!m_exit_requested, m_exit_requested);
 #ifdef USE_DISCORD_PRESENCE
   if (!m_netplay_dialog->isVisible())
@@ -1394,8 +1619,10 @@ void MainWindow::StartGame(std::unique_ptr<BootParameters>&& parameters)
     return;
   }
 
-  // We need the render widget before booting.
-  ShowRenderWidget();
+  // We need the render widget before booting. (A game switch's reboot boots in the one that showed the
+  // game before it, as it is.)
+  if (!(Online::GameSwitch::RebootPending() && m_render_widget->isVisible()))
+    ShowRenderWidget();
 
   // Boot up, show an error if it fails to load the game. (Rendering clips to video: no window,
   // the video backend draws to its own textures only.)

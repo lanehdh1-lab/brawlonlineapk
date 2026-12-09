@@ -8,20 +8,33 @@ import type { CardCodeset } from "../mods/types";
 export type StoreFile = { url: string; bytes: number };
 
 /**
- * A game's official download: an archive its makers publish (a GitHub release asset, a shared Google Drive file)
- * that holds its launcher file and its card. Only those two entries are fetched, by Range requests.
+ * A game's official download:
+ * - `zip`: an archive its makers publish (a GitHub release asset, a shared Google Drive file) that holds its launcher
+ *   file and its card. Only those two entries are fetched, by Range requests.
+ * - `card`: the card itself, a plain file its makers publish (vBrawl's `vBrawl_V4.raw` release asset). It is fetched
+ *   by Range requests chunk by chunk, the chunks the player's card lacks only, each checked against the index; the
+ *   launcher file comes from our store (`launcher.url`), so a game with one has it.
  */
-export type CatalogSource = {
-  kind: "zip";
-  url: string;
-  /** The archive's size: an archive of another size has changed since it was published, and is not used. */
-  bytes: number;
-  /** The launcher file's and the card's paths in the archive. */
-  launcherEntry: string;
-  cardEntry: string;
-  /** What an install fetches from it: the two entries, packed. */
-  downloadBytes: number;
-};
+export type CatalogSource =
+  | {
+      kind: "zip";
+      url: string;
+      /** The archive's size: an archive of another size has changed since it was published, and is not used. */
+      bytes: number;
+      /** The launcher file's and the card's paths in the archive. */
+      launcherEntry: string;
+      cardEntry: string;
+      /** What an install fetches from it: the two entries, packed. */
+      downloadBytes: number;
+    }
+  | {
+      kind: "card";
+      url: string;
+      /** The card's size (the game's `card.bytes`). */
+      bytes: number;
+      /** What a first install fetches from it: the whole card. */
+      downloadBytes: number;
+    };
 
 /**
  * One game of the catalog: a launcher file and an SD card image, played on the player's own disc. The catalog is a
@@ -29,7 +42,8 @@ export type CatalogSource = {
  * so a new game or a new release needs no launcher release.
  *
  * Where its files come from is the catalog's to say, game by game (docs/design/play-anything.md section 0.3):
- * - its makers' downloads only: `sources`, and no `launcher.url` or `card.parts`;
+ * - its makers' downloads only: `sources`, and no `launcher.url` or `card.parts` (with a `card` source: the launcher
+ *   file from our store, `launcher.url` and no `card.parts`);
  * - its makers' downloads, our store as the backup: `sources`, `launcher.url` and `card.parts`;
  * - our store only: no `sources`.
  * The makers' downloads are tried first, in order, and our store last; a failure goes on to the next one.
@@ -60,11 +74,38 @@ export type CatalogGame = {
     index: StoreFile & { sha256: string };
     /** Our store's pack, in parts; none when the store does not serve the game. */
     parts: StoreFile[];
+    /** The card as its files (card_files.ts): what a download is made from where the catalog has it, so an update
+     * fetches the files that changed wherever they are on the card. */
+    files?: StoreFile & { sha256: string };
+    /** Our store's packs of its pieces (also older releases' packs: releases share them); absent when the store
+     * does not serve it. */
+    packs?: StoreFile[];
+    /** What a first install fetches from `packs`. */
+    download?: number;
   };
   /** Its makers' downloads, tried before our store (absent: our store only). */
   sources?: CatalogSource[];
   /** The save the game starts from, its makers' own (their rules: items off), from our store. */
   save?: CatalogSave;
+  /** Its older releases, newest first: kept in our store for the replays played on them. */
+  releases?: CatalogRelease[];
+};
+
+/**
+ * An older release of a catalog game: its launcher file (our store's) and its card as its files. Replays play on the
+ * release they were played on, so the launcher gets an older one beside the game when a replay needs it.
+ */
+export type CatalogRelease = {
+  release: string;
+  launcher?: { name: string; bytes: number; sha256: string; url: string };
+  cardCodes?: CardCodeset;
+  card: {
+    bytes: number;
+    root?: string;
+    files: StoreFile & { sha256: string };
+    packs: StoreFile[];
+    download: number;
+  };
 };
 
 /**
@@ -76,7 +117,7 @@ export type CatalogSave = StoreFile & { sha256: string; files: { name: string; b
 
 /** What a first install of `game` downloads: from its makers' first download, else from our store. */
 export function gameDownloadBytes(game: CatalogGame): number {
-  return game.sources?.[0]?.downloadBytes ?? game.card.packedBytes;
+  return game.sources?.[0]?.downloadBytes ?? (game.card.packs ? game.card.download ?? 0 : game.card.packedBytes);
 }
 
 /**
@@ -111,10 +152,51 @@ export type InstalledGame = {
 };
 
 /**
+ * An older release of a catalog game on this computer (`<games>/<id>/releases/<release>/`), got for the replays
+ * played on it; not a game of the list.
+ */
+export type KeptRelease = {
+  id: string;
+  release: string;
+  /** null: a mod that is only an SD card (`cardCodes`). */
+  launcherPath: string | null;
+  sdPath: string;
+  cardRoot?: string;
+  cardCodes?: CardCodeset;
+  /** Why it was got and when (ISO time), when that was noted. */
+  reason?: KeptReleaseReason;
+  at?: string;
+};
+
+/** Why an older release was got: for a replay played on it (the replay dialog), or Settings > Mod Versions' Download. */
+export type KeptReleaseReason = "replay" | "download";
+
+/** What a game takes on this computer (Settings > Mod Versions). */
+export type GameOnDisk = {
+  id: string;
+  name: string;
+  release: string;
+  /** Its files (the player's own copy's, for `own`), without its older releases. */
+  bytes: number;
+  own?: boolean;
+  /** A download of it that did not finish. */
+  partial?: boolean;
+  /** Its older releases kept for replays, whole ones only. */
+  releases: { release: string; bytes: number; reason?: KeptReleaseReason; at?: string }[];
+};
+
+/**
  * A download running: `phase` "check" reads the card the launcher has, "download" fetches what differs (or the
  * card packed, from its makers' download), "unpack" unpacks that.
  */
-export type GameJob = { id: string; phase: "check" | "download" | "unpack"; done: number; total: number };
+export type GameJob = {
+  id: string;
+  /** An older release's download (`installRelease`); none for the game's newest. */
+  release?: string;
+  phase: "check" | "download" | "unpack";
+  done: number;
+  total: number;
+};
 
 export type GameEntry = {
   game: CatalogGame;
@@ -134,6 +216,8 @@ export type GamesState = {
   icons?: CatalogIcon[];
   games: GameEntry[];
   job: GameJob | null;
+  /** Games whose download waits for the one running (one runs at a time), in the order they will run. */
+  queued?: string[];
   /** Why the last download stopped, until the next one starts. */
   error: { id: string; message: string } | null;
 };
@@ -143,9 +227,16 @@ export type GamesService = {
   getState(refresh?: boolean): Promise<GamesState>;
   /** Downloads the game, or updates it; resolves when it is whole. Rejects with `cancelled` on a cancel. */
   install(id: string): Promise<GamesState>;
+  /** Downloads an older release of the game beside it (for its replays); the newest is `install`. `reason`: noted
+   * (default "replay"). */
+  installRelease(id: string, release: string, reason?: KeptReleaseReason): Promise<GamesState>;
   cancel(): Promise<void>;
   /** Deletes the game's files from this computer. */
   remove(id: string): Promise<void>;
+  /** Deletes an older release of the game kept for replays. */
+  removeRelease(id: string, release: string): Promise<void>;
+  /** The games on this computer and what each takes. */
+  onDisk(): Promise<GameOnDisk[]>;
   openFolder(id: string): Promise<void>;
   onState(handle: (state: GamesState) => void): () => void;
 };

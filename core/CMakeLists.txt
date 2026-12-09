@@ -11,6 +11,7 @@ add_library(brawl_online_core STATIC
   include/BrawlOnline/Online/ChatText.h
   include/BrawlOnline/Online/GameAlive.h
   include/BrawlOnline/Online/GameBridge.h
+  include/BrawlOnline/Online/GameBuild.h
   include/BrawlOnline/Online/GameSetup.h
   include/BrawlOnline/Online/InputView.h
   include/BrawlOnline/Online/Ipv6.h
@@ -26,6 +27,8 @@ add_library(brawl_online_core STATIC
   include/BrawlOnline/Online/Rooms.h
   include/BrawlOnline/Online/SetFormat.h
   include/BrawlOnline/Online/Spectate.h
+  include/BrawlOnline/Online/SearchGames.h
+  include/BrawlOnline/Online/GameSwitchKept.h
   include/BrawlOnline/Online/SpectatorChat.h
   include/BrawlOnline/Online/Timeouts.h
   include/BrawlOnline/Online/User.h
@@ -43,6 +46,7 @@ add_library(brawl_online_core STATIC
   src/Online/GameAlive.cpp
   src/Online/InputView.cpp
   src/Online/GameBridge.cpp
+  src/Online/GameBuild.cpp
   src/Online/GameSetup.cpp
   src/Online/Ipv6.cpp
   src/Online/MatchRules.cpp
@@ -54,6 +58,8 @@ add_library(brawl_online_core STATIC
   src/Online/RecentCodes.cpp
   src/Online/RoomMessages.cpp
   src/Online/RoomWatch.cpp
+  src/Online/SearchGames.cpp
+  src/Online/GameSwitchKept.cpp
   src/Online/Rooms.cpp
   src/Online/SetFormat.cpp
   src/Online/Spectate.cpp

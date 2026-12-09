@@ -13,7 +13,7 @@ macOS clients built from one commit, set up like fresh installs that talk only t
 A second staging beside the first, for a branch whose server the first's database cannot go back
 from (a new migration): `--stage NAME` before the command, or STAGING_STAGE=NAME. It has its own
 folder (run/staging-NAME: database, server binaries, client build, profiles), its own ports (the
-first's + 100) and its own Mac folder, and shares only P+'s release zip.
+first's + 100) and its own Mac folder, and shares only P+'s release zip and the downloaded games.
 
 EmissaryRecomp on a stage (docs/staging.md "EmissaryRecomp"): `emissary build` builds the recomp
 with the core of the stage's `win build` and keeps it as a release the stage's launchers install;
@@ -36,14 +36,18 @@ Everything lives in run/staging/ on this PC (gitignored) and on the Mac in
     run/staging/win/app/      the packaged Windows launcher (electron-builder's win-unpacked)
     run/staging/win/profiles/ launcher profiles (PPO_USER_DATA_DIR): settings, logins, Dolphin
     run/staging/pplus/        P+'s release zip, downloaded once for every profile
+    run/staging-shared/games/ the downloaded games and mods of every profile of every stage
     ~/code/brawlonline.net/brawl-staging/  on the Mac: repo.git, src/, cache/, app/, profiles/, pplus/
+    ~/code/brawlonline.net/brawl-staging-shared/games/  the Mac's shared games
 
 A client is the packaged app, started in the launcher's test mode (PPO_TEST_MODE=1) with its own
 profile folder, so it never reads or writes the real install's settings, logins or Dolphin.
 `--fresh` deletes that profile first: the next start is a first run (ISO, P+ install, sign-up).
 A profile without P+ (new, or --fresh) gets the P+ release zip kept in run/staging/pplus (the
 Mac's pplus/) linked into its download folder, so the launcher installs P+ from it instead of
-downloading 1.9 GB again: only the first profile ever downloads it.
+downloading 1.9 GB again: only the first profile ever downloads it. The games and mods a launcher
+downloads (its `netplay/games`) are one folder for every profile of every stage (run/staging-shared/,
+the Mac's brawl-staging-shared/), so each is downloaded once.
 The launcher talks to the staging accounts server (PPO_ACCOUNTS_URL), and its Dolphin gets the
 staging matchmaking server and accounts URL as -C overrides (PPO_DOLPHIN_EXTRA_ARGS). The update
 feed points at the staging server, so a staging build never updates itself to a release.
@@ -92,6 +96,8 @@ def _stage_name() -> str:
         del sys.argv[at:at + 2]
     if name and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", name):
         sys.exit("a stage's name is lower-case letters, digits and dashes")
+    if name == "shared":
+        sys.exit("`shared` is the folder every stage keeps its downloaded games in: pick another name")
     return name
 
 
@@ -107,6 +113,10 @@ SRC = STAGE / "src"
 CARGO_TARGET = STAGE / "cargo-target"
 WIN = STAGE / "win"
 PPLUS_CACHE = FIRST_STAGE / "pplus"
+# The games a launcher downloads (Other Games and the mods: `<netplay>/games/<id>`), kept once for every
+# profile of every stage: each profile's `netplay/games` is a junction to it (share_games_win). Outside
+# every stage's folder, so `destroy` keeps it.
+SHARED_GAMES = ROOT / "run" / "staging-shared" / "games"
 # EmissaryRecomp built for this stage (`emissary build`): its worktree, its build, and the release
 # feed the stage's launchers install from (PPO_EMISSARY_RELEASES).
 EMISSARY = STAGE / "emissary"
@@ -126,7 +136,9 @@ DEFAULTS = {
     "mac_host": "192.168.0.147",
     "mac_user": "sarahkitty",
     "mac_key": "~/.ssh/brawlmac",
-    "mac_qt": "~/code/brawlonline.net/brawl-dev/qt/6.8.3/macos",
+    # The Qt build-dolphin-macos.sh builds with (its QT_VERSION): 6.6.3, the last whose frameworks
+    # run on macOS 11; its bundle check refuses 6.8.3's (macOS 12).
+    "mac_qt": "~/code/brawlonline.net/brawl-dev/qt/6.6.3/macos",
     "mac_ssh": "",  # the ssh to use; scp is the one next to it. Empty: Git's on Windows, else PATH's
     # `emissary build`: the EmissaryRecomp checkout (its toolchain/ is used as it is), the branch
     # built, and the extracted disc it translates.
@@ -199,6 +211,11 @@ def run(cmd: list[str] | str, *, cwd: Path | None = None, env: dict[str, str] | 
     return rc
 
 
+# Earlier defaults of mac_qt. 6.8.3 needs macOS 12, and build-dolphin-macos.sh supports 11 since
+# 304c49630 (bug report #497): its bundle check failed every `mac build` with 6.8.3's frameworks.
+OLD_MAC_QT = ("~/code/brawlonline.net/brawl-dev/qt/6.8.3/macos",)
+
+
 def load_config() -> dict:
     cfg = dict(DEFAULTS)
     first = FIRST_STAGE / "config.json"
@@ -210,6 +227,10 @@ def load_config() -> dict:
     if CONFIG.exists():
         cfg.update(json.loads(CONFIG.read_text()))
     changed = False
+    if cfg.get("mac_qt") in OLD_MAC_QT:
+        # Saved from an older default (every config keeps every setting): follow the new one.
+        cfg["mac_qt"] = DEFAULTS["mac_qt"]
+        changed = True
     if "pg_password" not in cfg:
         cfg["pg_password"] = secrets.token_hex(16)
         changed = True
@@ -342,6 +363,10 @@ def server_env(cfg: dict) -> dict[str, str]:
         # Spectating's kill switch (docs/spectate-protocol.md): on in staging unless config.json's
         # "spectate" says otherwise (off, witness).
         "MM_SPECTATE": cfg.get("spectate", "on"),
+        # No rematch hold in staging: two test accounts who just played each other are paired again
+        # at once, not after 60 s (5 min after two in a row). 0 turns both off; config.json
+        # "rematch_hold_secs" sets prod's 60 back.
+        "MM_REMATCH_HOLD_SECS": str(cfg.get("rematch_hold_secs", 0)),
         # Nothing serves the website in staging: accounts serves the profile pages' stylesheet,
         # flags, rank badges and font itself (docs/design/profiles.md §9).
         "WEBSITE_DIR": str(SRC / "website"),
@@ -877,6 +902,37 @@ def set_play_with(profile: Path, engine: str) -> None:
     f.write_text(with_play_with(f.read_text(encoding="utf-8") if f.exists() else "", engine), encoding="utf-8")
 
 
+def with_disc(settings: str, iso: str) -> str | None:
+    """A launcher Settings file's text with its Brawl disc (settings.isoPath, and every mod build
+    that read the same image) moved to iso; None when it already reads iso or has no disc yet (a
+    fresh profile picks its own in the first run)."""
+    data = json.loads(settings) if settings.strip() else {}
+    old = data.get("settings", {}).get("isoPath")
+    if not old or os.path.normcase(os.path.normpath(old)) == os.path.normcase(os.path.normpath(iso)):
+        return None
+    data["settings"]["isoPath"] = iso
+    for build in data.get("modBuilds") or []:
+        if isinstance(build, dict) and build.get("discPath") == old:
+            build["discPath"] = iso
+    return json.dumps(data, indent=2)
+
+
+def set_disc_win(profile: Path, cfg: dict) -> None:
+    """Points a Windows profile at config.json's brawl_iso, as if picked in Settings (the stage's
+    Dolphin and EmissaryRecomp then read that image)."""
+    iso = cfg.get("brawl_iso")
+    f = profile / "Settings"
+    if not iso or not f.exists():
+        return
+    if not Path(iso).is_file():
+        say(f"warning: config.json brawl_iso {iso} does not exist; the profile keeps its own disc")
+        return
+    text = with_disc(f.read_text(encoding="utf-8"), str(Path(iso)))
+    if text is not None:
+        f.write_text(text, encoding="utf-8")
+        say(f"the Brawl disc is now {Path(iso)} (config.json brawl_iso)")
+
+
 def emissary_release() -> str | None:
     """The tag `emissary build` last kept for this stage."""
     if not EMISSARY_RELEASES.exists():
@@ -1017,6 +1073,101 @@ fi
 """
 
 
+# A launcher keeps the games it downloads (Other Games and the mods, games.ts) in `<netplay>/games/<id>`:
+# each game's release (installed.json), its launcher, card and save, 1-4 GB each. Every profile of every
+# stage uses one folder for them (SHARED_GAMES; the Mac's MAC_SHARED_GAMES), so a game is downloaded and
+# set up once, not by each new profile or stage. Two launchers that run at once see the same games; a
+# launcher sees a game another installed the next time it lists them (start, or opening Other Games).
+# The launcher's own copy of a mod's card with our plugin (`pponline-sd-<id>`) stays the profile's own:
+# each stage's build puts its own plugin on it, and a game's Dolphin writes to it.
+MAC_SHARED_GAMES = "$HOME/code/brawlonline.net/brawl-staging-shared/games"
+
+
+def _complete(game: Path) -> bool:
+    try:
+        return json.loads((game / "installed.json").read_text(encoding="utf-8")).get("complete") is True
+    except (OSError, ValueError):
+        return False
+
+
+def share_games_win(profile: Path) -> None:
+    """Makes the profile's `netplay/games` a junction to SHARED_GAMES. A profile's own games from
+    before go into the shared folder, one copy of each game: a complete one before one that isn't,
+    else the shared folder's; the other copy is deleted. Only warns when it can't (a running game
+    has its files open): the profile keeps its own folder until the next `win run`."""
+    link = profile / "netplay" / "games"
+    SHARED_GAMES.mkdir(parents=True, exist_ok=True)
+    if link.is_junction():
+        if os.path.normcase(os.path.realpath(link)) == os.path.normcase(os.path.realpath(SHARED_GAMES)):
+            return
+        os.rmdir(link)  # the junction alone (to a shared folder that moved)
+    elif link.is_dir():
+        try:
+            moved = 0
+            for own in sorted(link.iterdir()):
+                shared = SHARED_GAMES / own.name
+                if own.is_dir() and shared.is_dir() and _complete(own) and not _complete(shared):
+                    shutil.rmtree(shared)
+                if not shared.exists():
+                    shutil.move(str(own), str(shared))
+                    moved += 1 if own.name != "catalog.json" else 0
+                elif own.is_dir():
+                    shutil.rmtree(own)
+                else:
+                    own.unlink()
+            link.rmdir()
+        except OSError as err:
+            say(f"warning: profile {profile.name}'s games could not go into the shared {SHARED_GAMES} ({err}): "
+                "it keeps its own until the next `win run` (close its game first)")
+            return
+        if moved:
+            say(f"moved {moved} of profile {profile.name}'s games into {SHARED_GAMES}")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.check_call(["cmd", "/c", "mklink", "/J", str(link), str(SHARED_GAMES)], stdout=subprocess.DEVNULL)
+
+
+def unshare_games_win(profiles: Path) -> None:
+    """Removes the shared-games junctions of a profile, or of every profile under a folder (never
+    the shared games), before the profile is deleted."""
+    for link in [profiles / "netplay" / "games", *profiles.glob("*/netplay/games")]:
+        if link.is_junction():
+            os.rmdir(link)
+
+
+def mac_share_games(profile: str) -> str:
+    """share_games_win's script for a Mac profile: `netplay/games` a symlink to MAC_SHARED_GAMES.
+    A profile's own games go there first, the same way (a failed move leaves the profile its own)."""
+    complete = '"complete": true'
+    return f"""
+S="{MAC_SHARED_GAMES}"; L="{profile}/netplay/games"
+mkdir -p "$S" "{profile}/netplay"
+if [ ! -L "$L" ]; then
+  ok=1; n=0
+  if [ -d "$L" ]; then
+    for own in "$L"/* "$L"/.[!.]*; do
+      [ -e "$own" ] || continue
+      shared="$S/$(basename "$own")"
+      if [ -d "$own" ] && [ -d "$shared" ] && grep -qsF '{complete}' "$own/installed.json" \\
+          && ! grep -qsF '{complete}' "$shared/installed.json"; then
+        rm -rf "$shared"
+      fi
+      if [ -e "$shared" ]; then rm -rf "$own"
+      elif mv "$own" "$shared"; then [ "$(basename "$own")" = catalog.json ] || n=$((n + 1))
+      else ok=0
+      fi
+    done
+    if [ $ok = 1 ]; then rmdir "$L"; fi
+  fi
+  if [ $ok = 1 ]; then
+    ln -s "$S" "$L"
+    [ $n = 0 ] || echo "[staging] moved $n of profile {profile.rsplit('/', 1)[-1]}'s games into $S"
+  else
+    echo "[staging] warning: profile {profile.rsplit('/', 1)[-1]}'s games could not all go into $S: it keeps its own"
+  fi
+fi
+"""
+
+
 # --------------------------------------------------------------------------- Windows client
 
 
@@ -1149,8 +1300,8 @@ def dedupe_path() -> None:
 
     cmd refuses a line over 8191 characters and can't search a PATH that long, and this PC's
     machine and user PATHs list many folders twice, about 7,700 characters together (4,900 without
-    the repeats). Anything that adds to PATH went over (Sarah's board, card 818: ""build everything"
-    failed"): vcvars64.bat puts its folders in front in one `set` line ("The input line is too
+    the repeats). Anything that adds to PATH went over (board card 818, "Build
+    everything" failed): vcvars64.bat puts its folders in front in one `set` line ("The input line is too
     long." then "The syntax of the command is incorrect.", exit 255, at `cmake --build`), and
     `npm run` puts node_modules/.bin folders in front ("'node' is not recognized", at
     `npm run stage:plugin`)."""
@@ -1484,6 +1635,8 @@ def win_run(args: argparse.Namespace) -> None:
         win_reset(args)
     profile.mkdir(parents=True, exist_ok=True)
     seed_pplus_win(profile)
+    share_games_win(profile)
+    set_disc_win(profile, cfg)
     account = run_account(args, "win")
     login = account_login(cfg, account) if account else None
     if login:
@@ -1521,8 +1674,9 @@ def win_reset(args: argparse.Namespace) -> None:
         win_stop(None)
         time.sleep(1)
     if profile.exists():
+        unshare_games_win(profile)  # the junction alone: the shared games stay
         shutil.rmtree(profile)
-        say(f"deleted profile {profile} (the next start is a fresh install)")
+        say(f"deleted profile {profile} (the next start is a fresh install; the downloaded games stay shared)")
 
 
 # --------------------------------------------------------------------------- EmissaryRecomp
@@ -1790,13 +1944,17 @@ def mac_build(args: argparse.Namespace) -> None:
     # 2. The plugin: built here from the same commit (the Mac has no PowerPC toolchain).
     plugin = SRC / "game-code" / "PPOnline" / "PPOnline.rel"
     built = json.loads((WIN / "build.json").read_text()) if (WIN / "build.json").exists() else {}
-    if built.get("sha") != sha or not plugin.exists():
+    if built.get("sha") != sha or not all(plugin.with_name(n).exists()
+                                           for n in ("PPOnline.rel",)):
         say("building the plugin for this commit here first")
         below_normal_priority()
         prepare_worktree(sha)
         run([bash(), "./build.sh"], cwd=SRC / "game-code", log=log)
-    run([ssh_tool(cfg, "scp"), "-q", "-i", key, "-o", "BatchMode=yes", str(plugin),
-         f"{cfg['mac_user']}@{cfg['mac_host']}:{MAC_DIR}/PPOnline.rel"], log=log)
+    # (its three files, one per kind of build: game-code/build.sh; stage-plugin.js takes the
+    # mods' two from beside Project+'s own)
+    for name in ("PPOnline.rel",):
+        run([ssh_tool(cfg, "scp"), "-q", "-i", key, "-o", "BatchMode=yes", str(plugin.with_name(name)),
+             f"{cfg['mac_user']}@{cfg['mac_host']}:{MAC_DIR}/{name}"], log=log)
     rank_badges_here(log)
     badges = STAGE / "rank-badges.tar"
     with tarfile.open(badges, "w") as tar:
@@ -1909,7 +2067,8 @@ def mac_run(args: argparse.Namespace) -> None:
         signin = f'echo {script} | base64 -D | /usr/bin/python3 - "{profile}" {login_payload(login)}\n'
         say(f"logged in to {account} ({login['email']})")
     mac(cfg, f'[ -d "{MAC_APP}" ] || {{ echo "no macOS staging build yet: mac build" >&2; exit 1; }}; '
-             f'mkdir -p "{profile}"; {mac_seed_pplus(rel, profile) if rel else ""}\n{controls}{engine}{signin}'
+             f'mkdir -p "{profile}"; {mac_seed_pplus(rel, profile) if rel else ""}{mac_share_games(profile)}'
+             f'{controls}{engine}{signin}'
              f'open -n {envs} --env "PPO_USER_DATA_DIR={profile}" "{MAC_APP}"')
     say(f"started the macOS client on {cfg['mac_host']}, profile ~/{MAC_DIR}/profiles/{args.profile}")
 
@@ -1971,6 +2130,7 @@ def destroy(args: argparse.Namespace) -> None:
         run(["git", "worktree", "remove", "--force", str(SRC)], check=False)
     if (EMISSARY / "src").exists():
         run(["git", "-C", str(EMISSARY / "src"), "worktree", "remove", "--force", str(EMISSARY / "src")], check=False)
+    unshare_games_win(WIN / "profiles")  # the profiles' links to the shared games, never the games
     shutil.rmtree(STAGE, ignore_errors=True)
     if args.mac:
         cfg_mac = dict(DEFAULTS)

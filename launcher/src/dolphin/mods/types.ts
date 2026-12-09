@@ -8,6 +8,8 @@
 
 import type { PublicModRoom } from "@accounts/types";
 
+import type { OnlineGameLaunchResult, PlusFamilyLaunchResult } from "../types";
+
 /** What a player plays with (design §6.2): a GameCube controller or a Wii Remote. Dolphin plays
  * the first one of the kind plugged in, of the ones set up in its Controllers settings. */
 export type ModsController = "gc" | "wiimote";
@@ -91,6 +93,10 @@ export type ModBuild = {
   catalogId?: string;
   /** The catalog's release its files are. */
   catalogRelease?: string;
+  /** The build of mm's games table its card and boot file are (plus_family.ts identifyPlusFamilyCard, `rex-0.5`):
+   * a game the player added that is a plugin game though no catalog game took it in. Null: none; absent: not
+   * checked yet (ModsManager checks it with each hash, and once at start). */
+  plusFamily?: string | null;
   /** A catalog game whose files were on this computer and are gone (deleted outside the launcher): Play downloads
    * it again. */
   missing?: boolean;
@@ -201,9 +207,10 @@ export type ModLocalInput = {
 };
 
 /** A joiner's SD card before its join (Dolphin's SDSyncStep): checking the player's own card,
- * asking the player (the dialog), downloading the host's. */
+ * asking the player (the dialog), downloading the host's, writing it into the player's own
+ * ("overwrite local card"). */
 export type ModSdSync = {
-  step: "checking" | "ask" | "downloading" | "ready" | "failed";
+  step: "checking" | "ask" | "downloading" | "writing" | "ready" | "failed";
   /** The share of the player's own card checked (0-1). */
   checked: number;
   /** What differs from the host's card: bytes and files, and some of those files, the most changed first. */
@@ -213,7 +220,8 @@ export type ModSdSync = {
   /** Seconds the download should take (a guess from the link). */
   eta_s: number;
   /** While downloading: bytes done of the total, and the rate over the last few seconds (bytes a
-   * second; the players pace what they send so their game keeps its link). */
+   * second; the players pace what they send so their game keeps its link). While writing: bytes
+   * written of the total. */
   done?: number;
   total?: number;
   rate?: number;
@@ -425,6 +433,16 @@ export interface ModsService {
   host(options: ModsHostOptions): Promise<void>;
   /** Plays the game offline: no room, its rooms' save. */
   playOffline(buildId: string): Promise<void>;
+  /** The supported mod of Project+ the game is (mm's id and its name; plus_family.ts), or null:
+   * such a game also plays online in P+'s own menus, with `playOnline`. */
+  onlineBuildOf(id: string): Promise<{ id: string; name: string } | null>;
+  /** Starts the game in the P+ online flow: matchmaking and rooms with players of its build. */
+  playOnline(id: string): Promise<PlusFamilyLaunchResult>;
+  /** Play of the game the client is switched to (mm's id; the logo's menu): the player's game of it,
+   * started as `playOnline` starts one, or `notSetUp` when none of their games is one. */
+  playOnlineGame(gameId: string): Promise<OnlineGameLaunchResult>;
+  /** Whether one of the player's games is a supported release of that game (Play would start it). */
+  hasOnlineGame(gameId: string): Promise<boolean>;
   join(options: ModsJoinOptions): Promise<ModsJoinResult>;
   /** Joins the room with this code with the game whose hash it needs, if the player has it. */
   joinByCode(options: ModsJoinByCodeOptions): Promise<ModsJoinByCodeResult>;

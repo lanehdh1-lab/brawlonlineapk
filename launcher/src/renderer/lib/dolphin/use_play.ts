@@ -1,3 +1,4 @@
+import { onlineGame, PPLUS_ONLINE_GAME } from "@common/online_games";
 import { PRODUCT_NAME } from "@common/product";
 import { IsoValidity } from "@common/types";
 import { useCallback, useRef } from "react";
@@ -8,9 +9,11 @@ import { HeaderMessages as Messages } from "@/app/header/header.messages";
 import { emissaryNeedsSetUp, useEmissary } from "@/lib/emissary/use_emissary";
 import type { EmissaryResume } from "@/lib/emissary/use_emissary_dialog";
 import { useEmissaryDialog } from "@/lib/emissary/use_emissary_dialog";
+import { installGame } from "@/lib/games/use_games";
 import { useAccount } from "@/lib/hooks/use_account";
 import { useAppStore } from "@/lib/hooks/use_app_store";
 import { useIsoVerification } from "@/lib/hooks/use_iso_verification";
+import { useOnlineGameStore } from "@/lib/hooks/use_online_game";
 import { useSettings } from "@/lib/hooks/use_settings";
 import { useToasts } from "@/lib/hooks/use_toasts";
 import { useServices } from "@/services";
@@ -36,7 +39,7 @@ type PlayOptions = { offlineOnly?: boolean; bootGame?: boolean; resume?: Emissar
  * opens here and its Play is pressed (a hand-off's own retry); by default, this Play again.
  */
 export const usePlay = () => {
-  const { dolphinService, backendService } = useServices();
+  const { dolphinService, backendService, modsService } = useServices();
   const currentUser = useAccount((store) => store.user);
   const userData = useAccount((store) => store.userData);
   const serverError = useAccount((store) => store.serverError);
@@ -76,6 +79,34 @@ export const usePlay = () => {
         }
       }
 
+      // A mod the client is switched to (the logo's menu): the player's game of it in Other Games, with its own
+      // disc and card (and EmissaryRecomp when Project+ plays there and a release plays mods). Read now, not at the
+      // last render: joining another game's room switches the game and plays at once (public_rooms.tsx), before
+      // React has rendered this hook again, and a stale id booted Project+ for a Cobalt X room.
+      const game = onlineGame(useOnlineGameStore.getState().id);
+      if (game.id !== PPLUS_ONLINE_GAME) {
+        try {
+          let started = await modsService.playOnlineGame(game.id);
+          // None of the player's games is one: Other Games' download of it (the one switching started, else a new
+          // one; the sidebar shows it), then the game.
+          if (started.status === "notSetUp" && game.catalogId) {
+            if (!(await installGame(game.catalogId))) {
+              return false; // installGame said why
+            }
+            started = await modsService.playOnlineGame(game.id);
+          }
+          if (started.status === "started") {
+            return true;
+          }
+          showError(
+            started.status === "notSetUp" ? Messages.modNotSetUp(game.name) : Messages.modNotSupported(game.name),
+          );
+        } catch (err) {
+          showError(err);
+        }
+        return false;
+      }
+
       if (!isoPath) {
         showError(Messages.noMeleeIsoFile());
         return false;
@@ -97,6 +128,7 @@ export const usePlay = () => {
     },
     [
       playWith,
+      modsService,
       currentUser,
       isOnline,
       launchNetplay,

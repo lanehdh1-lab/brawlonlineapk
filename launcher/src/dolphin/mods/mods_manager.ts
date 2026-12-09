@@ -35,6 +35,7 @@ import { findModParts } from "./folder_import";
 import { gcSaveDir, importGcSave, summarizeGcSave } from "./gc_save";
 import { knownDiscName, knownModName } from "./known_builds";
 import type { ModsOfflineSaves, ModsRoomArg } from "./mods_args";
+import { identifyPlusFamilyCard } from "./plus_family";
 import { readModRoomStatus, writeModRoomRequest } from "./room_files";
 import { discLabel, matchRoom } from "./room_match";
 import type { RoomSaveStore } from "./room_save";
@@ -496,10 +497,8 @@ export class ModsManager {
   }
 
   /**
-   * Brawl Online's own Project+ in the list (`ModBuild.builtIn`; Sarah's board, 2026-10-29: "on a
-   * fresh install, if u wanna play the included p+ but through "other games", can u just add the
-   * folder?", then "i would love to have it intuitive since it's a p+ install that's built in. i
-   * just wouldn't want people overwriting the sd card"): the Brawl disc set in Settings with the
+   * Brawl Online's own Project+ in the list (`ModBuild.builtIn`; playable through Other Games with
+   * no setup, its SD card never overwritten): the Brawl disc set in Settings with the
    * netplay User folder's P+ netplay launcher and plain SD card. Play boots a copy of that card
    * with our plugin (pponline-sd), so this plays P+ itself, without our online menus. It comes
    * once P+ is installed and the disc set, follows them when they change, and goes while one is
@@ -529,12 +528,11 @@ export class ModsManager {
   }
 
   /**
-   * The player's Brawl mods play on the Brawl disc set in Settings, as the built-in and catalog games do (Sarah's
-   * board, 2026-12-02: "do brawl mods even need a disk image anymore? [...] they can all share what the launcher
-   * provides"): rooms take NTSC-U Rev 1 and Rev 2 as one disc in any format (BRAWL_NTSC_U_DISC), so a game whose
-   * disc was checked as Brawl moves to the Settings one with its hash, and a moved or deleted copy of Brawl breaks
-   * none of them. Another disc (another game, a PAL Brawl) stays the player's pick. `checking`: the game whose
-   * check runs this (others being checked are left to theirs).
+   * The player's Brawl mods play on the Brawl disc set in Settings, as the built-in and catalog games do: rooms take
+   * NTSC-U Rev 1 and Rev 2 as one disc in any format (BRAWL_NTSC_U_DISC), so a game whose disc was checked as Brawl
+   * moves to the Settings one with its hash, and a moved or deleted copy of Brawl breaks none of them. Another disc
+   * (another game, a PAL Brawl) stays the player's pick. `checking`: the game whose check runs this (others being
+   * checked are left to theirs).
    */
   private async followBrawlDisc(checking?: string): Promise<void> {
     const disc = this.settingsBrawlDisc();
@@ -616,8 +614,7 @@ export class ModsManager {
    * game of theirs becomes the catalog's, its codes and save kept). One Delete locally took off, one whose download
    * did not finish, or all of them while no disc is set, leave the list (their room saves stay in their store, by
    * their hash). One whose files are gone otherwise stays, `missing`, so the page says so and Play downloads it again
-   * (Sarah's board, 2026-12-02: "we need some obvious ui if they decide to delete that folder"). A new release has
-   * other files: it is checked again.
+   * (the player sees plainly that the folder is gone). A new release has other files: it is checked again.
    */
   private async doRefreshCatalogGames(): Promise<void> {
     const games = this.catalogGames;
@@ -725,8 +722,7 @@ export class ModsManager {
 
   /**
    * One of the built-in games: Brawl Online's own P+ (above), or Brawl itself (`builtInGame`
-   * "brawl"; Sarah's board, 2026-11-24: "we include P+ by default as a game in "Other Games",
-   * right? i feel like we should do the same for vanilla brawl"): the Brawl disc set in Settings
+   * "brawl"): the Brawl disc set in Settings
    * alone, no launcher and no SD card, which plays with Dolphin's Gecko codes (the recommended
    * ones: recommended_codes.json). A disc-only game of Brawl the player added (that file, or
    * another of the same disc once checked) becomes it, with its codes and its save.
@@ -829,8 +825,7 @@ export class ModsManager {
   /** The built-in P+ checked for the room list, as an added game is, unless Dolphin is open (a
    * match would share the disk with the disc's read): then at the next refresh once it closes
    * (the tab asks again), or at its first Host. Unchecked it has no parts, so no room listed it
-   * in its "Joins with" (Sarah's board, 2026-11-01: "the built in project + is not included in
-   * the other games "join with""), and it was checked only by a Host or a Join by code. */
+   * in its "Joins with", and it was checked only by a Host or a Join by code. */
   private checkBuiltIn(build: ModBuild): void {
     if (build.parts || this.hashing.has(build.id) || this.dolphin.isNetplayRunning()) {
       return;
@@ -1071,9 +1066,46 @@ export class ModsManager {
     return this.rehashing;
   }
 
+  /**
+   * The build of mm's games table a game is, by its card and boot file (plus_family.ts): how the launcher knows a game
+   * the player added is REX or Cobalt, a plugin game (its colour, its queues), though no catalog game took it in.
+   */
+  private async plusFamilyOf(build: ModBuild): Promise<string | null> {
+    if (!build.sdPath) {
+      return null;
+    }
+    try {
+      const pplusBoot = this.dolphin.getInstallation(DolphinLaunchType.NETPLAY).netplayLauncherDol;
+      return (await identifyPlusFamilyCard(build, pplusBoot))?.build.id ?? null;
+    } catch (err) {
+      // Never in the way of the hash: the game is then a machine game, as before this check.
+      log.warn(`which plugin game ${build.name} is: ${err}`);
+      return null;
+    }
+  }
+
+  /** Once at start, after the games hashed again: which plugin game each game hashed by an older launcher is. */
+  async identifyPlusFamilies(): Promise<void> {
+    await this.rehashing;
+    for (const build of this.builds()) {
+      if (build.plusFamily !== undefined || !build.hash || build.missing) {
+        continue;
+      }
+      const plusFamily = await this.plusFamilyOf(build).catch(() => null);
+      if (plusFamily) {
+        log.info(`${build.name} is ${plusFamily} of the games table`);
+      }
+      const latest = this.builds().find((b) => b.id === build.id);
+      if (latest && latest.plusFamily === undefined) {
+        await this.saveBuilds(this.builds().map((b) => (b.id === build.id ? { ...b, plusFamily } : b)));
+      }
+    }
+    this.emitState();
+  }
+
   /** The player's games in the log at start, with their parts: which game a room picked, or why
-   * a folder went as a duplicate, can be read from a bug report (Sarah's board, 2026-11-01: a REX
-   * room offered to a REX player as "Start Dolphin with Project+ v3.2.1"; "would logs help?"). */
+   * a folder went as a duplicate, can be read from a bug report (2026-11-01: a REX room offered
+   * to a REX player as "Start Dolphin with Project+ v3.2.1"). */
   private logGames(): void {
     const short = (hash: string | null | undefined) => (hash ? hash.slice(0, 8) : "-");
     const builds = this.builds();
@@ -1198,7 +1230,7 @@ export class ModsManager {
   }
 
   /**
-   * A joiner's room card listing for Dolphin (`sd_listing`; Sarah's board, 2026-11-14: SARA#694
+   * A joiner's room card listing for Dolphin (`sd_listing`; 2026-11-14: SARA#694
    * waited 70 s in a REX room for the players to send the 2.3 MB list at their upload's pace,
    * right after this launcher had fetched the same list for the SD card question): written in the
    * netplay User folder, one file for every join. Dolphin checks it against the room's card root,
@@ -1255,6 +1287,13 @@ export class ModsManager {
     // host's SD card, whose question says as much.
     const room = options.uid ? await this.lookupRoom(options.uid, code).catch(() => null) : null;
     const start = sdSync ? null : await this.lobbyStart(build, room, options.uid);
+    // Play's join of a player waiting is a stranger's room: it never asks to load the host's game (the warning says
+    // "never a stranger"). A room gone by now (a game without a card never looked it up), one already started, or one
+    // whose codes this player lacks: the caller opens the player's own search room instead.
+    if (!start && !options.trustHost && !sdSync && options.search) {
+      log.info(`room ${code}: Play cannot start with the player waiting there (${room ? "no lobby start" : "gone"})`);
+      throw new Error("Room not found.");
+    }
     if (!start && !options.trustHost && !sdSync) {
       log.info(
         `room ${code}: joining would load the host's game (${
@@ -1398,8 +1437,16 @@ export class ModsManager {
         log.warn(`${build.name}'s room starts with no save: P+'s empty collect.vff is not in NetplaySave`);
         return null;
       }
-      await this.roomSaves.upload(uid, packed.key, new Uint8Array(packed.pack));
       const dir = await writeStartSave(user, packed.pack, packed.key, vff);
+      // The upload goes on while Dolphin opens the room, so Create room waits for no server (a stalled upload held it
+      // until the upload failed, up to its 5 min timeout). A save that never gets there makes the members join after
+      // the start, as any save the server lacks (withRoomSave).
+      const started = Date.now();
+      void this.roomSaves.upload(uid, packed.key, new Uint8Array(packed.pack)).then(
+        () => log.info(`${build.name}'s room save is on the server (${Date.now() - started} ms)`),
+        (err) =>
+          log.warn(`${build.name}'s room save did not reach the server: ${err}: its members join after the start`),
+      );
       log.info(`${build.name}'s room starts from the save in ${source} (${packed.pack.length} bytes packed)`);
       return { key: packed.key, dir, store: source === own };
     }
@@ -1408,10 +1455,10 @@ export class ModsManager {
   }
 
   /**
-   * "Play offline" (Other Games' right-click menu; Sarah's board, 2026-12-02: "you should be able to right click any
-   * game in the "other games" tab and click "Play Offline""): the game alone in the netplay Dolphin, no room, nothing
-   * online. It plays the save its rooms play (the build's store, as `saveDataDir`): a Wii game's store is its NAND,
-   * so it never writes the User folder's NAND, whose Brawl save is P+'s; a GameCube game's card is the store's `GC`.
+   * "Play offline" (Other Games' right-click menu, on any game): the game alone in the netplay Dolphin, no room,
+   * nothing online. It plays the save its rooms play (the build's store, as `saveDataDir`): a Wii game's store is its
+   * NAND, so it never writes the User folder's NAND, whose Brawl save is P+'s; a GameCube game's card is the store's
+   * `GC`.
    */
   async playOffline(id: string): Promise<void> {
     await this.hashBuild(id);
@@ -1567,8 +1614,8 @@ export class ModsManager {
   }
 
   /** The game as it is now (a Brawl mod on the Settings disc first) and its files that are no longer where the
-   * player picked them: Play opens its edit window on them (Sarah's board, 2026-12-02: a moved disc only said so in
-   * a line over the page). */
+   * player picked them: Play opens its edit window on them (2026-12-02: a moved disc only said so in a line over
+   * the page). */
   async checkFiles(id: string): Promise<ModBuildFiles> {
     await this.followBrawlDisc().catch((err) => log.warn(`Brawl mods on the Settings disc: ${err}`));
     const build = this.findBuild(id);
@@ -1794,9 +1841,8 @@ export class ModsManager {
       // The same files as a game already in the list (another copy, an ISO and an RVZ of one
       // disc): this one goes again. Not one with another SD card: the build hash leaves the card
       // out, but rooms tell games by it, and a mod's second folder with the player's own card
-      // (other music, other settings) is a game of its own (Sarah's board, 2026-11-01, a
-      // player's "this thing that i didnt put here is eating my new folder configs": a P+ folder
-      // of their own went as Brawl Online's P+).
+      // (other music, other settings) is a game of its own (2026-11-01: a player's own P+ folder
+      // went as Brawl Online's P+, taking its settings).
       const twin = this.builds().find(
         (b) => b.id !== id && b.hash === hash && (b.sdPath ? b.parts?.sdCard ?? null : null) === parts.sdCard,
       );
@@ -1808,7 +1854,7 @@ export class ModsManager {
         this.emit({ type: "duplicate", name: twin.name });
         throw new Error(`You already have this game: ${twin.name}.`);
       }
-      updated = { ...latest, hash, parts, hashKey: key, sdHashKey: sdKey };
+      updated = { ...latest, hash, parts, hashKey: key, sdHashKey: sdKey, plusFamily: await this.plusFamilyOf(latest) };
       if (updated.autoName) {
         updated.name = autoName(updated);
       }
@@ -1863,8 +1909,7 @@ export class ModsManager {
   /**
    * A catalog game's save store starts from the catalog's save of it, its makers' own (their rules: items off), once
    * (`CATALOG_SAVE_MARK`). Before the catalog had saves a game's first room made a new save with Brawl's own rules
-   * (Sarah's board, 2026-12-03: "the built in brawl mods don't use the default save on first boot, so people get
-   * items on and stuff"), so a store's save from before is replaced too, once, and kept in SaveBackups. The player's
+   * (so items were on), so a store's save from before is replaced too, once, and kept in SaveBackups. The player's
    * own copy of a game (`own`) keeps the save it came with (`importSaveNearBuild`); the catalog's goes in only when
    * its store has none.
    */
@@ -2038,12 +2083,10 @@ export class ModsManager {
   }
 
   /**
-   * Two searches waiting alone, each in its own room of the very same game, become one room (Sarah's board,
-   * 2026-12-02: "2 people alone in a room with an identical mod that specifically both launched through matchmaking
-   * should have one join the other"): while this search's room is alone with its slots closed, the public rooms are
-   * read every few seconds, and once another search's room of exactly its game has been listed a few seconds, the
-   * one of the two with the later code moves (search_room.ts searchMoveTarget). Never a room of the player's own (one
-   * their Dolphin left behind, still listed).
+   * Two searches waiting alone, each in its own room of the very same game, become one room: while this search's room
+   * is alone with its slots closed, the public rooms are read every few seconds, and once another search's room of
+   * exactly its game has been listed a few seconds, the one of the two with the later code moves (search_room.ts
+   * searchMoveTarget). Never a room of the player's own (one their Dolphin left behind, still listed).
    */
   private findSearchToJoin(): void {
     const search = this.search;

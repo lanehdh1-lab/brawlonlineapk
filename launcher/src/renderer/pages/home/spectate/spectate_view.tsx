@@ -1,4 +1,5 @@
 import type { TwitchStream } from "@accounts/types";
+import { buildName } from "@common/online_games";
 import { countryName } from "@common/profile";
 import ChevronRightIcon from "@mui/icons-material/ChevronRight";
 import CloseIcon from "@mui/icons-material/Close";
@@ -71,19 +72,17 @@ export type SpectateViewProps = {
    * on top and the logo beside their names. */
   streams?: readonly TwitchStream[];
   /** At the Twitch row's right: Connect account, for a player who hasn't connected theirs. With it the row shows
-   * without streams too, its heading only (Sarah's board: "weird that the twitch "connect account" button usually on
-   * spectate doesn't show when there's no streams. i think it should be there, somewhere"). */
+   * without streams too, its heading only (so Connect account is there even when no one streams). */
   twitchAction?: React.ReactNode;
-  /** The Twitch row collapsed by the arrow left of its logo: only its heading shows (Sarah's board: "collapsed it just
-   * shows twitch and nothing else"). */
+  /** The Twitch row collapsed by the arrow left of its logo: only its heading shows. */
   twitchCollapsed?: boolean;
   onTwitchCollapsedChange?: (collapsed: boolean) => void;
 };
 
 /**
  * The time now (ms), for the games' clocks only: the rows don't take it, so a second's tick redraws the clocks and
- * not every row with its tooltips (Sarah's board: "the spectate list feels sluggish to scroll down"; with ~100 live
- * games each tick re-rendered all of them, a 40-70 ms frame every second while scrolling).
+ * not every row with its tooltips (the list scrolled sluggishly: with ~100 live games each tick re-rendered all of
+ * them, a 40-70 ms frame every second while scrolling).
  */
 const NowContext = React.createContext(0);
 
@@ -157,6 +156,10 @@ function sidesOf(game: LiveGameEntry): LivePlayer[][] {
   return [...teams.values()];
 }
 
+/** The game's mode, after its game's name for a mod's game (docs/design/every-game.md): "Cobalt 1.34 · Unranked". */
+const modeLine = (game: LiveGameEntry): string =>
+  game.build ? `${buildName(game.build) ?? game.build} · ${modeLabel(game.mode)}` : modeLabel(game.mode);
+
 const modeLabel = (mode: LiveMode): string => {
   switch (mode) {
     case "ranked":
@@ -203,8 +206,8 @@ export const SpectateView = ({
   // The search filters the list only: the featured game and the Twitch row stay as they are (Sarah's board).
   const featured = showFeatured && state.kind === "ready" ? pickFeatured(state.games, uid) : null;
   const watchedId = watching && watching.status !== "idle" && watching.status !== "error" ? watching.stream : null;
-  // With the Twitch row's cards showing, the featured game is a card beside them, one band for both (Sarah's board:
-  // "there is so little room for the live games at the bottom"); else the wide box under the row's heading.
+  // With the Twitch row's cards showing, the featured game is a card beside them, one band for both (so the live
+  // games below keep their room); else the wide box under the row's heading.
   const twitchCards = streams.length > 0 && !twitchCollapsed;
   const twitchRow = (streams.length > 0 || twitchAction) && renderTwitchRow();
   const featuredGame = featured && (
@@ -257,9 +260,7 @@ export const SpectateView = ({
             </>
           )}
           {/* The list's own bar, under the Twitch row and the featured game, with its search and sort; it stays at the
-            top while the page scrolls, so the list gets the page (Sarah's board: "the sort and search features should
-            be below the stream + featured game, and maybe we should bring the "Live Games" header back-- we can make
-            it thinner than it used to be"). */}
+            top while the page scrolls, so the list gets the page. */}
           <div className={styles.bar}>
             <h2 className={styles.barHeading}>{Messages.liveGames()}</h2>
             {state.kind === "ready" && renderListControls()}
@@ -300,8 +301,7 @@ export const SpectateView = ({
           <h2 className={clsx(styles.heading, streams.length > 0 && styles.headingBeforeCount)}>
             {TwitchMessages.twitch()}
           </h2>
-          {/* How many are live, in a bubble after the heading, collapsed too (Sarah's board: "there should be a
-              number here in a little bubble or something so it shows how many streams are running"). */}
+          {/* How many are live, in a bubble after the heading, collapsed too. */}
           {streams.length > 0 && (
             <span className={styles.streamCount} data-testid="twitch-count">
               {streams.length}
@@ -590,7 +590,9 @@ export const LiveGameRow = React.memo(function LiveGameRow({
       Messages.ended()
     );
   const spectators = game.spectators ?? 0;
-  const stageIcon = useStageIcon()(game.game.stageId);
+  // (a mod's stage ids name its own stages: its own icons, from the player's card of it)
+  const stageIconOf = useStageIcon(game.build);
+  const stageIcon = stageIconOf(game.game.stageId);
 
   return (
     <RowTooltip title={tooltip} placement="top" enterDelay={600} disableInteractive={true}>
@@ -630,7 +632,7 @@ export const LiveGameRow = React.memo(function LiveGameRow({
             </RowTooltip>
           </span>
           <span className={styles.metaGame}>
-            {modeLabel(game.mode)} · {Messages.gameScore(game.game.number, setScore(game))}
+            {modeLine(game)} · {Messages.gameScore(game.game.number, setScore(game))}
           </span>
         </div>
         <span className={styles.action}>
@@ -681,7 +683,9 @@ const FeaturedGame = ({
   /** As a card beside the Twitch row's streams, instead of the wide box. */
   card?: boolean;
 }) => {
-  const stageIcon = useStageIcon()(game.game.stageId);
+  // (a mod's stage ids name its own stages: its own icons, from the player's card of it)
+  const stageIconOf = useStageIcon(game.build);
+  const stageIcon = stageIconOf(game.game.stageId);
   const sides = sidesOf(game);
   const playing = game.game.state === "playing";
   const playersRef = useRef<HTMLDivElement>(null);
@@ -778,7 +782,7 @@ const FeaturedGame = ({
         </div>
         {players}
         <div className={styles.cardLine}>
-          {modeLabel(game.mode)} · {Messages.gameScore(game.game.number, setScore(game))}
+          {modeLine(game)} · {Messages.gameScore(game.game.number, setScore(game))}
         </div>
       </section>
     );
@@ -789,7 +793,7 @@ const FeaturedGame = ({
       <div className={styles.featuredText}>
         <div className={styles.featuredLine}>
           {clock}
-          <span className={styles.mode}>{modeLabel(game.mode)}</span>
+          <span className={styles.mode}>{modeLine(game)}</span>
           <span>{Messages.gameScore(game.game.number, setScore(game))}</span>
           {eye}
         </div>

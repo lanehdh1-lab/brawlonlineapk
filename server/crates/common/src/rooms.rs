@@ -144,9 +144,15 @@ pub struct Hello {
     /// gets [`RoomState::pair_room`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pair_room: bool,
+    /// The build of the game this connection's Dolphin runs (as a ticket's `game`): its rooms
+    /// take only players of that build. Empty from builds older than the field: P+.
+    #[serde(default, skip_serializing_if = "String::is_empty", deserialize_with = "string_or_empty")]
+    pub game: String,
 }
 
-fn string_or_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+/// A string field that reads anything else as empty (a malformed value is ignored, never a reason
+/// to refuse the message): `hello`'s `chatKey` and `game`, a ticket's `game`.
+pub(crate) fn string_or_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(match serde_json::Value::deserialize(d)? {
         serde_json::Value::String(s) => s,
         _ => String::new(),
@@ -934,6 +940,87 @@ pub struct HelloResp {
     /// older mm answers an unknown message with a `room-error`, which the game shows).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub game_alive: bool,
+    /// Where the game code's own things go on the client's build's screens (mm's games table,
+    /// `layout`): left out for a build with P+'s menu art, and Dolphin passes it on to the game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<Layout>,
+    /// mm's id of the client's build (`cobalt-1.34`; mm's games table), left out for Project+:
+    /// the game asks accounts for its player's rank in that game's Ranked (`/user/{uid}?game=`,
+    /// docs/design/pplus-mods.md §8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<String>,
+}
+
+/// A build's places on its screens, for a build whose menu art is not P+'s
+/// (`docs/design/pplus-mods.md` section 3; the game code's `layout.h` says each number). Each
+/// group is left out where the build's art is P+'s there.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Layout {
+    /// The stage select's turn line: its window's x1, y1, x2, y2 and its scale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sss_line: Option<[f32; 5]>,
+    /// A room's cards' name plates: P1's plate's middle, the step to the next card's, half its width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_plates: Option<[f32; 3]>,
+    /// The character select's bar: the status line, the own code, the room's lines, the text size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub css_bar: Option<[f32; 14]>,
+    /// The room's buttons as words (RULES, PUBLIC, SIT OUT, FFA), on a character select without
+    /// Brawl's online art: per button the window's x1, x2, y and the hand's left, right, top, bottom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub css_buttons: Option<[[f32; 7]; 4]>,
+    /// Ranked's stage select cards, where the build's stage icons leave room for them: this
+    /// player's (left) x, y, the other's (right) x, y, and their scale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sss_cards: Option<[f32; 5]>,
+    /// The room's own lines on the character select (the host's, the ruleset and the set): their
+    /// colour (r, g, b, 0..255; white without it), 1 to have the ruleset line as a column of short
+    /// lines at the bar's room play place (0: one line across), and that column's text size (0:
+    /// the line's own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub css_text: Option<[f32; 5]>,
+    /// What the build's stages can do with hazards ([`HAZARDS_PER_STAGE`] without it, P+'s), or
+    /// [`HAZARDS_NONE`]: no switch, its stages always play theirs (REX, Raturdays and vBrawl, seen
+    /// in matches 2026-12-08: their stages move with the hazard bit set). The rules played are
+    /// held to it ([`hazards_for`]), and its game's and the launcher's switches show only what
+    /// works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hazards: Option<[f32; 1]>,
+}
+
+/// [`Layout::hazards`]: P+'s per-stage hazards (its stage select's Z on a stage).
+pub const HAZARDS_PER_STAGE: u8 = 0;
+/// [`Layout::hazards`]: no switch: every stage plays its hazards.
+pub const HAZARDS_NONE: u8 = 1;
+
+/// A layout's hazards ([`Layout::hazards`]; none: P+'s, per stage).
+pub fn hazards_of(layout: Option<&Layout>) -> u8 {
+    layout.and_then(|l| l.hazards).map_or(HAZARDS_PER_STAGE, |[k]| k as u8)
+}
+
+/// `rules` as a build whose hazards are `kind` plays them: with none, every stage's hazards on.
+pub fn hazards_for(kind: u8, rules: &crate::rules::MatchRules) -> crate::rules::MatchRules {
+    let mut r = rules.clone();
+    if kind == HAZARDS_NONE {
+        r.hazard_stages.clear();
+        r.hazards = true;
+    }
+    r
+}
+
+impl Layout {
+    /// Every number finite and within any screen's units.
+    pub fn is_sane(&self) -> bool {
+        let ok = |v: &[f32]| v.iter().all(|x| x.is_finite() && x.abs() <= 10000.0);
+        self.sss_line.as_ref().map_or(true, |v| ok(v))
+            && self.card_plates.as_ref().map_or(true, |v| ok(v))
+            && self.css_bar.as_ref().map_or(true, |v| ok(v))
+            && self.css_buttons.as_ref().map_or(true, |rows| rows.iter().all(|r| ok(r)))
+            && self.sss_cards.as_ref().map_or(true, |v| ok(v))
+            && self.css_text.as_ref().map_or(true, |v| ok(v) && v[..3].iter().all(|c| (0.0..=255.0).contains(c)))
+            && self.hazards.map_or(true, |[k]| k == 0.0 || k == 1.0)
+    }
 }
 
 /// `emissary-update`, server → client: a running EmissaryRecomp is older than its latest release
@@ -998,6 +1085,13 @@ pub struct PublicRoom {
     /// ([`MmStatus::friend_rooms`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub friends: bool,
+    /// The build of the game the room plays, when it is not P+ (`docs/design/pplus-mods.md` §3):
+    /// its id in mm's games table (`cobalt-1.34`) and its name. Only players of that build can
+    /// join. Absent for P+ and from an older mm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_name: Option<String>,
 }
 
 /// What mm publishes for the launcher (`GET /status` on mm's local status listener, served to
@@ -1055,6 +1149,16 @@ pub struct MmStatus {
     /// from `queue_searches`; mm never sends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_eta: Option<QueueEta>,
+    /// The queues and the players in matches per game, by the build's id in mm's games table
+    /// (`pplus` for Project+): Home's game chips show a game's own counts (docs/design/every-game.md).
+    /// Absent from an older mm.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub by_game: std::collections::BTreeMap<String, GameCounts>,
+    /// The modes each game of mm's games table plays now (`ranked`, `unranked`, `direct`, `teams`,
+    /// `twos`), by its id (`pplus` for Project+): the table's `modes` are each game's switch, and
+    /// the launcher shows only these (docs/design/every-game.md). Absent from an older mm.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub game_modes: std::collections::BTreeMap<String, Vec<String>>,
     /// The players searching Unranked, Ranked or 2v2. Internal, as [`MmStatus::members`]: accounts
     /// tells each launcher its own player's search (`queue` on the social stream) and never
     /// serves the list.
@@ -1064,6 +1168,27 @@ pub struct MmStatus {
     /// searches again or their game leaves the online CSS). Internal, as [`MmStatus::searching`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub matched: Vec<QueueMatch>,
+    /// Ranked's rating band as mm runs it (`MM_RANKED_BAND*`). Internal: accounts pairs the launchers' searches of
+    /// several games by it (`accounts/src/search.rs`) and never serves it. Absent from an older mm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ranked_band: Option<RankedBand>,
+}
+
+/// [`MmStatus::ranked_band`]: the largest rating gap of a Ranked pair at first, widened by `step` for every
+/// `step_secs` the longer-waiting of the two has waited.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RankedBand {
+    pub band: f64,
+    pub step: f64,
+    pub step_secs: f64,
+}
+
+impl Default for RankedBand {
+    /// mm's defaults.
+    fn default() -> Self {
+        RankedBand { band: 150.0, step: 50.0, step_secs: 10.0 }
+    }
 }
 
 /// [`MmStatus::queue_eta`]: per queue, the median wait in seconds of the current UTC hour of the
@@ -1099,6 +1224,13 @@ pub struct QueueSearcher {
     /// 2v2: the other player of the party searching with them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partner: Option<QueuePlayer>,
+    /// The ticket's game: mm's id of its build, `pplus` for Project+ (accounts pairs a launcher search with a
+    /// player waiting in one of its games; docs/design/every-game.md §6).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub game: String,
+    /// The player is held for a launcher search's partner (a reserved pair): not paired with another.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 /// One player of a [`QueueMatch`].
@@ -1203,6 +1335,14 @@ pub struct QueueCounts {
     pub twos: usize,
 }
 
+/// One game's searches and players in matches ([`MmStatus::by_game`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GameCounts {
+    pub queues: QueueCounts,
+    pub playing: QueueCounts,
+}
+
 /// One room player's room, for [`MmStatus::members`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1232,6 +1372,17 @@ pub struct RoomMember {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A room's rules as a build's stages can play hazards (Layout::hazards, 2026-12-08).
+    #[test]
+    fn rules_are_held_to_what_the_builds_stages_do_with_hazards() {
+        let r = crate::rules::MatchRules { hazards: false, hazard_stages: vec![7], ..Default::default() };
+        assert_eq!(hazards_for(HAZARDS_PER_STAGE, &r), r);
+        let none = hazards_for(HAZARDS_NONE, &r);
+        assert!(none.hazards && none.hazard_stages.is_empty());
+        let l = Layout { hazards: Some([1.0]), ..Default::default() };
+        assert_eq!((hazards_of(Some(&l)), hazards_of(None)), (HAZARDS_NONE, HAZARDS_PER_STAGE));
+    }
 
     #[test]
     fn room_names_are_cleaned() {
@@ -1434,7 +1585,9 @@ mod tests {
             chat_key: String::new(),
             game_alive: false,
             pair_room: false,
+            game: String::new(),
         };
+        assert!(serde_json::to_value(&hello).unwrap().get("game").is_none());
         assert!(serde_json::to_value(&hello).unwrap().get("chatKey").is_none());
         // The engine (absent from builds before the field: read as our Dolphin by mm).
         assert!(serde_json::to_value(&hello).unwrap().get("engine").is_none());

@@ -11,8 +11,8 @@ import { buildReplayFilters, useReplayFilter } from "./use_replay_filter";
 const REPLAY_BATCH_SIZE = 50;
 
 /**
- * The folder the replay browser starts on: the replay folder itself, with every month's folder in it (Sarah's board:
- * "folder in replays should default to the main parent folder with everything"). A folder picked stays for the session.
+ * The folder the replay browser starts on: the replay folder itself, with every month's folder in it. A folder picked
+ * stays for the session.
  */
 const getInitialFolder = (): string => useSettings.getState().settings.rootSlpPath;
 
@@ -24,6 +24,8 @@ type StoreState = {
   currentRoot: string | undefined;
   currentFolder: string;
   totalFilesInFolder: number | undefined;
+  /** The builds the folder's replays were played on, each once, whatever the filters (its game chips). */
+  folderGameBuilds: (string | null)[];
   folderTree: FolderResult[];
   collapsedFolders: string[];
   selectedFile: {
@@ -45,6 +47,7 @@ const initialState: StoreState = {
   currentRoot: undefined,
   currentFolder: getInitialFolder(),
   totalFilesInFolder: undefined,
+  folderGameBuilds: [],
   selectedFile: {
     index: undefined,
     total: undefined,
@@ -165,11 +168,11 @@ export class ReplayPresenter {
       });
       try {
         // Get current filter state
-        const { sortBy, sortDirection, hideShortGames, searchText } = useReplayFilter.getState();
+        const { sortBy, sortDirection, hideShortGames, searchText, hiddenGames } = useReplayFilter.getState();
 
         // Build filters from current state
         const currentUserId = this.authService.getCurrentUser()?.uid;
-        const filters = buildReplayFilters(hideShortGames, searchText, currentUserId);
+        const filters = buildReplayFilters(hideShortGames, searchText, currentUserId, hiddenGames);
 
         // Use searchGames with pagination - load first batch
         const result = await this.replayService.searchGames({
@@ -193,6 +196,7 @@ export class ReplayPresenter {
           state.continuation = result.continuation;
           state.hasMoreReplays = result.continuation != null;
           state.totalFilesInFolder = result.totalCount;
+          state.folderGameBuilds = result.gameBuilds ?? [];
         });
       } catch (err) {
         // Only update state if this is still the current request
@@ -235,11 +239,11 @@ export class ReplayPresenter {
 
     try {
       // Get current filter state
-      const { sortBy, sortDirection, hideShortGames, searchText } = useReplayFilter.getState();
+      const { sortBy, sortDirection, hideShortGames, searchText, hiddenGames } = useReplayFilter.getState();
 
       // Build filters from current state
       const currentUserId = this.authService.getCurrentUser()?.uid;
-      const filters = buildReplayFilters(hideShortGames, searchText, currentUserId);
+      const filters = buildReplayFilters(hideShortGames, searchText, currentUserId, hiddenGames);
 
       // Load next batch of replays
       const result = await this.replayService.searchGames({

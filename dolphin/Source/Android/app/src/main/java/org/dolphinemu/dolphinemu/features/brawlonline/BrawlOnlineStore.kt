@@ -32,6 +32,11 @@ class BrawlOnlineStore(context: Context) {
         get() = prefs.getString(KEY_GAME, null)
         set(value) = prefs.edit().putString(KEY_GAME, value).apply()
 
+    /** The on-screen controls (Brawl Online's Touch controls switch); on unless turned off. */
+    var touchControls: Boolean
+        get() = prefs.getBoolean(KEY_TOUCH, true)
+        set(value) = prefs.edit().putBoolean(KEY_TOUCH, value).apply()
+
     private fun onlineDir(): File {
         // The directory Dolphin's native side uses (set when the main screen started).
         return File(DirectoryInitialization.getUserDirectory(), "Online").also { it.mkdirs() }
@@ -89,6 +94,7 @@ class BrawlOnlineStore(context: Context) {
     companion object {
         private const val KEY_TOKEN = "sessionToken"
         private const val KEY_GAME = "gamePath"
+        private const val KEY_TOUCH = "touchControls"
         const val STATUS_FRESH_MS = 15_000L
     }
 }

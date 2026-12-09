@@ -85,6 +85,21 @@ namespace PPOM {
         CMD_ROOM = 0xD0,          // rooms: RoomRequest, answered with RoomStatus
         CMD_RULESETS = 0xD1,      // v6: the Ruleset line's list, answered with RulesetList
         CMD_SPECIAL_ASSETS = 0xD2,  // v9: the Special Versus box's models, SpecialAssetsRequest
+        CMD_MENU_ARCHIVE = 0xD3,    // the rules menu's archive (room_rules.cpp), SpecialAssetsRequest
+        CMD_SEARCH_GAMES = 0xD4,    // the games of an Unranked / Ranked search, SearchGamesInfo
+    };
+
+    // CMD_SEARCH_GAMES (docs/design/game-switch.md §4.6; Dolphin's Online/SearchGames.h): the games
+    // an Unranked or Ranked search plays, the launcher's list, which the player can cut to this game
+    // only with the character select's games button. Request {u8 action}: SG_ASK, or the button's
+    // SG_THIS_ONLY / SG_LIST. A Dolphin before it answers status 0xFF: no list.
+    enum SearchGamesAction { SG_ASK = 0, SG_THIS_ONLY = 1, SG_LIST = 2 };
+    struct SearchGamesInfo {
+        u8 count;         // the list's games, this one included (1: none other)
+        u8 only;          // 1: this game only
+        u8 _pad[2];
+        char own[32];     // this game's name (UTF-8, NUL ended)
+        char names[200];  // every game of the list, this one first, ", " between
     };
 
     // CMD_SPECIAL_ASSETS (v9, docs/design/special-rules.md §5): the game's buffer for the box's
@@ -125,7 +140,10 @@ namespace PPOM {
     // replay playback.
     // QUEUE_TWOS (still v11): the launcher's Play 2v2, the 2V2 character select (a plugin without
     // it reads it as a plain Direct CSS).
-    enum DirectQueue { QUEUE_UNRANKED = 1, QUEUE_RANKED = 2, QUEUE_PLAYBACK = 3, QUEUE_TWOS = 4 };
+    // QUEUE_PAIRED with QUEUE_UNRANKED / QUEUE_RANKED (still v14; a launcher search of several
+    // games found the opponent, docs/design/every-game.md §6): that CSS, and its search waits on it,
+    // not in the waiting room. Only a launcher with this plugin asks for it.
+    enum DirectQueue { QUEUE_UNRANKED = 1, QUEUE_RANKED = 2, QUEUE_PLAYBACK = 3, QUEUE_TWOS = 4, QUEUE_PAIRED = 0x80 };
     const int NAME_LEN = 16;
     const int ERROR_LEN = 120;
     const int TAG_CHARS = 5;  // a name tag's characters (the save's tag records, PortValues)
@@ -583,6 +601,7 @@ namespace PPOM {
         CssPick cssPicks[CSS_PADS];   // v14: seeded by the core on boot, updated by local human panels
     };                    // 0x1A0
 
+
     // ---- SESSION ----
 
     const int SESSION_PLAYERS = 4;   // by in-game port; 2 to 4 present, gaps allowed (P1, P3)
@@ -899,6 +918,54 @@ namespace PPOM {
                                   // Versus match (a sync test)
     };
 
+    // ---- BUILD ----
+    // What this build of the game can produce (build.cpp), game-written: P+, a mod of it with
+    // more characters, Brawl. Dolphin lets through only these when another machine or a file names
+    // a character (GameBridge / PeerData ValidCharKind); without it (seq 0, or a plugin from before
+    // 2026-11-14, whose header has zeroes where buildOff is) Dolphin takes P+ v3.2's own list.
+    // Named by the header's buildOff / buildSize, which were reserved: no version change, and no
+    // size or offset of the other sections changed. stageKinds came later (2026-11-16, REX's
+    // stage kinds reach 0x8A): Dolphin reads it only from a BUILD of 0x48 bytes or more, and
+    // checks stages by its own range without it.
+    struct Build {
+        u32 seq;              // bumped after each write, never 0 once written
+        u8 charKinds[32];     // bit (kind & 7) of byte (kind >> 3): a gmCharacterKind the character
+                              // select can lock in
+        u16 slots;            // the character select's slots (MuSelchkind ids below this; up
+                              // to 0x100)
+        u8 _pad[2];
+        u8 stageKinds[32];    // +0x28, same bits: a srStageKind on a page of the stage select
+                              // (Build::stagePageCount..); all 0 when no page has one
+        u32 profile;          // +0x48, Build::profile (build.h): what the build has of P+'s
+                              // codes and what the contract misses (bits 8-15; 0: it plays
+                              // online). Dolphin reads it from a BUILD of 0x4C bytes or more.
+    };                        // 0x4C
+
+    // LAYOUT (2026-11-16): where the plugin's own things go on this build's screens (layout.h).
+    // The plugin puts P+'s places there when it is loaded; for a build whose menu art is not
+    // P+'s, Dolphin writes the build's own over them, on the menus, from the `layout` of mm's
+    // hello-resp (the build's entry of mm's games table): only the groups the entry has (`set`
+    // says which; the others stay P+'s), then `seq` (0 while Dolphin has written none). Named by the header's layoutOff /
+    // layoutSize, which were reserved, and the block's last section: no version change, and no
+    // size or offset of the other sections changed.
+    // sssCards (2026-12-07) is at the end: a core writes it only into a LAYOUT as big as its end
+    // (layoutSize), and an older core, which knows 0xD0 bytes, writes the first four groups.
+    // cssText (2026-12-08) after it, likewise: a core from before it leaves P+'s there; hazards
+    // (2026-12-08) after that.
+    enum { LAYOUT_SSS_LINE = 1, LAYOUT_CARD_PLATES = 2, LAYOUT_CSS_BAR = 4, LAYOUT_CSS_BUTTONS = 8,
+           LAYOUT_SSS_CARDS = 16, LAYOUT_CSS_TEXT = 32, LAYOUT_HAZARDS = 64 };
+    struct Layout {
+        u32 seq;
+        u32 set;                  // LAYOUT_* bits
+        f32 sssLine[5];           // +0x08
+        f32 cardPlates[3];        // +0x1C
+        f32 cssBar[14];           // +0x28
+        f32 cssButtons[4][7];     // +0x60
+        f32 sssCards[5];          // +0xD0
+        f32 cssText[5];           // +0xE4
+        f32 hazards[1];           // +0xF8
+    };                            // 0xFC
+
     // Offsets are from the header's own address.
     struct Header {
         u32 magic;
@@ -908,7 +975,9 @@ namespace PPOM {
         u16 sessionOff, sessionSize;
         u16 localOff, localSize;
         u16 debugOff, debugSize;
-        u32 _reserved[3];
+        u16 buildOff, buildSize;   // BUILD (0 in a plugin without it); these were reserved
+        u16 layoutOff, layoutSize; // LAYOUT (0 in a plugin without it); these were reserved
+        u32 _reserved;
     };                        // 0x24
 
     struct Block {
@@ -920,6 +989,8 @@ namespace PPOM {
         Local local;          // must follow the mailbox (one range excluded from rollback)
         Session session;
         Debug debug;
+        Build build;
+        Layout layout;
     };
 
     // The lock-in (LOCAL): write it and bump its sequence.

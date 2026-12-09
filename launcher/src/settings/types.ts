@@ -39,6 +39,9 @@ export interface SettingsSchema {
   // "Play Project+ with": the netplay Dolphin, or EmissaryRecomp (dolphin/emissary, a native Brawl
   // with Brawl Online's rollback) once it is installed. Other Games always play in Dolphin.
   playProjectPlusWith: "dolphin" | "emissary";
+  // The game the whole client is switched to (the logo's menu; common/online_games.ts): mm's id
+  // of it, "pplus" for Project+. Play, the queues and the Ranked views are that game's.
+  onlineGame: string;
   // Settings > Add-ons > EmissaryRecomp: "Update automatically".
   emissaryAutoUpdate: boolean;
   // Settings > Add-ons > Brawlback: Unranked also searches Brawlback's matchmaking (dolphin/brawlback),
@@ -47,6 +50,11 @@ export interface SettingsSchema {
   // Settings > Add-ons > Brawlback: "Hide Brawlback on homepage": Home's Brawlback button (and the lines under
   // Unranked's row) are not shown. Unranked's search is the switch above's alone.
   hideBrawlbackOnHome: boolean;
+  /**
+   * The player answered "How do you want to play?" (docs/design/every-game.md §4): once, on the first start and once
+   * for everyone after the update that brought it.
+   */
+  howToPlayAsked: boolean;
   // Settings > Add-ons > Brawlback, as Brawlback's own client has them (its "Advanced settings"): the input delay of
   // its matches (null = its Dolphin's own, from the ping; else 0-10 frames, the ticket's `input_delay_override`),
   // the buffer frames (null = its Dolphin's own; else 1-10, proposed as `rollback_window_override` with each search

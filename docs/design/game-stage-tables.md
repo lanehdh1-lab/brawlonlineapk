@@ -1,0 +1,69 @@
+# Each game's stages in the launcher (card 1298, 2026-12-07)
+
+From the review on card 1294 (docs/design/games-review.md sections 3, 5 and 12): every stage table in the launcher was
+P+'s (`launcher/src/common/stages.ts`), so a mod's replays, highlights, Discord status and spectated games named
+P+'s stages (Cobalt's 0x07, Dive to the Heart, showed as "Kongo Jungle").
+
+## The tables
+
+`launcher/src/common/game_stages.ts` has each plugin game's stage select by mm's id (`server/config/games.json`): its
+stage ids, names and icons, in the stage select's order. A stage id means nothing without its game.
+
+| Game | Stages | Read from (its own card) |
+|---|---|---|
+| Project+ | 61 | `stages.ts` (P+ v3.2's `SwitchFF.rss`) |
+| Cobalt 1.34 | 61 | `pf/stage/switch/SwitchFF.rss`: P+'s slots, ids and icons; names from its `MenSelmapFrontStname` images |
+| Cobalt 1.35 | 61 | 1.34's (the same `SwitchFF.rss`) but two name images: 0x29 "Entrance" (was Mementos) and 0x52 "Velvet Room" (a new stage in Venom's slot) |
+| REX 0.5 | 111 | `Source/Project+/StageTable.asm` (TABLE_STAGES: id, icon) in TABLE_1..3's order; names from the images |
+| REX Raturdays TE 1.2.0 | 20 | the same |
+| vBrawl V4 | 41 | `SwitchFF.rss`; the icon from the slot's cosmetic as P+ maps it (35-49 are 80-94, 61-64 are 95-98) |
+| Project+ Ex 1.8 | (P+'s) | not read: no card here |
+
+The names are what each build's stage select shows (read off its name images, not the asm comments, which are
+off for some of REX's). The stage sets match mm's `stageSelect` lists read from the running games (card 1297).
+
+**A new plugin game:** add its table to `game_stages.ts`. Without one, the launcher shows no stage names or icons
+for it (not P+'s). `game_stages.test.ts` checks that every stage of every list in mm's table has a name.
+
+- **Icons** come from the player's own card of the game: `GameStageIcons` (`launcher/src/game_assets`) reads the
+  build's `menu2/sc_selmap.pac` when a stage of that game is first shown (about 0.5 s), into
+  `<asset cache>/theme/games/<game>/stages/<id>.png`, again when the card changes. Without a card of it, no icons.
+- **Discord:** the stage art assets are P+'s, so another game's stage shows the logo with its own name.
+- **Characters** are still P+'s everywhere (a mod's new fighters show no name). They need the same per-build tables
+  from each build's character select: not done.
+
+## Replays by game
+
+- The replay database has `game.game_build` (the INFO's `gameBuild`, `"<folder>:<hash>"`); `DATABASE_USER_VERSION`
+  2 reads every file again.
+- `gameOfBuild` turns a build into mm's id: Project+ for none or P+'s folder, a listed build's game, another
+  release of a mod whose folder is its own (for names), else unknown (no names: REX and Raturdays share `rex_`).
+- A mod's replay row shows the mod's name where an older P+ release's shows "Project+ vX".
+- **Game chips on Replays and Highlights** (card 1298): one chip per game the folder's replays (or the highlights' replays) were played
+  on, Home's chips' look, all ticked at first; a click leaves that game's replays out or brings them back, one stays
+  ticked. They are the page's own, not Home's ticks (shared by the two tabs, kept until the launcher closes). No row
+  with one game's replays. Kept as the games left out (a negated `game` filter), so a replay of a build no game names
+  is always listed. The folder's builds come with each search's first page (`gameBuilds`).
+
+## Rulesets of a mod
+
+- A ruleset's `game` (mm's id; none for Project+) says whose stage ids it holds (`common::rules::Ruleset::game`).
+  The launcher reads, writes, imports and exports it (a file with `game` was refused: "fields this launcher doesn't
+  know (game)"); P+'s rulesets still write none, so their files and hashes stay the same.
+- **New ruleset** makes one for the game the client plays (Home's one ticked plugin game, Settings `onlineGame`):
+  for a mod, its stages start from mm's starters and counterpicks of it, with its hazard stages. The editor's title
+  and a published row's summary say the game ("Cobalt 1.34 · Bo3 · ...").
+- The stage grid is the ruleset's game's: mm's lists of it first, then the rest of its stage select under Other
+  stages, with its own names and icons.
+
+## A mod's replay or game without the mod
+
+- **Replays:** the "This replay is from X" dialog (play and render) offers the catalog's download when the catalog
+  has the mod ("Download and play" / "Download and render"), then plays or renders it on the new card. Offered
+  once per request: a replay of another release of the mod stays unplayable on the catalog's.
+- **Spectate** (the Spectate tab, a friend's WATCH): a mod game the player hasn't is downloaded from the catalog
+  first, as Play and switching the client to the game already do (the sidebar shows the download), then watched.
+  A mod the catalog hasn't still says "Add X in Games".
+- **A `.brep` opened from Explorer** (or File > Open) plays on its own release or mod as the Replays tab plays it
+  (`decideReplayRelease`); when that needs files or the mod first, the renderer plays it the tab's way, asking.
+  It booted P+'s card whatever the replay was.
