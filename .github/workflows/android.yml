@@ -44,6 +44,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - name: Cache the NDK and CMake
+        # sdkmanager downloads them (about a minute) on every run; with them restored it finds them.
+        uses: actions/cache@v5
+        with:
+          path: |
+            /usr/local/lib/android/sdk/ndk/30.0.15729638
+            /usr/local/lib/android/sdk/cmake/3.31.6
+          key: android-sdk-ndk30.0.15729638-cmake3.31.6
       - name: Install NDK and CMake
         run: |
           SDKM=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
@@ -96,6 +104,9 @@ jobs:
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: ./gradlew --no-daemon assembleDebug -Pandroid.injected.build.abi=arm64-v8a -Pandroid.injected.testOnly=false 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+      - name: Compiler cache statistics
+        if: always()
+        run: ccache -s || true
       - name: Locate APK
         if: always()
         run: find "$GITHUB_WORKSPACE" -name '*.apk' -not -path '*/node_modules/*' 2>/dev/null | head -20

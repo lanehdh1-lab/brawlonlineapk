@@ -15,22 +15,37 @@ import org.dolphinemu.dolphinemu.utils.DirectoryInitialization
 object BrawlControls {
     private const val STANDARD_CONTROLLER = 6
 
-    private val SYSTEM_MENU_TMD = listOf("Wii", "title", "00000001", "00000002", "content", "title.tmd")
-
     /**
-     * Brawl Online never installs the Wii's System Menu, and Project+'s launcher needs none. Dolphin's
-     * "Perform online system update" installs one: from then on the emulated Wii starts it (its
-     * first-time setup: "Press A to continue", Language...) in place of the game. Setting its
-     * title.tmd aside makes the Wii as it was before; the file is only renamed.
+     * Brawl Online installs no Wii system software, and Project+'s launcher needs none; Dolphin's
+     * "Perform online system update" installs the System Menu, about fifty IOS titles, the boot
+     * loaders and their tickets into the emulated Wii. With them there the Wii starts its
+     * first-time setup (or fails to start the game). They are moved to `Wii/system-update-parked`,
+     * which puts the Wii back as it was; only the System Menu's `data` (its settings file) stays.
      */
-    fun parkSystemMenu(userDir: java.io.File) {
-        val tmd = SYSTEM_MENU_TMD.fold(userDir) { dir, part -> java.io.File(dir, part) }
-        if (tmd.isFile)
-            tmd.renameTo(java.io.File(tmd.parentFile, "title.tmd.parked"))
+    fun parkSystemUpdate(userDir: java.io.File) {
+        val wii = java.io.File(userDir, "Wii")
+        val parked = java.io.File(wii, "system-update-parked")
+        fun park(from: java.io.File, to: String) {
+            if (!from.exists())
+                return
+            val target = java.io.File(parked, to).let {
+                if (it.exists()) java.io.File(parked, "$to-${System.currentTimeMillis()}") else it
+            }
+            target.parentFile?.mkdirs()
+            from.renameTo(target)
+        }
+        val titles = java.io.File(wii, "title/00000001")
+        titles.listFiles()?.filter { it.isDirectory }?.forEach { title ->
+            if (title.name == "00000002")
+                park(java.io.File(title, "content"), "title/00000001/00000002/content")
+            else
+                park(title, "title/00000001/" + title.name)
+        }
+        park(java.io.File(wii, "ticket/00000001"), "ticket/00000001")
     }
 
     fun apply() {
-        parkSystemMenu(java.io.File(DirectoryInitialization.getUserDirectory()))
+        parkSystemUpdate(java.io.File(DirectoryInitialization.getUserDirectory()))
         val layer = NativeConfig.LAYER_BASE
         // GameCube port 1 is a standard controller...
         NativeConfig.setInt(layer, Settings.FILE_DOLPHIN, Settings.SECTION_INI_CORE, "SIDevice0", STANDARD_CONTROLLER)
