@@ -80,7 +80,12 @@ class BrawlOnlineStore(context: Context) {
     fun freshScene(): String? = try {
         val o = JSONObject(File(onlineDir(), "game-status.json").readText())
         val age = System.currentTimeMillis() - Instant.parse(o.getString("updatedAt")).toEpochMilli()
-        if (age <= STATUS_FRESH_MS) o.optString("scene", "") else null
+        if (age <= STATUS_FRESH_MS) {
+            // JSON null (the game has no scene yet) is "no scene", not the text "null".
+            if (o.isNull("scene")) "" else o.optString("scene", "")
+        } else {
+            null
+        }
     } catch (_: Exception) {
         null
     }
