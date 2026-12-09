@@ -5,6 +5,8 @@ package org.dolphinemu.dolphinemu.features.brawlonline
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import org.dolphinemu.dolphinemu.features.brawlonline.setup.BrawlSave
+import org.dolphinemu.dolphinemu.utils.DirectoryInitialization
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -129,6 +131,8 @@ class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
         if (running) {
             _state.value = _state.value.copy(notice = "Sent to the game. Switch back to it.")
         } else {
+            // Without the Brawl save Project+ stops at "Create save file" and waits for a button.
+            runCatching { BrawlSave.ensure(java.io.File(DirectoryInitialization.getUserDirectory())) }
             _launchGame.tryEmit(game!!)
         }
     }

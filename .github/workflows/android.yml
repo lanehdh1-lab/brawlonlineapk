@@ -5,6 +5,10 @@ name: android
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Brawl Online release this build reports to the servers (major.minor.patch)"
+        default: "0.2.34"
   pull_request:
     paths:
       - ".github/workflows/android.yml"
@@ -32,6 +36,10 @@ jobs:
           submodules: recursive
           fetch-depth: 0
           persist-credentials: false
+      - name: Stamp the Brawl Online version
+        # The servers hold a client to the current release: unstamped, the core reports 0.1.0 and
+        # matchmaking answers "update required". Stamped in this checkout only, never committed.
+        run: .github/scripts/stamp-version.sh "${{ inputs.version || '0.2.34' }}"
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
