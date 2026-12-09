@@ -2,6 +2,7 @@
 
 package org.dolphinemu.dolphinemu.features.brawlonline.setup
 
+import org.dolphinemu.dolphinemu.utils.FileBrowserHelper
 import android.content.Context
 import android.os.Build
 import android.os.StatFs
@@ -41,6 +42,15 @@ object BrawlDiagnostics {
         NativeLibrary.ReloadLoggerConfig()
     }
 
+    private fun lastLaunchFile() = File(File(DirectoryInitialization.getUserDirectory(), "Online"), "last-launch.txt")
+
+    /** What the Brawl Online screen booted last, for the report. */
+    fun noteLaunch(bootFile: String, disc: String) {
+        val f = lastLaunchFile()
+        f.parentFile?.mkdirs()
+        f.writeText("${Instant.now()} boot=$bootFile disc=$disc")
+    }
+
     private fun logFile() = File(File(DirectoryInitialization.getUserDirectory(), "Logs"), "dolphin.log")
 
     /** The report: the device, the setup on disk, and the end of the emulator's log. */
@@ -62,6 +72,24 @@ object BrawlDiagnostics {
         File(user, "Launcher").listFiles()?.sorted()?.forEach { line("Launcher/${it.name}: ${it.length()} bytes") }
         line("NetplaySave files: ${File(user, "NetplaySave").walkTopDown().count { it.isFile }}")
         line("Brawl NAND save files: ${File(user, "Wii/title/00010000/52534245/data").walkTopDown().count { it.isFile }}")
+        runCatching {
+            val card = installer.sdCard
+            line("sd.raw modified: ${Instant.ofEpochMilli(card.lastModified())}")
+        }
+        File(user, "Wii/title/00010000/52534245/data").listFiles()?.sorted()
+            ?.forEach { line("  NAND save ${it.name}: ${it.length()} bytes") }
+        File(user, "Wii/title/00000001").listFiles()?.sorted()?.forEach { title ->
+            val content = File(title, "content").listFiles()?.map { it.name }?.sorted().orEmpty()
+            line("  Wii system title ${title.name}: content ${content.size} files ${content.take(6)}")
+        }
+        File(user, "SaveBackups/RSBE").listFiles()?.sorted()?.forEach { line("  save backup: ${it.name}") }
+        runCatching { line("Last launch: " + lastLaunchFile().readText()) }
+            .onFailure { line("Last launch: none from the Brawl Online screen") }
+        runCatching {
+            val prefs = context.getSharedPreferences("brawlonline", Context.MODE_PRIVATE)
+            line("Brawl Online game choice: ${prefs.all["gamePath"]}")
+        }
+        line("Game running now: ${runCatching { NativeLibrary.IsRunning() }.getOrNull()}")
         runCatching { line("setup.json: " + File(user, "Online/setup.json").readText().replace("\n", " ")) }
         runCatching {
             line("game-status.json: " + File(user, "Online/game-status.json").readText().replace("\n", " "))
@@ -74,6 +102,16 @@ object BrawlDiagnostics {
             line("GFX backend: ${StringSetting.MAIN_GFX_BACKEND.string}")
             line("CPU core: ${IntSetting.MAIN_CPU_CORE.int}, dual core: ${BooleanSetting.MAIN_CPU_THREAD.boolean}")
             line("Wii SD card: ${BooleanSetting.MAIN_WII_SD_CARD.boolean}")
+            line("Wii SD card path: ${StringSetting.MAIN_WII_SD_CARD_IMAGE_PATH.string}")
+            line("SD folder sync: ${BooleanSetting.MAIN_WII_SD_CARD_ENABLE_FOLDER_SYNC.boolean}")
+            line("Wii Remote 1 source: ${IntSetting.WIIMOTE_1_SOURCE.int}, GC port 1 device: ${IntSetting.MAIN_SI_DEVICE_0.int}")
+            line("Touch overlay: ${BooleanSetting.MAIN_SHOW_INPUT_OVERLAY.boolean}, cheats: ${BooleanSetting.MAIN_ENABLE_CHEATS.boolean}")
+            line("Path checks (Dolphin's launch warning): default ISO " +
+                "${FileBrowserHelper.isPathEmptyOrValid(StringSetting.MAIN_DEFAULT_ISO)}, " +
+                "FS ${FileBrowserHelper.isPathEmptyOrValid(StringSetting.MAIN_FS_PATH)}, " +
+                "dump ${FileBrowserHelper.isPathEmptyOrValid(StringSetting.MAIN_DUMP_PATH)}, " +
+                "load ${FileBrowserHelper.isPathEmptyOrValid(StringSetting.MAIN_LOAD_PATH)}, " +
+                "resource pack ${FileBrowserHelper.isPathEmptyOrValid(StringSetting.MAIN_RESOURCEPACK_PATH)}")
         }.onFailure { line("settings failed: $it") }
         line("")
 
@@ -94,6 +132,18 @@ object BrawlDiagnostics {
                 }
             }.onFailure { line("could not read the log: $it") }
         }
+        line("")
+        line("== Android log of this app (warnings and errors, Dolphin and Brawl Online lines) ==")
+        runCatching {
+            // An app may read its own log: Dolphin's native messages, crashes and graphics errors land here.
+            val proc = ProcessBuilder("logcat", "-d", "-v", "time", "-t", "4000").redirectErrorStream(true).start()
+            val lines = proc.inputStream.bufferedReader().readLines()
+            val keep = lines.filter {
+                it.contains(" W/") || it.contains(" E/") || it.contains(" F/") ||
+                    it.contains("olphin") || it.contains("rawl") || it.contains("Emulation")
+            }.takeLast(250)
+            if (keep.isEmpty()) line("(nothing)") else keep.forEach { line(it.take(300)) }
+        }.onFailure { line("could not read the Android log: $it") }
         return out.toString()
     }
 }

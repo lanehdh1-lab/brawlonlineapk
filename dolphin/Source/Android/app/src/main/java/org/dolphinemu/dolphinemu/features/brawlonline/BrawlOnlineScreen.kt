@@ -168,13 +168,18 @@ private fun Home(state: OnlineUiState, account: Account, games: List<GameChoice>
             val game = games.firstOrNull { it.path == state.gamePath }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
-                    "Game: " + (game?.title ?: state.gamePath ?: "not chosen"),
+                    "Brawl disc: " + (game?.title
+                        ?: state.gamePath?.takeIf { it.endsWith(".dol", true) }?.let { "the one from Game setup" }
+                        ?: state.gamePath ?: "the one from Game setup"),
                     Modifier.weight(1f).padding(top = 8.dp),
                 )
                 TextButton(onClick = { pickGame = true }) { Text("Choose") }
             }
             if (state.gameRunning)
                 Text("The game is running.", style = MaterialTheme.typography.bodySmall)
+            Button(vm::startGame, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = !state.busy) {
+                Text(if (state.gameRunning) "Back to the game" else "Start Project+")
+            }
         }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -217,7 +222,7 @@ private fun Home(state: OnlineUiState, account: Account, games: List<GameChoice>
         AlertDialog(
             onDismissRequest = { pickGame = false },
             confirmButton = { TextButton({ pickGame = false }) { Text("Cancel") } },
-            title = { Text("Choose the Brawl game") },
+            title = { Text("Choose the Brawl disc") },
             text = {
                 if (games.isEmpty()) {
                     Text("No games found. Open Brawl Online game setup from the main menu first.")

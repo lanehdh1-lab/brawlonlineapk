@@ -134,22 +134,35 @@ class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun handOff(request: HandOff) = launchIo {
         val running = store.isGameRunning()
-        val game = store.gamePath
-        if (!running && game == null)
-            throw ApiException("no_game", "Choose the Brawl game file first.")
         val status = store.readGameStatus()
         if (running && status?.busy == true)
             throw ApiException("busy", "The game is busy (a match or a search). Go back to its menus first.")
+        // Checked before the request is written, so a game that cannot start leaves none behind.
+        val boot = if (running) "" else prepareLaunch() ?: return@launchIo
         store.writeHandOff(request)
-        if (!running) {
-            // Without the Brawl save Project+ stops at "Create save file" and waits for a button.
-            runCatching { BrawlSave.ensure(java.io.File(DirectoryInitialization.getUserDirectory())) }
-            runCatching { BrawlControls.apply(store.touchControls) }
-        }
         // The activity opens the game: a running one is brought to the front, else it is started.
-        _launchGame.tryEmit(game ?: "")
-        if (running)
-            _state.value = _state.value.copy(notice = "Sent to the game.")
+        _launchGame.tryEmit(boot)
+        _state.value = _state.value.copy(
+            notice = if (running) "Sent to the game." else "Starting Project+. The room opens when the game reaches its menus.",
+        )
+    }
+
+    /** Starts Project+ with no request: the game's own menus. */
+    fun startGame() = launchIo {
+        if (store.isGameRunning() || org.dolphinemu.dolphinemu.NativeLibrary.IsRunning()) {
+            _launchGame.tryEmit("")
+            return@launchIo
+        }
+        val boot = prepareLaunch() ?: return@launchIo
+        _launchGame.tryEmit(boot)
+    }
+
+    /** The file to boot, or null (with the reason shown) when the game setup is not finished. */
+    private fun prepareLaunch(): String? = try {
+        BrawlLaunch.prepare(getApplication(), store)
+    } catch (e: BrawlLaunch.NotReady) {
+        _state.value = _state.value.copy(error = e.message)
+        null
     }
 
     private fun startSession(login: Login) {
