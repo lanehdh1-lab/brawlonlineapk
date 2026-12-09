@@ -214,10 +214,20 @@ class BrawlSetupInstaller(context: Context) {
                 // Unmodified, as the desktop launcher requires (brawl_disc.ts): P+ reads the
                 // costumes its card does not have from the disc, and a modded image's bigger ones
                 // freeze the game where it loads the fighters (2026-12-09 reports).
-                val retail = retailBrawl(path)
+                val text = runCatching { BrawlSetupNative.discCheck(path) }.getOrNull()
+                val retail = text?.let { retailFromCheck(it) }
+                val damagedAt = text?.let { damagedFrom(it) }
                 // Warned, not refused, until the check is confirmed on phones (a false "modified"
                 // would lock a player out); the diagnostic report shows the details.
-                if (retail == false)
+                if (damagedAt != null)
+                    DiscCheck(
+                        true,
+                        "Warning: this copy of Brawl is damaged from about %.1f GB on (its data fails the disc's own checks there). ".format(damagedAt / 1e9) +
+                            "The game freezes when it loads fighters or stages from that part. Copy the ISO to the phone again " +
+                            "(the whole file, about 8 GB; an SD card or USB stick formatted FAT32 cuts files at 4 GB) and choose it here.",
+                        path,
+                    )
+                else if (retail == false)
                     DiscCheck(
                         true,
                         "Warning: this Brawl image looks modified. Project+ online needs an unmodified " +
@@ -239,8 +249,11 @@ class BrawlSetupInstaller(context: Context) {
      * True for an unmodified NTSC-U Brawl (Rev 1 or 2), false for a changed one, null when it
      * cannot tell (the check failed to read the image).
      */
-    fun retailBrawl(path: String): Boolean? {
-        val text = runCatching { BrawlSetupNative.discCheck(path) }.getOrNull() ?: return null
+    fun retailBrawl(path: String): Boolean? =
+        runCatching { BrawlSetupNative.discCheck(path) }.getOrNull()?.let { retailFromCheck(it) }
+
+    /** [retailBrawl] from discCheck's text. */
+    fun retailFromCheck(text: String): Boolean? {
         val gameData = Regex("(?m)^game_data: ([0-9a-f]{40})$").find(text)?.groupValues?.get(1) ?: return null
         return gameData in RETAIL_GAME_DATA
     }
@@ -253,6 +266,16 @@ class BrawlSetupInstaller(context: Context) {
     }
 
     companion object {
+        /**
+         * The place in the image file (bytes) where its data first fails the disc's own hashes,
+         * from discCheck's text, or null when every checked block is good.
+         */
+        fun damagedFrom(text: String): Long? {
+            val bad = Regex("(?m)^map .* bad (\\d+)$").findAll(text).sumOf { it.groupValues[1].toInt() }
+            if (bad == 0) return null
+            return Regex("(?m)^first_bad_raw: 0x([0-9a-f]+)$").find(text)?.groupValues?.get(1)?.toLong(16)
+        }
+
         const val BRAWL_NTSC_U = "RSBE01"
         /** launcher/src/dolphin/brawl_disc.ts BRAWL_NTSC_U_GAME_DATA: Rev 1, Rev 2. */
         val RETAIL_GAME_DATA = setOf(

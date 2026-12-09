@@ -27,6 +27,10 @@ object BrawlSetupNative {
     @JvmStatic
     external fun discCheck(path: String): String
 
+    /** Bytes of the image file at [offset] through Dolphin's disc reader; empty when the read fails. */
+    @JvmStatic
+    external fun rawRead(path: String, offset: Long, length: Int): ByteArray
+
     /** Counts the paused game as running for the server (one beat). */
     @JvmStatic
     external fun keepAlive()

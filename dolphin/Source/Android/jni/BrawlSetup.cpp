@@ -5,6 +5,7 @@
 // its own FAT32 writer (launcher/src/dolphin/install/sd_card.ts); here Dolphin's FatFs does it.
 
 #include <algorithm>
+#include <functional>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -33,9 +34,11 @@
 #include "Common/Crypto/SHA1.h"
 #include "Common/Swap.h"
 #include "Core/IOS/ES/Formats.h"
+#include "DiscIO/Blob.h"
 #include "DiscIO/Enums.h"
 #include "DiscIO/Filesystem.h"
 #include "DiscIO/Volume.h"
+#include "DiscIO/VolumeWii.h"
 
 namespace
 {
@@ -381,7 +384,101 @@ JNIEXPORT jstring JNICALL Java_org_dolphinemu_dolphinemu_features_brawlonline_se
       const std::unique_ptr<DiscIO::FileInfo> info = fs->FindFileInfo(f);
       out += fmt::format("file {}: {}\n", f, info ? std::to_string(info->GetSize()) : "missing");
     }
+
+    // The first bytes of costume files as DiscIO reads them (retail .pac starts with "ARC\0"),
+    // where they sit in the partition and in the image file, and whether their 32 KiB blocks
+    // pass the disc's own hashes. Bad blocks mean the image file is damaged there.
+    out += fmt::format("blob_type: {}\nraw_size: {}\ndata_size: {}\n",
+                       static_cast<int>(volume->GetBlobType()), volume->GetRawSize(),
+                       volume->GetDataSize());
+    constexpr u64 BLOCK = DiscIO::VolumeWii::BLOCK_DATA_SIZE;
+    for (const char* f : {"fighter/captain/FitCaptain00.pac", "fighter/fox/FitFox04.pac",
+                          "fighter/fox/FitFox00.pac", "fighter/koopa/FitKoopa00.pac",
+                          "fighter/mario/FitMario00.pac", "fighter/kirby/FitKirby00.pac"})
+    {
+      const std::unique_ptr<DiscIO::FileInfo> info = fs->FindFileInfo(f);
+      if (!info)
+        continue;
+      u8 head[8]{};
+      const bool read_ok = volume->Read(info->GetOffset(), sizeof(head), head, partition);
+      const u64 first = info->GetOffset() / BLOCK;
+      const u64 last = (info->GetOffset() + std::max<u64>(info->GetSize(), 1) - 1) / BLOCK;
+      u64 bad = 0;
+      for (u64 b = first; b <= last; ++b)
+        bad += volume->CheckBlockIntegrity(b, partition) ? 0 : 1;
+      out += fmt::format("head {}: {} {:02x} arc={} part_off={:#x} raw_off={:#x} blocks={} bad={}\n",
+                         f, read_ok ? "read" : "READ-FAILED", fmt::join(head, ""),
+                         read_ok && head[0] == 'A' && head[1] == 'R' && head[2] == 'C' && head[3] == 0,
+                         info->GetOffset(),
+                         volume->PartitionOffsetToRawOffset(info->GetOffset(), partition),
+                         last - first + 1, bad);
+    }
+
+    // A map of the whole image: every file's first block, grouped by 256 MiB of the image file.
+    // Bad blocks that start at one point and continue mean the copy is damaged or cut off there.
+    std::vector<std::pair<u64, u32>> files;  // partition offset, size
+    std::function<void(const DiscIO::FileInfo&)> walk = [&](const DiscIO::FileInfo& dir) {
+      for (const DiscIO::FileInfo& e : dir)
+      {
+        if (e.IsDirectory())
+          walk(e);
+        else if (e.GetSize() != 0)
+          files.emplace_back(e.GetOffset(), e.GetSize());
+      }
+    };
+    walk(fs->GetRoot());
+    std::sort(files.begin(), files.end());
+    constexpr u64 BUCKET = 256ull << 20;
+    std::vector<std::pair<u32, u32>> buckets;  // checked, bad
+    u64 last_block = ~0ull;
+    u64 first_bad_raw = 0;
+    for (const auto& [offset, size] : files)
+    {
+      const u64 block = offset / BLOCK;
+      if (block == last_block)
+        continue;
+      last_block = block;
+      const u64 raw = volume->PartitionOffsetToRawOffset(offset, partition);
+      const size_t i = raw / BUCKET;
+      if (buckets.size() <= i)
+        buckets.resize(i + 1);
+      buckets[i].first++;
+      if (!volume->CheckBlockIntegrity(block, partition))
+      {
+        buckets[i].second++;
+        if (first_bad_raw == 0)
+          first_bad_raw = raw;
+      }
+    }
+    out += fmt::format("files: {}\nfirst_bad_raw: {:#x}\n", files.size(), first_bad_raw);
+    for (size_t i = 0; i < buckets.size(); ++i)
+    {
+      if (buckets[i].first != 0)
+        out += fmt::format("map {:5}-{:5} MiB: checked {} bad {}\n", i * 256, i * 256 + 256,
+                           buckets[i].first, buckets[i].second);
+    }
   }
   return ToJString(env, out);
+}
+
+/**
+ * Bytes of the image file at a raw offset, as Dolphin's disc reader returns them (the same reader
+ * the emulated drive uses). Compared with Java's own read of the file to tell a damaged image from
+ * a reader that goes wrong at large offsets. Empty when the read fails.
+ */
+JNIEXPORT jbyteArray JNICALL Java_org_dolphinemu_dolphinemu_features_brawlonline_setup_BrawlSetupNative_rawRead(
+    JNIEnv* env, jclass, jstring j_path, jlong offset, jint length)
+{
+  std::vector<u8> buf;
+  const std::unique_ptr<DiscIO::BlobReader> reader = DiscIO::CreateBlobReader(GetJString(env, j_path));
+  if (reader && length > 0 && offset >= 0)
+  {
+    buf.resize(static_cast<size_t>(length));
+    if (!reader->Read(static_cast<u64>(offset), buf.size(), buf.data()))
+      buf.clear();
+  }
+  jbyteArray out = env->NewByteArray(static_cast<jsize>(buf.size()));
+  env->SetByteArrayRegion(out, 0, static_cast<jsize>(buf.size()), reinterpret_cast<const jbyte*>(buf.data()));
+  return out;
 }
 }

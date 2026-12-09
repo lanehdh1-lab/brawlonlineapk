@@ -105,6 +105,10 @@ object BrawlDiagnostics {
                 val check = BrawlSetupNative.discCheck(disc)
                 check.lines().filter { it.isNotBlank() }.forEach { line("  $it") }
                 val gd = Regex("(?m)^game_data: ([0-9a-f]{40})$").find(check)?.groupValues?.get(1)
+                val damaged = BrawlSetupInstaller.damagedFrom(check)
+                line("  data: " + if (damaged == null) "every checked block passes the disc's hashes"
+                    else "DAMAGED from raw offset 0x%x (%.2f GB): the image file is bad there".format(damaged, damaged / 1e9))
+                compareReads(context, disc, check).forEach { line("  $it") }
                 line("  verdict: " + when {
                     gd == null -> "could not tell"
                     gd in BrawlSetupInstaller.RETAIL_GAME_DATA -> "unmodified Brawl"
@@ -217,5 +221,50 @@ object BrawlDiagnostics {
         android.app.ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "dependency died"
         android.app.ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "startup failed"
         else -> "reason $r"
+    }
+
+    /**
+     * Reads the same bytes of the image file through Dolphin's disc reader and through Android's
+     * own file reading, at the costume files' places and where the data first fails its hashes.
+     * Equal bytes with failing hashes: the file itself is damaged. Different bytes: Dolphin's reader
+     * goes wrong there (the file is fine).
+     */
+    private fun compareReads(context: Context, path: String, check: String): List<String> {
+        if (Regex("(?m)^blob_type: 0$").find(check) == null)
+            return listOf("read compare: skipped (not a plain .iso)")
+        val offsets = Regex("raw_off=0x([0-9a-f]+)").findAll(check).map { it.groupValues[1].toLong(16) }.toMutableList()
+        BrawlSetupInstaller.damagedFrom(check)?.let { offsets += it }
+        offsets += listOf(0x10000L, 0x7fff_f000L, 0x8000_0000L, 0x1_0000_0000L)
+        val size = Regex("(?m)^raw_size: (\\d+)$").find(check)?.groupValues?.get(1)?.toLong() ?: Long.MAX_VALUE
+        return offsets.distinct().sorted().filter { it + 64 <= size }.map { off ->
+            val native = runCatching { BrawlSetupNative.rawRead(path, off, 64) }.getOrNull()
+            val java = runCatching { javaRead(context, path, off, 64) }.getOrNull()
+            val verdict = when {
+                native == null || native.isEmpty() -> "DOLPHIN READ FAILED"
+                java == null -> "android read failed"
+                native.contentEquals(java) -> "same"
+                else -> "DIFFERENT (dolphin ${native.take(8).hex()} android ${java.take(8).hex()})"
+            }
+            "read compare at 0x%x (%.2f GB): %s".format(off, off / 1e9, verdict)
+        }
+    }
+
+    private fun List<Byte>.hex() = joinToString("") { "%02x".format(it) }
+
+    private fun javaRead(context: Context, path: String, offset: Long, length: Int): ByteArray {
+        val buf = java.nio.ByteBuffer.allocate(length)
+        fun fill(channel: java.nio.channels.FileChannel) {
+            while (buf.hasRemaining()) {
+                if (channel.read(buf, offset + buf.position()) < 0) break
+            }
+        }
+        if (path.startsWith("content://")) {
+            context.contentResolver.openFileDescriptor(android.net.Uri.parse(path), "r")!!.use { pfd ->
+                java.io.FileInputStream(pfd.fileDescriptor).channel.let(::fill)
+            }
+        } else {
+            RandomAccessFile(path, "r").use { fill(it.channel) }
+        }
+        return buf.array().copyOf(buf.position())
     }
 }
