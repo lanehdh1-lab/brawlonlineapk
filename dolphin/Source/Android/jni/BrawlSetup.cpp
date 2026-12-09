@@ -307,6 +307,18 @@ JNIEXPORT jstring JNICALL Java_org_dolphinemu_dolphinemu_features_brawlonline_se
       }
       return str;
     };
+    // P+'s CompressPAC.asm: its hook at 0x80015CAC (a branch into the code handler's codes when
+    // the codeset is in), its forced-compression op at 0x8084CB10 and the ".pcs" -> ".pac" name at
+    // 0x80B0A650 (both in modules, there only when loaded). A vanilla word at 0x80015CAC means
+    // the hook is missing: an uncompressed costume from the disc is then taken as compressed.
+    for (u32 a : {0x80015CA8u, 0x80015CACu, 0x80015CB0u, 0x80015D24u, 0x8084CB10u, 0x80B0A650u})
+    {
+      if (PowerPC::MMU::HostIsRAMAddress(guard, a))
+      {
+        const u32 w = PowerPC::MMU::HostRead<u32>(guard, a);
+        out += fmt::format("  word {:08x}: {:08x}{}\n", a, w, (w >> 26) == 18 ? " (branch)" : "");
+      }
+    }
     const u32 mgr = PowerPC::MMU::HostRead<u32>(guard, 0x805A0060);
     if (PowerPC::MMU::HostIsRAMAddress(guard, mgr))
     {

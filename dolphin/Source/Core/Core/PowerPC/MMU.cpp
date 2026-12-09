@@ -1254,6 +1254,34 @@ void MMU::GenerateDSIException(u32 effective_address, bool write)
             "on real hardware. Enable MMU in advanced settings to accurately emulate game crashes.",
             effective_address, m_ppc_state.pc);
       }
+      // Brawl Online diagnostics: who made the access (the game's own call chain from its stack's
+      // back chain, and the registers a copy or a load is called with), once per place.
+      {
+        auto& memory = m_system.GetMemory();
+        auto rd = [&memory](u32 a) -> u32 {
+          if (a < 0x80000000 || (a & 3) != 0)
+            return 0;
+          const std::span<u8> span = memory.GetSpanForAddress(a);
+          return span.size() >= 4 ? memory.Read_U32(a) : 0;
+        };
+        std::string chain;
+        u32 sp = m_ppc_state.gpr[1];
+        for (int i = 0; i < 12 && sp >= 0x80000000; i++)
+        {
+          const u32 back = rd(sp);
+          if (back == 0 || back <= sp)
+            break;
+          chain += fmt::format(" {:08x}", rd(back + 4));
+          sp = back;
+        }
+        WARN_LOG_FMT(MASTER_LOG,
+                     "Invalid {} at {:#010x}: PC {:08x} LR {:08x} r3 {:08x} r4 {:08x} r5 {:08x} "
+                     "r6 {:08x} r21 {:08x} r22 {:08x} r24 {:08x} r26 {:08x}; callers{}",
+                     write ? "write" : "read", effective_address, m_ppc_state.pc,
+                     LR(m_ppc_state), m_ppc_state.gpr[3], m_ppc_state.gpr[4], m_ppc_state.gpr[5],
+                     m_ppc_state.gpr[6], m_ppc_state.gpr[21], m_ppc_state.gpr[22],
+                     m_ppc_state.gpr[24], m_ppc_state.gpr[26], chain);
+      }
     }
     if (m_system.IsPauseOnPanicMode())
     {
@@ -1282,7 +1310,7 @@ void MMU::GenerateISIException(u32 effective_address)
   m_ppc_state.npc = effective_address;
 
   m_ppc_state.Exceptions |= EXCEPTION_ISI;
-  WARN_LOG_FMT(POWERPC, "ISI exception at {:#010x}", m_ppc_state.pc);
+  WARN_LOG_FMT(MASTER_LOG, "ISI exception at {:#010x}", m_ppc_state.pc);
 }
 
 void MMU::SDRUpdated()
@@ -1291,7 +1319,7 @@ void MMU::SDRUpdated()
   const u32 htabmask = sdr.htabmask;
 
   if (!Common::IsValidLowMask(htabmask))
-    WARN_LOG_FMT(POWERPC, "Invalid HTABMASK: 0b{:032b}", htabmask);
+    WARN_LOG_FMT(MASTER_LOG, "Invalid HTABMASK: 0b{:032b}", htabmask);
 
   // While 6xx_pem.pdf §7.6.1.1 mentions that the number of trailing zeros in HTABORG
   // must be equal to the number of trailing ones in the mask (i.e. HTABORG must be
@@ -1299,7 +1327,7 @@ void MMU::SDRUpdated()
   // the base address anyway. Ignoring SDR changes would lead to incorrect emulation.
   const u32 htaborg = sdr.htaborg;
   if ((htaborg & htabmask) != 0)
-    WARN_LOG_FMT(POWERPC, "Invalid HTABORG: htaborg=0x{:08x} htabmask=0x{:08x}", htaborg, htabmask);
+    WARN_LOG_FMT(MASTER_LOG, "Invalid HTABORG: htaborg=0x{:08x} htabmask=0x{:08x}", htaborg, htabmask);
 
   m_ppc_state.pagetable_base = htaborg << 16;
   m_ppc_state.pagetable_mask = (htabmask << 16) | 0xffc0;
@@ -1453,7 +1481,7 @@ void MMU::PageTableUpdated()
   u8* page_table_view = m_system.GetMemory().GetPointerForRange(page_table_base, page_table_size);
   if (!page_table_view)
   {
-    WARN_LOG_FMT(POWERPC, "Failed to read page table at {:#010x}-{:#010x}", page_table_base,
+    WARN_LOG_FMT(MASTER_LOG, "Failed to read page table at {:#010x}-{:#010x}", page_table_base,
                  page_table_end);
     ClearPageTable();
     return;
@@ -1936,14 +1964,14 @@ void MMU::UpdateBATs(BatTable& bat_table, u32 base_spr)
       // With a valid BAT, the simplest way to match is
       // (input & ~BL_mask) == BEPI. For now, assume it's
       // implemented this way for invalid BATs as well.
-      WARN_LOG_FMT(POWERPC, "Bad BAT setup: BEPI overlaps BL");
+      WARN_LOG_FMT(MASTER_LOG, "Bad BAT setup: BEPI overlaps BL");
     }
     if ((batl.BRPN & batu.BL) != 0)
     {
       // With a valid BAT, the simplest way to translate is
       // (input & BL_mask) | BRPN_address. For now, assume it's
       // implemented this way for invalid BATs as well.
-      WARN_LOG_FMT(POWERPC, "Bad BAT setup: BPRN overlaps BL");
+      WARN_LOG_FMT(MASTER_LOG, "Bad BAT setup: BPRN overlaps BL");
     }
     if (!Common::IsValidLowMask((u32)batu.BL))
     {
@@ -1951,7 +1979,7 @@ void MMU::UpdateBATs(BatTable& bat_table, u32 base_spr)
       // (input & ~BL_mask) for matching and (input & BL_mask) for
       // translation. For now, assume it's implemented this way for
       // invalid BATs as well.
-      WARN_LOG_FMT(POWERPC, "Bad BAT setup: invalid mask in BL");
+      WARN_LOG_FMT(MASTER_LOG, "Bad BAT setup: invalid mask in BL");
     }
     for (u32 j = 0; j <= batu.BL; ++j)
     {
