@@ -926,7 +926,8 @@ namespace PPOM {
     // Named by the header's buildOff / buildSize, which were reserved: no version change, and no
     // size or offset of the other sections changed. stageKinds came later (2026-11-16, REX's
     // stage kinds reach 0x8A): Dolphin reads it only from a BUILD of 0x48 bytes or more, and
-    // checks stages by its own range without it.
+    // checks stages by its own range without it. bannedKinds (2026-12-09) is Dolphin's, at the end:
+    // an older core writes none, and a core writes it only into a BUILD that has it.
     struct Build {
         u32 seq;              // bumped after each write, never 0 once written
         u8 charKinds[32];     // bit (kind & 7) of byte (kind >> 3): a gmCharacterKind the character
@@ -939,7 +940,10 @@ namespace PPOM {
         u32 profile;          // +0x48, Build::profile (build.h): what the build has of P+'s
                               // codes and what the contract misses (bits 8-15; 0: it plays
                               // online). Dolphin reads it from a BUILD of 0x4C bytes or more.
-    };                        // 0x4C
+        u8 bannedKinds[32];   // +0x4C, Dolphin-written, same bits: what this build does not play
+                              // online past Build::bannedForm's own (mm's games table,
+                              // `bannedCharacters`: REX's Metal Mario); all 0 until Dolphin writes
+    };                        // 0x6C
 
     // LAYOUT (2026-11-16): where the plugin's own things go on this build's screens (layout.h).
     // The plugin puts P+'s places there when it is loaded; for a build whose menu art is not
@@ -951,9 +955,10 @@ namespace PPOM {
     // sssCards (2026-12-07) is at the end: a core writes it only into a LAYOUT as big as its end
     // (layoutSize), and an older core, which knows 0xD0 bytes, writes the first four groups.
     // cssText (2026-12-08) after it, likewise: a core from before it leaves P+'s there; hazards
-    // (2026-12-08) after that.
+    // (2026-12-08) after that, sssHint (2026-12-09) after those, autoLCancel (2026-12-10) last.
     enum { LAYOUT_SSS_LINE = 1, LAYOUT_CARD_PLATES = 2, LAYOUT_CSS_BAR = 4, LAYOUT_CSS_BUTTONS = 8,
-           LAYOUT_SSS_CARDS = 16, LAYOUT_CSS_TEXT = 32, LAYOUT_HAZARDS = 64 };
+           LAYOUT_SSS_CARDS = 16, LAYOUT_CSS_TEXT = 32, LAYOUT_HAZARDS = 64, LAYOUT_SSS_HINT = 128,
+           LAYOUT_AUTO_L_CANCEL = 256 };
     struct Layout {
         u32 seq;
         u32 set;                  // LAYOUT_* bits
@@ -964,7 +969,9 @@ namespace PPOM {
         f32 sssCards[5];          // +0xD0
         f32 cssText[5];           // +0xE4
         f32 hazards[1];           // +0xF8
-    };                            // 0xFC
+        f32 sssHint[3];           // +0xFC
+        f32 autoLCancel[1];       // +0x108
+    };                            // 0x10C
 
     // Offsets are from the header's own address.
     struct Header {

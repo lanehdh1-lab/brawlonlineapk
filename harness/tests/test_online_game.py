@@ -17,6 +17,7 @@ Needs the real Dolphin build, a working video backend for screenshots, the built
 
 from __future__ import annotations
 
+import calendar
 import concurrent.futures
 import json
 import os
@@ -1001,6 +1002,35 @@ def test_direct_set_on_sound_stages(backend: OnlineBackend, dolphin: Callable[..
             assert sum(s["sound_reattached"] for s in snd) > 0, (name, rolled, snd)
 
 
+FANCY_RUINS = 0x76   # REX Raturdays' Fancy Ruins (st_fancyruins.rel)
+
+
+@pytest.mark.needs_files("pf/module/st_fancyruins.rel")
+def test_direct_on_a_stage_that_reads_the_clock(backend: OnlineBackend, dolphin: Callable[..., DolphinInstance],
+                                                gpu_backend: str) -> None:
+    """A stage that looks at the clock is the same stage on every machine (board card 2026-12-09,
+    game-code stage_clock.cpp). REX Raturdays' Fancy Ruins builds its day version from 6:00 to
+    18:59 and its night version otherwise, from OSGetTime: game-b's Wii clock is 12 hours from
+    game-a's, so one would build each, and the game desynced at frame 0. Online, a stage's
+    OSGetTime is the same fixed 12:30 on both: both build the day version (its own log line says
+    the hour), and the game is played to the end in sync. Run with a Raturdays template
+    (PPHARNESS_TEMPLATE from harness/tools/mod_template.py); skipped on cards without the stage."""
+    off = calendar.timegm(time.localtime()) + 12 * 3600   # Dolphin's custom RTC: local seconds
+    rtc = {"Core": {"EnableCustomRTC": True, "CustomRTCValue": off}}
+    a, b, ua, ub = _connected_direct(backend, dolphin, gpu_backend, "gameplay-stage-clock", ("clka", "clkb"),
+                                     stocks=1, pick_game_1=False, dolphin_ini=(None, rtc))
+    online_set.wait(lambda: all(online_set.scene(g.c) == "scSelStage" for g in (a, b)), 120,
+                    "game 1: both on the stage select")
+    a.steps("wait 40")
+    B.sss_pick_stage(a.c, FANCY_RUINS, 0)
+    rep = online_set.play_set([a, b], games=1, mode="direct")
+    for g in (a, b):
+        g.c.mm_cancel()
+    assert rep["games"][0]["stage"] == FANCY_RUINS, rep["games"][0]
+    hours = [re.findall(r"\[FR\] fancyGetDate OK hour=(\d+)", _log(g)) for g in (a, b)]
+    assert hours == [["12"], ["12"]], hours
+
+
 # Time sync (docs/design/brawl-online-core.md §10.2): the links and the machine differences a set is
 # played through. "asymmetric": one way slow, the other fast (a congested uplink); "skew": game-b's
 # match runs 0.4% fast (Dolphin: its emulation speed; EmissaryRecomp: BRAWL_TEST_CLOCK_SKEW);
@@ -1389,11 +1419,12 @@ def test_direct_match_on_a_path_that_passes_only_two_datagrams_of_a_burst(
     nearby friend, worked. At the barrier the host's state is 4-6 'F' pieces sent back to back,
     and none of its copies reached those joiners whole (1-2 piece messages did), so the joiner
     dropped the host 7.2 s after the host got there: a copy was lost with any of its pieces.
-    Here netsim passes only the first two large datagrams of a back-to-back train (train_pass 2,
-    both ways): the match starts on both, as the joiner puts the host's state together from the
-    pieces of several copies (one id while the text stays the same, each copy starting a piece
-    further on)."""
-    sims, inis = _p2p_through_netsim(LinkProfile(train_pass=2))
+    Here netsim passes only the first two datagrams of 500 bytes or more of a back-to-back train
+    (train_pass 2, both ways; the pieces are at most PeerData::SMALL_DATAGRAM, 548 bytes, between
+    builds that take them, bug report #574): the match starts on both, as the joiner puts the
+    host's state together from the pieces of several copies (one id while the text stays the
+    same, each copy starting a piece further on)."""
+    sims, inis = _p2p_through_netsim(LinkProfile(train_pass=2, train_min_size=500))
     try:
         a, b, _, _ = _connected_direct(backend, dolphin, gpu_backend, "gameplay-burst-train",
                                        ("otis", "pia"), dolphin_ini=inis)
@@ -1461,6 +1492,61 @@ def test_a_wait_for_inputs_names_the_silent_player(backend: OnlineBackend,
     finally:
         for sim in sims:
             sim.stop()
+
+
+@pytest.mark.parametrize("drops", ["both", "one", "never"])
+def test_direct_on_a_network_that_drops_marked_packets(backend: OnlineBackend,
+                                                       dolphin: Callable[..., DolphinInstance],
+                                                       gpu_backend: str, drops: str) -> None:
+    """Bug report #578: two players who each played others had every Direct and room game between
+    them end "nothing from P2 in 20000 ms since the session began", though their matchmaking
+    connect had just worked both ways in 80 ms. A session's datagrams carry the voice mark
+    (Online/MatchQoS.h; DSCP 56 from Windows) and the connect's do not, so a network that drops
+    marked packets looks exactly like that. Now a session whose other player is not heard, or has
+    answered none of its pings, 3 s in sends unmarked from then on. PPR_GPRB_TEST_DROP_MARKED
+    drops what a game sends while it is marked: "both" on both games (neither hears the other),
+    "one" on game b only (b hears a, but a never hears b, so b's pings go unanswered). The match
+    plays. "never": nothing either session sends arrives (PPR_GPRB_TEST_BLOCK_PORTS), and the
+    line that gives up after 20 s says what did come from the other player (nothing) and that
+    our packets went unmarked."""
+    mark = {"PPR_GPRB_TEST_DROP_MARKED": "1"}
+    env = {"both": (mark, mark), "one": (None, mark),
+           "never": ({"PPR_GPRB_TEST_BLOCK_PORTS": "12"}, {"PPR_GPRB_TEST_BLOCK_PORTS": "12"})}[drops]
+    a, b, _, _ = _connected_direct(backend, dolphin, gpu_backend, f"gameplay-drop-marked-{drops}",
+                                   ("tess", "ugo"), env=env, pick_game_1=drops != "never")
+
+    def log(g: Game) -> str:
+        return (g.inst.user_dir / "Logs" / "dolphin.log").read_text(errors="replace")
+
+    if drops == "never":
+        online_set.wait(lambda: all(re.search(r"gprb: nothing from P\d in 20000 ms", log(g))
+                                    for g in (a, b)), 60, "both sessions to give up")
+        for g in (a, b):
+            line = re.search(r"gprb: nothing from P\d in 20000 ms.*", log(g))[0]
+            print(g.name, line)
+            assert re.search(r"from P\d at \S+: 0 datagrams, 0 of them pieces, the largest 0 bytes, "
+                             r"0 answers to our pings", line), line
+            assert "our packets unmarked since 3000 ms in" in line, line
+        return
+    try:
+        online_set.wait(lambda: all(online_set.gstatus(g.c)["phase"] == "running"
+                                    for g in (a, b)), 120, "the match to run on both")
+    finally:
+        for g in (a, b):
+            st = online_set.gstatus(g.c)
+            print(g.name, st["phase"], st.get("error"), st.get("end_reason"))
+            print("\n".join(re.findall(r".*gprb: (?:peer .* heard|\d+ ms into the session).*", log(g))))
+    a.steps("wait 120")
+    assert all(online_set.gstatus(g.c)["phase"] == "running" for g in (a, b))
+    # Each game that dropped its marked packets went unmarked 3 s in, and was heard only then.
+    for g in ((a, b) if drops == "both" else (b,)):
+        text = log(g)
+        assert re.search(r"gprb: 3000 ms into the session, P\d \((?:not heard|none of our pings "
+                         r"answered)\): our packets go unmarked", text), g.name
+    heard = re.search(r"gprb: peer \S+ \(\S+, P\d\) heard, (\d+) ms into the session(.*)", log(a))
+    assert heard and int(heard[1]) >= 3000 and "unmarked" in heard[2], heard and heard[0]
+    for g in (a, b):
+        g.c.mm_cancel()
 
 
 @pytest.mark.slow

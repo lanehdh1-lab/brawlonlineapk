@@ -1,14 +1,21 @@
 import { gameOfBuild } from "@common/game_stages";
-import { buildName, ONLINE_GAMES, onlineGame, PPLUS_ONLINE_GAME } from "@common/online_games";
+import { buildName, ONLINE_GAMES, PPLUS_ONLINE_GAME, sameGameIds } from "@common/online_games";
+import RefreshIcon from "@mui/icons-material/Refresh";
+import IconButton from "@mui/material/IconButton";
+import Tooltip from "@mui/material/Tooltip";
 import { clsx } from "clsx";
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo } from "react";
+import { create } from "zustand";
 
-import { onlineGameOf } from "@/lib/home_games/home_game";
-import { useLibrary } from "@/lib/home_games/use_library";
+import { chipLabel, gameItemOfOnline } from "@/lib/home_games/home_game";
 import { useReplayFilter } from "@/lib/hooks/use_replay_filter";
 import { GameArt } from "@/pages/home/mods/game_art";
-import styles from "@/pages/play/game_chips/game_chips.module.css";
+import chipStyles from "@/pages/play/game_chips/game_chips.module.css";
 import { DEFAULT_THEME_COLOR } from "@/styles/theme_color";
+
+import { ReplayBrowserMessages as Messages } from "./replay_browser/replay_browser.messages";
+import styles from "./replay_game_chips.module.css";
+import { useReplayGamesLibrary } from "./replay_games";
 
 /**
  * The games some recordings were played on (their builds, replay_format.ts `gameBuild`), by mm's id, each once, in
@@ -16,67 +23,157 @@ import { DEFAULT_THEME_COLOR } from "@/styles/theme_color";
  */
 export function replayGamesOf(builds: readonly (string | null | undefined)[]): string[] {
   const ids = new Set(builds.map((b) => gameOfBuild(b)).filter((id): id is string => id != null));
+  return [...ids].sort(byGameOrder);
+}
+
+/** The games table's order (Project+ first), unknown ids last. */
+const gameRank = (id: string) => {
   const order = ONLINE_GAMES.map((g) => g.id);
-  const rank = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length);
-  return [...ids].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
-}
+  return order.includes(id) ? order.indexOf(id) : order.length;
+};
+const byGameOrder = (a: string, b: string) => gameRank(a) - gameRank(b) || a.localeCompare(b);
 
-/** The games left out after a click on `game`'s chip: ticked or unticked, never every game of `games` left out. */
-export function hiddenAfter(games: readonly string[], hidden: readonly string[], game: string): string[] {
-  if (hidden.includes(game)) {
-    return hidden.filter((g) => g !== game);
+/**
+ * Whether a recording of this build is listed with these games picked: every one with none picked, else only the
+ * picked games' (a build no game names is then not).
+ */
+export function replayShown(gameBuild: string | null | undefined, picked: readonly string[]): boolean {
+  if (picked.length === 0) {
+    return true;
   }
-  const ticked = games.filter((g) => !hidden.includes(g));
-  return ticked.length === 1 && ticked[0] === game ? [...hidden] : [...hidden, game];
-}
-
-/** Whether a recording of this build is listed with these games left out (a build no game names always is). */
-export function replayShown(gameBuild: string | null | undefined, hidden: readonly string[]): boolean {
   const id = gameOfBuild(gameBuild);
-  return id == null || !hidden.includes(id);
+  return id != null && picked.includes(id);
 }
 
 /**
- * The Replays and Highlights tabs' game chips (card 1298, filter bubbles): one per game the
- * list's replays were played on, Home's chips' look, all ticked at first; a click leaves a game's replays out or
- * brings them back (one stays ticked). Their own, not Home's ticks. None with replays of one game only.
+ * The filter's games (one icon each) for the games some recordings were played on (replayGamesOf's order): a game's
+ * releases are one (Cobalt 1.34's and 1.35's replays under Cobalt's icon). `shown` is the release it is shown as
+ * (the newest one of them with replays), `ids` every release of it in mm's table.
  */
-export const ReplayGameChips = React.memo(function ReplayGameChips({ games }: { games: readonly string[] }) {
-  const hidden = useReplayFilter((s) => s.hiddenGames);
-  const setHidden = useReplayFilter((s) => s.setHiddenGames);
-  const library = useLibrary();
-  const chips = useMemo(
-    () =>
-      games.map((id) => {
-        const item = library.items.find((i) => onlineGameOf(i)?.id === id) ?? null;
-        const label = id === PPLUS_ONLINE_GAME ? "Project+" : buildName(id) ?? id;
-        const color = id === PPLUS_ONLINE_GAME ? DEFAULT_THEME_COLOR : onlineGame(id).themeColor;
-        return { id, item, label, color };
-      }),
-    [games, library.items],
+export type ReplayFilterGame = { shown: string; ids: string[] };
+
+export function replayFilterGames(games: readonly string[]): ReplayFilterGame[] {
+  const out: ReplayFilterGame[] = [];
+  for (const id of games) {
+    if (!out.some((g) => g.ids.includes(id))) {
+      out.push({ shown: id, ids: sameGameIds(id) });
+    }
+  }
+  return out;
+}
+
+/**
+ * The filter's icons: the open tab's games (replayFilterGames), and the picked games it has no replays of (a picked
+ * game keeps its icon, so it can be unpicked), in the games table's order.
+ */
+export function filterGamesWithPicked(tabGames: readonly string[], picked: readonly string[]): ReplayFilterGame[] {
+  const games = replayFilterGames(tabGames);
+  const extra = replayFilterGames([...picked].sort(byGameOrder)).filter(
+    (p) => !games.some((g) => g.ids.some((id) => p.ids.includes(id))),
   );
-  if (games.length < 2) {
+  return [...games, ...extra].sort((a, b) => byGameOrder(a.shown, b.shown));
+}
+
+/** Whether a game's icon is picked: all its releases are. */
+export const gamePicked = (picked: readonly string[], game: ReplayFilterGame) =>
+  game.ids.every((id) => picked.includes(id));
+
+/**
+ * The games picked (mm's ids) after a click on `game`'s icon: all its releases picked, or unpicked when they were.
+ * None picked lists every game's replays.
+ */
+export function pickedAfterGame(picked: readonly string[], game: ReplayFilterGame): string[] {
+  if (gamePicked(picked, game)) {
+    return picked.filter((id) => !game.ids.includes(id));
+  }
+  return [...picked, ...game.ids.filter((id) => !picked.includes(id))];
+}
+
+/** The games the open tab's recordings were played on (replayGamesOf), for the filter on the tabs' line. */
+const useTabGames = create<{ games: readonly string[]; set: (games: readonly string[]) => void }>((set) => ({
+  games: [],
+  set: (games) => set({ games }),
+}));
+
+/** A tab says which games its recordings were played on (the filter on the tabs' line shows them while it is open). */
+export function usePublishReplayGames(games: readonly string[]) {
+  const set = useTabGames((s) => s.set);
+  const key = games.join(",");
+  useEffect(() => {
+    set(games);
+    return () => set([]);
+    // (by value: a new array of the same games changes nothing)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, set]);
+}
+
+/**
+ * The Replays and Highlights tabs' game filter, at the tabs' line's right end: the games the open tab's replays were
+ * played on, as their pictures alone (Home's chips folded), as Spectate's filter (board card, 2026-12-09): none picked
+ * at first, which lists every game's replays; a click picks a game (several can be), listing only theirs, and with any
+ * picked, Reset (a round arrow after them) unpicks them all. Their own, not Home's ticks. None with replays of one game
+ * only and none picked.
+ */
+export const ReplayGameFilter = React.memo(function ReplayGameFilter() {
+  const tabGames = useTabGames((s) => s.games);
+  const picked = useReplayFilter((s) => s.pickedGames);
+  const setPicked = useReplayFilter((s) => s.setPickedGames);
+  const library = useReplayGamesLibrary();
+  const games = useMemo(() => filterGamesWithPicked(tabGames, picked), [tabGames, picked]);
+  if (games.length < 2 && picked.length === 0) {
     return null;
   }
   return (
-    <div className={styles.row} data-testid="replay-game-chips">
-      {chips.map(({ id, item, label, color }) => {
-        const on = !hidden.includes(id);
+    <div className={styles.filter} data-testid="replay-game-filter">
+      {games.map((game) => {
+        const id = game.shown;
+        const item = library ? gameItemOfOnline(library.items, id) : undefined;
+        const name = item ? chipLabel(item) : id === PPLUS_ONLINE_GAME ? "Project+" : buildName(id) ?? id;
+        // Home's chips' fill: the game's colour, Project+'s the launcher's own.
+        const color = id === PPLUS_ONLINE_GAME ? DEFAULT_THEME_COLOR : themeColorOf(id);
+        const on = gamePicked(picked, game);
         return (
-          <button
-            key={id}
-            type="button"
-            className={clsx(styles.chip, on && styles.on)}
-            style={on && color ? { backgroundColor: color, borderColor: color } : undefined}
-            aria-pressed={on}
-            onClick={() => setHidden(hiddenAfter(games, hidden, id))}
-            data-testid={`replay-game-chip-${id}`}
-          >
-            {item && <GameArt item={item} coversUrl={library.coversUrl} size={24} className={styles.art} />}
-            <span className={styles.label}>{label}</span>
-          </button>
+          <Tooltip key={id} title={name} placement="top" enterDelay={300} disableInteractive={true}>
+            <button
+              type="button"
+              className={clsx(chipStyles.chip, chipStyles.iconOnly, on && chipStyles.on, styles.toggle)}
+              style={on && color ? { backgroundColor: color, borderColor: color } : undefined}
+              aria-pressed={on}
+              aria-label={name}
+              onClick={() => setPicked(pickedAfterGame(picked, game))}
+              data-testid={`replay-game-chip-${id}`}
+            >
+              {item && library ? (
+                <span className={clsx(chipStyles.art, styles.art)}>
+                  <GameArt item={item} coversUrl={library.coversUrl} size={22} />
+                </span>
+              ) : (
+                <span className={styles.initial}>{name.charAt(0)}</span>
+              )}
+            </button>
+          </Tooltip>
         );
       })}
+      {picked.length > 0 && (
+        <Tooltip title={Messages.resetGameFilter()} placement="top" enterDelay={300} disableInteractive={true}>
+          <IconButton
+            size="small"
+            sx={{ color: "var(--text-secondary)" }}
+            aria-label={Messages.resetGameFilter()}
+            onClick={() => setPicked([])}
+            data-testid="replay-game-filter-reset"
+          >
+            <RefreshIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+      )}
     </div>
   );
 });
+
+/** A game's colour: its own, else (a release the menu doesn't have, as Cobalt 1.34) its newest release's. */
+function themeColorOf(id: string): string | undefined {
+  return sameGameIds(id)
+    .map((g) => ONLINE_GAMES.find((o) => o.id === g)?.themeColor)
+    .find(Boolean);
+}

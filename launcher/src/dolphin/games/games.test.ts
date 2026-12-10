@@ -223,6 +223,39 @@ describe("the catalog", () => {
     expect(rex.art).toEqual({ url: "https://host/games/art/rex.png", cover: false });
   });
 
+  it("reads an `ahead` block of its level before `games`, and none of a higher level", () => {
+    const release = (catalog: unknown) =>
+      parseCatalog(JSON.stringify(catalog), "https://host/games/catalog.json")[0].release;
+    const next = { ...game, release: "2" };
+    const later = { ...game, release: "3" };
+    expect(release({ format: 1, ahead: [{ level: 1, games: [next] }], games: [game] })).toBe("2");
+    // A block for a newer launcher, or one that is not a block, is not read: the game is `games`' entry.
+    expect(release({ format: 1, ahead: [{ level: 2, games: [later] }, { games: [next] }, 7], games: [game] })).toBe(
+      "1",
+    );
+    // The highest level read comes first, whatever the order of the blocks.
+    const both = {
+      format: 1,
+      ahead: [
+        { level: 0, games: [later] },
+        { level: 1, games: [next] },
+      ],
+      games: [game],
+    };
+    expect(release(both)).toBe("2");
+    // It keeps its game's place in `games`; a game only `ahead` has comes last.
+    const other = { ...game, id: "other" };
+    const only = { ...game, id: "only" };
+    const ordered = { format: 1, ahead: [{ level: 1, games: [only, next] }], games: [other, game] };
+    expect(parseCatalog(JSON.stringify(ordered), "https://host/").map((g) => `${g.id} ${g.release}`)).toEqual([
+      "other 1",
+      "rex 2",
+      "only 1",
+    ]);
+    // An entry there that cannot be read leaves the game's entry in `games`.
+    expect(release({ format: 1, ahead: [{ level: 1, games: [{ ...next, disc: "x" }] }], games: [game] })).toBe("1");
+  });
+
   it("reads a game that is only an SD card: its codes on its card, our store its only download", () => {
     const { launcher: _launcher, ...cardOnly } = game;
     const codes = { gct: "/codes/RSBE01.gct", config: "/gameconfig.txt" };
@@ -349,6 +382,14 @@ describe("the catalog", () => {
       expect(rex.id).toBe("rex");
       expect(rex.save).toBeUndefined();
     }
+  });
+
+  it("calls vBrawl Brawl, whatever the catalog names it", () => {
+    const [vbrawl, rex] = read([
+      { ...game, id: "vbrawl", name: "vBrawl" },
+      { ...game, id: "rex", name: "REX" },
+    ]);
+    expect([vbrawl.name, rex.name]).toEqual(["Brawl", "REX"]);
   });
 
   it("throws on what is no catalog", () => {
@@ -967,6 +1008,7 @@ describe("a game from its makers' card file", () => {
     await games.install("vbrawl");
     expect((await readFile((await games.installed())[0].sdPath)).equals(card)).toBe(true);
     expect(store.asked[CARD_URL]).toBe(CHUNK_BYTES);
+    expect((await games.installed())[0].name).toBe("Brawl");
     expect(store.asked["https://store.test/vbrawl/card.pack.000"]).toBeUndefined();
   });
 

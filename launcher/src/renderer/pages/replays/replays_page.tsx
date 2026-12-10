@@ -13,6 +13,8 @@ import { usePlayFromReplayList } from "./replay_browser/play_from_list";
 import { ReplayBrowser } from "./replay_browser/replay_browser";
 import { ReplayBrowserMessages } from "./replay_browser/replay_browser.messages";
 import { ReplayFileStats } from "./replay_file_stats/replay_file_stats";
+import { ReplayGameFilter } from "./replay_game_chips";
+import { ReplayGamesProvider } from "./replay_games";
 
 export const ReplayBrowserPage = React.memo(() => {
   const presenter = useReplayPresenter();
@@ -29,15 +31,17 @@ export const ReplayBrowserPage = React.memo(() => {
   }, [presenter]);
 
   return (
-    <Routes>
-      <Route element={<ReplaysTabs />}>
-        <Route path="list" element={<ReplayBrowser />} />
-        <Route path="highlights" element={<AllHighlightsPage />} />
-      </Route>
-      <Route path=":filePath" element={<ChildPage />} />
-      {/* (The header's Replays button always opens the Replays tab.) */}
-      <Route path="*" element={<Navigate replace={true} to="list" />} />
-    </Routes>
+    <ReplayGamesProvider>
+      <Routes>
+        <Route element={<ReplaysTabs />}>
+          <Route path="list" element={<ReplayBrowser />} />
+          <Route path="highlights" element={<AllHighlightsPage />} />
+        </Route>
+        <Route path=":filePath" element={<ChildPage />} />
+        {/* (The header's Replays button always opens the Replays tab.) */}
+        <Route path="*" element={<Navigate replace={true} to="list" />} />
+      </Routes>
+    </ReplayGamesProvider>
   );
 });
 
@@ -59,15 +63,22 @@ const ReplaysTabs = () => {
         </div>
         {/* (The first tab's underline from the page's edge, where the bar and the rows start: the tab list's
             own 10 px padding drawn back.) */}
-        <div style={{ marginLeft: -10 }}>
-          <Tabs
-            value={current}
-            onChange={(tab) => navigate(`/main/replays/${tab}`)}
-            tabs={[
-              { id: "list", label: ReplayBrowserMessages.replaysTab() },
-              { id: "highlights", label: ReplayBrowserMessages.highlightsTab() },
-            ]}
-          />
+        {/* The game filter on the tabs' line, at its right end (Spectate's icons); on its own line under the tabs only
+            when the page is too narrow for both. */}
+        <div
+          style={{ display: "flex", alignItems: "center", flexWrap: "wrap", columnGap: 12, rowGap: 6, marginLeft: -10 }}
+        >
+          <div style={{ flex: "1 0 auto", minWidth: 0 }}>
+            <Tabs
+              value={current}
+              onChange={(tab) => navigate(`/main/replays/${tab}`)}
+              tabs={[
+                { id: "list", label: ReplayBrowserMessages.replaysTab() },
+                { id: "highlights", label: ReplayBrowserMessages.highlightsTab() },
+              ]}
+            />
+          </div>
+          <ReplayGameFilter />
         </div>
       </div>
       <Outlet />

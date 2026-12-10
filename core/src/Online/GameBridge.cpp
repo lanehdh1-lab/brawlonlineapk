@@ -10,9 +10,11 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -28,6 +30,7 @@
 #include "Common/UPnP.h"
 #include "BrawlOnline/Config/OnlineSettings.h"
 #include "Core/Config/GraphicsSettings.h"
+#include "Core/Config/MainSettings.h"
 #include "Core/Core.h"
 #include "Core/HW/Memmap.h"
 #include "Core/System.h"
@@ -114,6 +117,9 @@ constexpr u32 BUILD_SEQ = 0x00, BUILD_CHAR_KINDS = 0x04, BUILD_STAGE_KINDS = 0x2
 // The build's profile (the plugin's build.h Build::profileWord), from a BUILD of 0x4C bytes or
 // more: what the game has of P+'s codes and what the plugin's contract misses.
 constexpr u32 BUILD_PROFILE = 0x48;
+// What this build does not play online (GameBuild::GetBannedKinds, from mm), written by Dolphin
+// into a BUILD of 0x6C bytes or more (2026-12-09): a bit per gmCharacterKind, as charKinds.
+constexpr u32 BUILD_BANNED_KINDS = 0x4C;
 constexpr u32 BUILD_MIN_SIZE = BUILD_CHAR_KINDS + Gprb::PeerData::BUILD_CHAR_KINDS_SIZE;
 // The File Patch Code's path of the build's folder on the SD card (P+ and its mods).
 constexpr u32 FILE_PATCH_PATH = 0x80406920, FILE_PATCH_PATH_MAX = 48;
@@ -147,8 +153,9 @@ constexpr u32 L_POTATO = 0xF0;
 // where its cards' name plates are, from mm (Online/GameBuild.h Places; ppom.h Local.places).
 // LAYOUT (the plugin's ppom.h Layout): named by two header words that were reserved, 0xD0 bytes
 // (the first four groups); 0xE4 with Ranked's stage select cards (2026-12-07), 0xF8 with the
-// room's lines' colour and column (2026-12-08), 0xFC with the build's hazards (2026-12-08). A group
-// is written only into a LAYOUT that holds it.
+// room's lines' colour and column (2026-12-08), 0xFC with the build's hazards (2026-12-08), 0x108
+// with the stage select's "(X) STRIKE" place (2026-12-09), 0x10C with the build's auto L-cancel
+// before a match's rules (2026-12-10). A group is written only into a LAYOUT that holds it.
 constexpr u32 H_LAYOUT_OFF = 0x1C, H_LAYOUT_SIZE = 0x1E;
 constexpr u32 LAYOUT_SEQ = 0x00, LAYOUT_SET = 0x04, LAYOUT_VALUES = 0x08;
 constexpr u32 LAYOUT_MIN_SIZE = LAYOUT_VALUES + 4 * static_cast<u32>(GameBuild::Layout::SSS_CARDS_AT);
@@ -437,6 +444,7 @@ std::mutex s_mutex;
 std::optional<Located> s_located;
 // CPU thread: BUILD's counter as last taken (0: the game's list is not in use).
 u32 s_build_seq = 0;
+u32 s_banned_serial = 0;  // GameBuild's banned kinds serial last written into the plugin's BUILD
 u32 s_layout_serial = 0;  // GameBuild's layout serial last written into the plugin's LAYOUT
 u64 s_frames = 0;
 u64 s_locate_attempts = 0;
@@ -2028,7 +2036,8 @@ void PutLayout(const Core::CPUThreadGuard& guard, const Located& loc)
   for (const auto& [bit, at, count] :
        {std::tuple<u32, size_t, size_t>{L::SSS_LINE, L::SSS_LINE_AT, 5}, {L::CARD_PLATES, L::CARD_PLATES_AT, 3},
         {L::CSS_BAR, L::CSS_BAR_AT, 14}, {L::CSS_BUTTONS, L::CSS_BUTTONS_AT, 28},
-        {L::SSS_CARDS, L::SSS_CARDS_AT, 5}, {L::CSS_TEXT, L::CSS_TEXT_AT, 5}, {L::HAZARDS, L::HAZARDS_AT, 1}})
+        {L::SSS_CARDS, L::SSS_CARDS_AT, 5}, {L::CSS_TEXT, L::CSS_TEXT_AT, 5}, {L::HAZARDS, L::HAZARDS_AT, 1},
+        {L::SSS_HINT, L::SSS_HINT_AT, 3}, {L::AUTO_L_CANCEL, L::AUTO_L_CANCEL_AT, 1}})
   {
     if (!(layout.set & bit) || LAYOUT_VALUES + 4 * (at + count) > loc.layout_size)
       continue;
@@ -2042,6 +2051,28 @@ void PutLayout(const Core::CPUThreadGuard& guard, const Located& loc)
     W32(guard, serial, loc.layout + LAYOUT_SEQ);
   }
   s_layout_serial = serial;
+}
+
+// The build's banned characters into the plugin's BUILD (one of 0x6C bytes or more), on the menus
+// (as LAYOUT): the plugin's character select plays the slot's own character for such an L-load,
+// and its list of what it locks in (charKinds, which Dolphin's own checks take) leaves them out.
+void PutBannedKinds(const Core::CPUThreadGuard& guard, const Located& loc)
+{
+  if (loc.build == 0 || loc.build_size < BUILD_BANNED_KINDS + 32)
+    return;
+  u32 serial = 0;
+  const GameBuild::BannedKinds kinds = GameBuild::GetBannedKinds(&serial);
+  if (serial == s_banned_serial)
+    return;
+  const std::string scene = Gprb::CurrentSceneName(Gprb::Guest(guard.GetSystem().GetMemory()));
+  if (scene != "muMenuMain" && scene != "scSelctCharacter" && scene != "scSelStage")
+    return;
+  for (u32 i = 0; i < kinds.size(); i += 4)
+  {
+    const u32 word = (u32{kinds[i]} << 24) | (u32{kinds[i + 1]} << 16) | (u32{kinds[i + 2]} << 8) | kinds[i + 3];
+    W32(guard, word, loc.build + BUILD_BANNED_KINDS + i);
+  }
+  s_banned_serial = serial;
 }
 
 // LOCAL's Direct invite bytes. The code is Rooms' canonical one (NormalizeConnectCode: 2-4
@@ -2652,6 +2683,7 @@ void SyncSession(const Core::CPUThreadGuard& guard, const Located& loc)
   PutAspect(local);
   PutCodes(local, true);
   PutLayout(guard, loc);
+  PutBannedKinds(guard, loc);
   if (local.size() >= L_READY_PORTS + 1)
   {
     local[L_READY_SECONDS] = lobby.twos ? lobby.ready_seconds : 0;
@@ -2908,6 +2940,46 @@ static bool QuickChatCss(const Core::CPUThreadGuard& guard)
   return rules_open && *rules_open == 0;
 }
 
+// ---- Fresh random seeds outside sessions ----------------------------------------------------------
+// Brawl seeds its random generators (g_mtRand, g_mtRandOther, the C library's rand) from the
+// console's clock, at boot and when some scenes start, and the character select does not move
+// them: the first RANDOM drawn on a character select (a player's, a CPU's, the plugin's lock-in
+// draw) follows from that clock. EmissaryRecomp's guest clock is a virtual timeline that starts at
+// the same instant at every launch, and a game switch brings back the snapshot's generators as they
+// were, so there the same menus drew the same fighter every time (board card, 2026-12-09: a RANDOM
+// CPU was always Sheik). So when a character select starts outside every session, the three get
+// fresh values from this PC. A match's are the session's (MatchSeeds, at the match's start and its
+// barrier, the same on every machine), so this changes nothing a session compares; a whole-machine
+// session, a replay or a spectated game keep the game's own. A clock fixed on purpose (Dolphin's
+// custom RTC: determinism tests) or the recomp's test seeds (BRAWL_TEST_SEED) keep theirs, and
+// PPR_FIXED_SEEDS (any value) turns it off. CPU thread.
+static std::string s_seed_scene;              // the scene the last frame ended in
+static std::atomic<bool> s_seed_scene_forget{false};  // a boot or a game switch: any scene is new
+static void FreshSeedsOutsideSessions(const Core::CPUThreadGuard& guard)
+{
+  if (s_seed_scene_forget.exchange(false))
+    s_seed_scene.clear();
+  const std::string scene = Gprb::CurrentSceneName(Gprb::Guest(guard.GetSystem().GetMemory()));
+  if (scene == s_seed_scene)
+    return;
+  s_seed_scene = scene;
+  if (scene != "scSelctCharacter")
+    return;
+  if (Gprb::Session::IsRunning() || Gprb::Session::InMatchSimulation() || Gprb::Session::IsPlayback() ||
+      Machine::IsArmed() || Machine::KeepsSessionClock() || NetPlay::IsNetPlayRunning() ||
+      Config::Get(Config::MAIN_CUSTOM_RTC_ENABLE) || std::getenv("BRAWL_TEST_SEED") ||
+      std::getenv("PPR_FIXED_SEEDS"))
+  {
+    return;
+  }
+  std::random_device rd;
+  const std::array<u32, 3> seeds = {rd() & 0x7fffffff, rd() & 0x7fffffff, rd()};
+  W32(guard, seeds[0], Gprb::Addr::MTRAND_DEFAULT_SEED);
+  W32(guard, seeds[1], Gprb::Addr::MTRAND_OTHER_SEED);
+  W32(guard, seeds[2], Gprb::Addr::LIBC_RAND_NEXT);
+  NOTICE_LOG_FMT(NETPLAY, "GameBridge: fresh random seeds on the character select");
+}
+
 namespace
 {
 // The build's own character list (BUILD) into the character checks, whenever the game wrote it
@@ -3003,6 +3075,7 @@ void ForgetBuild()
 {
   s_build_seq = 0;
   s_layout_serial = 0;  // (another game's block: its LAYOUT is written again)
+  s_banned_serial = 0;  // (and its BUILD's banned kinds)
   Gprb::PeerData::ClearBuildCharKinds();
   Gprb::PeerData::ClearBuildStageKinds();
 }
@@ -3103,6 +3176,7 @@ void OnFrameEnd(const Core::CPUThreadGuard& guard)
   }
   if (netplay || !s_enabled.load())
     return;
+  FreshSeedsOutsideSessions(guard);
   SyncSession(guard, *located);
   Service(guard, located->mailbox, located->version);
 }
@@ -3133,10 +3207,14 @@ void Reset()
   }
   BrawlOnline::GetEngine().SetMailboxRegion(0, 0);
   ForgetBuild();
+  s_seed_scene_forget = true;
 }
 
 void OnGameSwitched()
 {
+  // The snapshot's random generators are the same at every switch to this game: its character
+  // select gets fresh ones, even if the snapshot was made on it.
+  s_seed_scene_forget = true;
   // The launcher-Play counter the game in the snapshot has seen (GameSwitchKept::BeforeLoad): put
   // back before this game's first frame writes LOCAL, so only the switch's own paired Play is new.
   if (const std::optional<u8> seq = GameSwitchKept::TakeDirectSeq())

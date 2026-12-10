@@ -31,7 +31,7 @@ for it (not P+'s). `game_stages.test.ts` checks that every stage of every list i
 - **Discord:** the stage art assets are P+'s, so another game's stage shows the logo with its own name.
 - **Characters** (2026-12-09, for Spectate's stock icons): `launcher/src/common/game_characters.ts`
   (`gameCharacterStock`) gives a game's character P+'s stock icon when P+ has that character, else none, and Spectate
-  shows the game's picture, faded, in its place. A mod's kinds below 0x40 are P+'s: each card's BrawlEx
+  shows the game's picture, in a circle as the hover card's game, in its place. A mod's kinds below 0x40 are P+'s: each card's BrawlEx
   `SlotConfig/SlotXX.dat` puts the vanilla kinds on the vanilla fighters and 0x32/0x33/0x35 on Roy, Mewtwo and
   Knuckles, as P+ does (REX, Raturdays and Cobalt alike); their other kinds there (0x34 Lyn, 0x36-0x3A Dr. Mario, Mega
   Man X, Ridley, Waluigi, Isaac in REX) P+ has not. From 0x40 the kind is also the id of its
@@ -41,7 +41,8 @@ for it (not P+'s). `game_stages.test.ts` checks that every stage of every list i
   Samus). The fighter behind a cosmetic can be another (REX's Cloud runs on Ike's fighter, 0x22), so the name and
   not the fighter decides. Cobalt 1.34's cosmetics are 1.35's; vBrawl V4 has no BrawlEx fighters; P+ Ex is not read
   (none past 0x40). The cards were read with 7-Zip (`pf/BrawlEx/CosmeticConfig` and `SlotConfig` out of `sd.raw`).
-  Names elsewhere (replays, Discord) are still P+'s.
+  Replays show the same pictures (Replays by game, below). Names elsewhere (replays, Discord) are still P+'s, and a
+  mod's own fighter has none.
 
 ## Replays by game
 
@@ -50,11 +51,20 @@ for it (not P+'s). `game_stages.test.ts` checks that every stage of every list i
 - `gameOfBuild` turns a build into mm's id: Project+ for none or P+'s folder, a listed build's game, another
   release of a mod whose folder is its own (for names), else unknown (no names: REX and Raturdays share `rex_`).
 - A mod's replay row shows the mod's name where an older P+ release's shows "Project+ vX".
-- **Game chips on Replays and Highlights** (card 1298): one chip per game the folder's replays (or the highlights' replays) were played
-  on, Home's chips' look, all ticked at first; a click leaves that game's replays out or brings them back, one stays
-  ticked. They are the page's own, not Home's ticks (shared by the two tabs, kept until the launcher closes). No row
-  with one game's replays. Kept as the games left out (a negated `game` filter), so a replay of a build no game names
-  is always listed. The folder's builds come with each search's first page (`gameBuilds`).
+- **Game filter on Replays and Highlights** (card 1298; icons since the board card of 2026-12-09): one icon per game
+  the folder's replays (or the highlights' replays) were played on, right of the Replays | Highlights tabs on their
+  line, as Spectate's filter: the games' pictures alone (Home's chips folded), filled with the game's colour when
+  ticked, the name in a tooltip; all ticked at first; a click leaves that game's replays out or brings them back, one
+  stays ticked. A game's releases are one icon (`replayFilterGames`, `sameGameIds`: Cobalt 1.34's and 1.35's replays
+  under Cobalt's, which leaves out both). The open tab says its games (`usePublishReplayGames`). They are the page's
+  own, not Home's ticks (shared by the two tabs, kept until the launcher closes). None with one game's replays. Kept
+  as the games left out (a negated `game` filter), so a replay of a build no game names is always listed. The
+  folder's builds come with each search's first page (`gameBuilds`).
+- **A mod's own fighter** (REX's Cloud, kinds P+ has no icon for) shows the game's picture in a circle (`GameArt`
+  `round`, as the hover card's game) in place of a stock icon on a replay's row, its stats page and its highlights' rows, as on Spectate (`useRecordingCharacterIcon`,
+  `replay_games.tsx`); a P+ character in a mod's game keeps P+'s icon.
+- **The Stats tab** of a mod's game shows the L-cancel row and the wavedash and waveland counts only when someone in
+  the game did one (vBrawl has neither, and showed "0% (0 / 0)" and zeros); Project+'s always shows them.
 
 ## Rulesets of a mod
 
@@ -78,3 +88,29 @@ for it (not P+'s). `game_stages.test.ts` checks that every stage of every list i
 - **A `.brep` opened from Explorer** (or File > Open) plays on its own release or mod as the Replays tab plays it
   (`decideReplayRelease`); when that needs files or the mod first, the renderer plays it the tab's way, asking.
   It booted P+'s card whatever the replay was.
+
+## A mod's random stage switch online (board card, 2026-12-09)
+
+When the game boots for netplay (every online game, and the plugin's own offline play), P+'s design loads
+`pf/stage/switch/SwitchFF.rss` as the random stage switch (`RSS_EXDATA`: per page 6 bytes, byte 1 the positions
+31.., then a u32 of positions 0..30). The rules menu's RANDOM STAGE SWITCH shows it outside a room and P+'s random
+draws from it; the game never writes it back. Cobalt X ships P+'s file byte for byte, so its switch had P+'s 15 legal
+stages' places on, which are other stages on Cobalt's pages (Bowser's Castle, Wario Land, Sectonia's Gem; Midair
+Stadium and Castle Siege off). vBrawl's had its first five stages on, REX's and Raturdays' nearly every stage.
+
+Our copy of a mod's card now gets that file with the mod's **casual list** on (`netplayStageSwitchFix`,
+`launcher/src/dolphin/mods/netplay_stages.ts`): mm's games table's Unranked stages (`gameCasualStages`), the list
+P+'s own SwitchFF.rss is for P+ and a room's random stages are drawn from, each at its place on the mod's pages
+(`gameStagePages`: the page sizes of the tables above, which match Cobalt's and vBrawl's own page tables). The rest of
+the file stays the card's: the pages' toggle bytes, the hazard switch after them (online, `applyRules` sets the
+match's hazards anyway), P+'s design's page and slot tables. A card whose own page table is not the launcher's (another
+release) or whose list has a stage off its pages keeps its file. Offline play loads the player's own switch and the
+card's presets (`Switch00.rss`.., L/R in the menu), unchanged. A room's STAGE SWITCH still shows the room's lists
+(`stage_switch.cpp`), and Project+'s card is untouched.
+
+| Game | On (its Unranked list) |
+|---|---|
+| Cobalt 1.34 / 1.35 | page 1's 21 stages and Skyworld (22) |
+| vBrawl V4 | page 1 but Rainbow Cruise, Luigi's Mansion, Big Blue, Pirate Ship (11) |
+| REX 0.5 | P+'s 13-stage list in REX's slots |
+| REX Raturdays TE 1.2.0 | page 1 (10) and Metal Cavern, Yoshi's Story, Dream Land, Q*bert, Golden Temple (15) |

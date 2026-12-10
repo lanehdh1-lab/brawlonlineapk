@@ -17,6 +17,7 @@
 #include "Common/FileUtil.h"
 #include "Common/HookableEvent.h"
 #include "Common/IniFile.h"
+#include "Common/StringUtil.h"
 #include "Common/Swap.h"
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/Config/MainSettings.h"
@@ -122,8 +123,16 @@ void InitCompat(const std::string& user_dir)
   // launcher passes in BRAWL_ONLINE_BOOT_FILE, as the codes the program installs are the ones
   // that file loads (docs/design/pplus-mods.md section 2). Without it the key's boot is "-",
   // which no listed mod has: P+ plays as before, a mod is refused by mm.
+#ifdef _WIN32
+  // In UTF-8, as the core's file calls take paths: getenv gives the ANSI code page's bytes, and a
+  // boot file in a folder whose name has a letter outside ASCII could not be opened, so its key's
+  // boot was "-" and mm refused the build (bug report #537: "REX Release 0½ Hotfix 1 - Dolphin").
+  const wchar_t* wide = _wgetenv(L"BRAWL_ONLINE_BOOT_FILE");
+  Online::GameBuild::OnBoot(wide ? WStringToUTF8(wide) : std::string());
+#else
   const char* boot_file = std::getenv("BRAWL_ONLINE_BOOT_FILE");
   Online::GameBuild::OnBoot(boot_file ? boot_file : "");
+#endif
 }
 
 void ShutdownCompat()
@@ -304,6 +313,7 @@ const Info<StereoMode> GFX_STEREO_MODE{{System::GFX, "Stereoscopy", "StereoMode"
 const Info<bool> GFX_HACK_IMMEDIATE_XFB{{System::GFX, "Hacks", "ImmediateXFBEnable"}, true};
 const Info<std::string> MAIN_GPU_DETERMINISM_MODE{{System::Main, "Core", "GPUDeterminismMode"},
                                                   "auto"};
+const Info<bool> MAIN_CUSTOM_RTC_ENABLE{{System::Main, "Core", "EnableCustomRTC"}, false};
 }  // namespace Config
 
 // ---- Dolphin-only diagnostics the core calls --------------------------------------------------

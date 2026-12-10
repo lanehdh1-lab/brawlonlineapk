@@ -1,4 +1,5 @@
 import type { AccountsManager } from "@accounts/accounts_manager";
+import { buildCatalogRelease } from "@common/online_games";
 import type { SettingsManager } from "@settings/settings_manager";
 import { shell } from "electron";
 import electronLog from "electron-log";
@@ -37,6 +38,7 @@ import {
   ipc_modsUpdateBuild,
 } from "./ipc";
 import { ModsManager } from "./mods_manager";
+import { catalogGamesFirst, onNewestRelease } from "./online_release";
 import { identifyPlusFamilyCard } from "./plus_family";
 
 const log = electronLog.scope("dolphin/mods");
@@ -151,8 +153,8 @@ export default function setupModsIpc({
     return { success: true };
   });
   ipc_modsJoin.main!.handle(async (options) => await mods.join(options));
-  // Configured builds for DolphinManager when playing/rendering replays of a supported mod.
-  dolphinManager.modBuilds = () => mods.builds();
+  // Configured builds for DolphinManager when playing/rendering replays of a supported mod (the catalog's first).
+  dolphinManager.modBuilds = () => catalogGamesFirst(mods.builds());
   // A supported mod of Project+ in the P+ online flow (plus_family.ts).
   const buildOf = (id: string) => {
     const build = mods.builds().find((b) => b.id === id);
@@ -171,14 +173,20 @@ export default function setupModsIpc({
   });
   ipc_modsPlayOnline.main!.handle(async ({ id }) => await dolphinManager.launchPlusFamilyDolphin(buildOf(id)));
   // The game the client is switched to (the logo's menu): the first of the player's games whose card
-  // is a supported release of it.
+  // is a supported release of it (our store's download before a copy the player added, bug #568), and its
+  // catalog game's newest release (online_release.ts). None: Play downloads it, or its update (use_play.ts),
+  // and a switch to it does (online_game_sync.tsx).
   const onlineGameBuild = async (gameId: string) => {
-    for (const build of mods.builds()) {
+    const source = buildCatalogRelease(gameId);
+    // (mm's older releases are set ones, `catalogRelease`: kept for their replays, never the newest)
+    const newest =
+      source && source.release === null ? await mods.catalogNewest?.(source.catalogId).catch(() => null) : null;
+    for (const build of catalogGamesFirst(mods.builds())) {
       if (build.missing) {
         continue;
       }
       const card = await identifyPlusFamilyCard(build, dolphinManager.netplayLauncherDol());
-      if (card?.build.id === gameId) {
+      if (card?.build.id === gameId && (!source || onNewestRelease(build, source.catalogId, newest ?? null))) {
         return build;
       }
     }

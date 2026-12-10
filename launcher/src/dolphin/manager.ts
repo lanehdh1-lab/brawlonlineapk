@@ -117,6 +117,7 @@ import { findModTextures } from "./mods/mod_textures";
 import type { ModsOfflineSaves, ModsRoomArg } from "./mods/mods_args";
 import { buildModsDolphinArgs } from "./mods/mods_args";
 import { netplayMenuFix } from "./mods/netplay_menu";
+import { netplayStageSwitchFix } from "./mods/netplay_stages";
 import type { PlusFamilyCard } from "./mods/plus_family";
 import {
   cardKey,
@@ -132,6 +133,8 @@ import {
   replayPlaysOn,
 } from "./mods/plus_family";
 import { clearModRoomFiles } from "./mods/room_files";
+import { roomStageFix } from "./mods/room_stage";
+import { substageFix } from "./mods/stage_substages";
 import { clearTemplateSeededSaves } from "./mods/template_saves";
 import type { ModBuild } from "./mods/types";
 import type { RenderDolphinSettings } from "./netplay_args";
@@ -157,6 +160,7 @@ import {
   fileStamp,
   folderStamp,
   orderSnapshotTargets,
+  saveStamp,
   SNAPSHOT_MAKER_TIMEOUT_MS,
   snapshotKeyFile,
   SnapshotMakers,
@@ -620,6 +624,24 @@ export class DolphinManager {
     );
   }
 
+  /** The input delay and offline frames as a game takes them (`interpolates`: EmissaryRecomp interpolating). */
+  private _inputDelayForGame(interpolates: boolean): { inputDelay: number; offlineInputDelay: number } {
+    return {
+      inputDelay: this.settingsManager.getGameInputDelay(interpolates),
+      offlineInputDelay: this.settingsManager.getOfflineDelayFrames(interpolates),
+    };
+  }
+
+  /**
+   * The input delay and offline frames for the netplay game open now, or the next Dolphin when none is
+   * (common/input_delay.ts `inputDelayForGame`: Match Offline plays a frame less in an EmissaryRecomp that
+   * interpolates).
+   */
+  async inputDelayForRunningGame(): Promise<{ inputDelay: number; offlineInputDelay: number }> {
+    const emissary = this.netplayDolphinInstance && this.netplayIsEmissary ? this.emissary?.() : undefined;
+    return this._inputDelayForGame(emissary ? await emissary.interpolates() : false);
+  }
+
   /**
    * The Input Delay setting or the offline delay changed: a running netplay Dolphin (Play, a room,
    * Other Games, Project Punch) takes it from the next frame of its game (input_delay_handoff.ts).
@@ -1039,7 +1061,12 @@ export class DolphinManager {
       }
       // The template is in the netplay folder (also when Settings moved it), not in userData
       const storeDir = projectPlusStoreFolder(this.netplayFolder());
-      await this._ensureBrawlSave(playbackInstallation, storeDir);
+      // No player's save is there: one without the template's unlocks (the game's own, made at its
+      // "Create save file" prompt) is replaced, or vBrawl announces every character after a game.
+      // Not while another playback Dolphin has it open.
+      await this._ensureBrawlSave(playbackInstallation, storeDir, {
+        withUnlocks: render != null || this.playbackDolphinInstances.size === 0,
+      });
       await playbackInstallation.addGamePath(path.dirname(isoPath));
       await playbackInstallation.setDefaultIso(isoPath);
       if (modCard) {
@@ -1304,7 +1331,7 @@ export class DolphinManager {
       // at once had copied its session's saves over this NAND). Nothing else is touched here.
       const storeDir = projectPlusStoreFolder(this.netplayFolder());
       await ensureNetplaySave(storeDir, netplayInstallation.userFolder).catch(() => false);
-      await this._ensureBrawlSave(netplayInstallation, storeDir, true);
+      await this._ensureBrawlSave(netplayInstallation, storeDir, { brokenOnly: true });
     }
     // A playback Dolphin (a replay, a spectated game) may have the card open.
     const inUse = this.playbackDolphinInstances.size > 0;
@@ -1489,6 +1516,15 @@ export class DolphinManager {
       return prepared;
     }
     const installation = this.getInstallation(DolphinLaunchType.NETPLAY);
+    // Its core reads the input delay from the same Dolphin.ini: Match Offline plays a frame less when it interpolates.
+    const interpolates = await emissary.interpolates();
+    await installation.updateSettings(this._inputDelayForGame(interpolates));
+    if (interpolates) {
+      log.info(
+        `EmissaryRecomp interpolates: input delay ${this.settingsManager.getGameInputDelay(true)}, ` +
+          `offline ${this.settingsManager.getOfflineDelayFrames(true)}`,
+      );
+    }
     const overrides = await this._writeCoreConfig(installation.userFolder, dolphinOverrides);
     if (dolphinOverrides.length) {
       log.info(
@@ -1874,7 +1910,8 @@ export class DolphinManager {
           ? this._makeEmissarySnapshot(target, signal)
           : this._makeDolphinSnapshot(target, signal),
       recordFile: () => path.join(dir(), "made.json"),
-      log: (message) => log.info(message),
+      // In the log a bug report sends (warnings): when makers ran and how they ended.
+      log: (message) => log.warn(message),
     });
     this.snapshotMakers.start();
     setInterval(() => void this._snapshotRequest().catch((err) => log.error(err)), 500);
@@ -1997,18 +2034,23 @@ export class DolphinManager {
     }
   }
 
-  /** What else goes into a snapshot: the engine, its settings and the Brawl save. */
+  /**
+   * What else goes into a snapshot: the engine, its settings and the Brawl save, the save as the engine reckons it
+   * (saveStamp; an EmissaryRecomp from before it, by the save's newest time).
+   */
   private async _snapshotInputs(target: SnapshotTarget): Promise<string[]> {
     const installation = this.getInstallation(DolphinLaunchType.NETPLAY);
     const config = path.join(installation.userFolder, "Config");
     const emissaryExe = target.engine === "emissary" ? await this.emissary?.()?.engine() : null;
+    const save = brawlSaveDir(await installation.nandRoot());
+    const byContent = target.engine === "dolphin" || ((await this.emissary?.()?.savesByContent()) ?? false);
     return [
       target.engine === "emissary"
         ? await fileStamp(emissaryExe ?? "")
         : await fileStamp(await installation.findDolphinExecutable()),
       await contentStamp(path.join(config, "Dolphin.ini")),
       await contentStamp(path.join(config, "GFX.ini")),
-      await folderStamp(brawlSaveDir(await installation.nandRoot())),
+      byContent ? await saveStamp(save) : await folderStamp(save),
     ];
   }
 
@@ -2098,8 +2140,16 @@ export class DolphinManager {
         done(false);
       }, SNAPSHOT_MAKER_TIMEOUT_MS);
       signal.addEventListener("abort", onAbort);
-      child.once("exit", (code) => done(code === 0));
-      child.once("error", () => done(false));
+      child.once("exit", (code, sig) => {
+        if (code !== 0 && !signal.aborted) {
+          log.warn(`The game switch snapshot maker of ${target.name} quit with ${code ?? sig}`);
+        }
+        done(code === 0);
+      });
+      child.once("error", (err) => {
+        log.warn(`The game switch snapshot maker of ${target.name} did not start: ${err.message}`);
+        done(false);
+      });
     });
     if (!exited || signal.aborted) {
       return false;
@@ -2107,6 +2157,7 @@ export class DolphinManager {
     const made = path.join(user, "Online", "game-switch", "dolphin", snapshotKeyFile(target.key));
     const dest = path.join(installation.userFolder, "Online", "game-switch", "dolphin", snapshotKeyFile(target.key));
     if (!existsSync(`${made}.sav`) || !existsSync(`${made}.json`)) {
+      log.warn(`The game switch snapshot maker of ${target.name} quit without keeping ${snapshotKeyFile(target.key)}`);
       return false;
     }
     await mkdir(path.dirname(dest), { recursive: true });
@@ -3235,12 +3286,13 @@ export class DolphinManager {
   /**
    * Seeds the NAND Play boots with P+'s Brawl save template when it has no Brawl save, so P+
    * never asks "Create save file for Project+?" (install/brawl_save.ts). An existing save is never
-   * touched. A failure is logged and Play goes on: the game then asks, as P+ does.
+   * touched (but with `withUnlocks`, ensureBrawlSave's). A failure is logged and Play goes on: the
+   * game then asks, as P+ does.
    */
   private async _ensureBrawlSave(
     installation: LocalDolphinInstallation,
     storeDir: string,
-    brokenOnly = false,
+    { brokenOnly = false, withUnlocks = false }: { brokenOnly?: boolean; withUnlocks?: boolean } = {},
   ): Promise<void> {
     try {
       const result = await ensureBrawlSave({
@@ -3252,10 +3304,12 @@ export class DolphinManager {
           path.join(installation.sysFolder, NETPLAY_SAVE_DIR),
         ],
         brokenOnly,
+        withUnlocks,
         log: (message) => log.info(message),
       });
       if (result.action !== "present" && result.backup) {
-        log.warn(`Brawl save: moved one P+ refuses (its banner's size) from ${result.dir} to ${result.backup}`);
+        const then = result.action === "seeded" ? "seeded P+'s template" : "no template to seed";
+        log.warn(`Brawl save: moved one away from ${result.dir} to ${result.backup}; ${then}`);
       }
       if (result.action !== "present" && result.removed.length > 0) {
         log.warn(`Brawl save: replaced one without its banner in ${result.dir} (${result.removed.join(", ")})`);
@@ -3531,7 +3585,15 @@ export class DolphinManager {
       const plugin = await loadPlugin(defaultPluginLocation({ ...env, resourcesPath: process.resourcesPath }));
       const outputDir = plusFamilySdCardFolder(env.netplayFolder, card.build.id);
       // Add-ons built for data.cmnu on a card whose netplay menu has its lines elsewhere (Cobalt X): the copy points them at dnet.cmnu.
-      const files = await netplayMenuFix(sourceImage, card.build.folder, (message) => log.info(message));
+      // And a card whose waiting room stage has no files (Raturdays): the copy plays the room on another stage.
+      // And a mod's netplay random stage switch (Cobalt ships P+'s): the copy has the mod's own casual list on.
+      // And a random stage variant whose file the card lacks (Cobalt X's Shadow Moses): the copy has a stand-in.
+      const files = [
+        ...(await netplayMenuFix(sourceImage, card.build.folder, (message) => log.info(message))),
+        ...(await roomStageFix(sourceImage, card.build.folder, (message) => log.info(message))),
+        ...(await netplayStageSwitchFix(sourceImage, card.build.folder, card.build.id, (message) => log.info(message))),
+        ...(await substageFix(sourceImage, card.build.folder, (message) => log.info(message))),
+      ];
       const step = async (onProgress?: (current: number, total: number) => void) => {
         let running = this.plusFamilySdCardJobs.get(outputDir);
         while (running) {
@@ -3845,9 +3907,11 @@ export class DolphinManager {
       replayPath: this.settingsManager.getRootSlpPath(),
       enableNetplayReplays: this.settingsManager.getEnableNetplayReplays(),
       enableMonthlySubfolders: this.settingsManager.getEnableMonthlySubfolders(),
-      inputDelay: this.settingsManager.getInputDelay(),
+      // As Dolphin plays it (Match Offline as its frames); _launchEmissary writes the recomp's when it plays instead.
+      inputDelay: this.settingsManager.getGameInputDelay(false),
       // Only the games this PC plays: replays and spectated games are played by their recordings.
-      offlineInputDelay: launchType === DolphinLaunchType.NETPLAY ? this.settingsManager.getOfflineDelayFrames() : 0,
+      offlineInputDelay:
+        launchType === DolphinLaunchType.NETPLAY ? this.settingsManager.getOfflineDelayFrames(false) : 0,
       enableMusic: this.settingsManager.getEnableMusic(),
       disableChat: this.settingsManager.getDisableChat(),
       // Only the games this PC plays: replays, spectated games and clips draw the whole stage.

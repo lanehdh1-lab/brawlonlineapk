@@ -41,7 +41,7 @@ import { moveTree } from "utils/move_tree";
 import { removeTree } from "utils/remove_tree";
 
 import { asDiskSpaceError, ensureFreeSpace } from "../install/disk_space";
-import { unlinkBrawlSave, unlinkShared } from "./launch";
+import { configInterpolates, unlinkBrawlSave, unlinkShared } from "./launch";
 import type {
   EmissaryAsset,
   EmissaryFallback,
@@ -431,6 +431,12 @@ export type EmissaryFeatures = {
    * snapshot is kept (BRAWL_ONLINE_SNAPSHOT_MAKER). Absent in records from before it was read.
    */
   snapshotMaker?: boolean;
+  /**
+   * Its core's game switch snapshots hold the Brawl save by its bytes (GameSwitchKept SaveStamp, 2026-12-09): a
+   * session's save leaves them current. Before it, the save's newest time counted, and the launcher must make its
+   * snapshots again whenever that changes. Absent in records from before it was read.
+   */
+  saveContent?: boolean;
 };
 
 const FEATURE_MARKERS: Record<keyof EmissaryFeatures, string> = {
@@ -441,6 +447,7 @@ const FEATURE_MARKERS: Record<keyof EmissaryFeatures, string> = {
   plusFamily: "BRAWL_ONLINE_BOOT_FILE",
   gameSwitch: "game switch: kept a snapshot of",
   snapshotMaker: "AURORA_HIDDEN_WINDOW",
+  saveContent: "save content {:016x}",
 };
 
 /** Whether `file` holds each of `markers` (read in chunks: the program is about 240 MB). */
@@ -476,6 +483,7 @@ export async function releaseFeatures(programDir: string): Promise<EmissaryFeatu
     plusFamily: false,
     gameSwitch: false,
     snapshotMaker: false,
+    saveContent: false,
   };
   const names = await fs.promises.readdir(programDir).catch(() => [] as string[]);
   const targets = names.filter((n) =>
@@ -597,6 +605,8 @@ export class EmissaryRecomp {
   private readonly plusFamilyFeature = new Map<string, boolean>();
   /** The snapshotMaker feature of releases whose record is from before it was read (by version). */
   private readonly makerFeature = new Map<string, boolean>();
+  /** The saveContent feature of releases whose record is from before it was read (by version). */
+  private readonly saveContentFeature = new Map<string, boolean>();
   /** A snapshot maker runs from EMISSARY_MAKER_FOLDER: not removed or relinked meanwhile. */
   private makerRunning = false;
   /**
@@ -629,6 +639,16 @@ export class EmissaryRecomp {
   /** The runtime's settings, saves and logs. */
   get userData(): string {
     return path.join(this.opts.root, "UserData");
+  }
+
+  /**
+   * The player's Config.toml interpolates its frames above 60 FPS (launch.ts `configInterpolates`): the game shows a
+   * frame late, so Match Offline plays a frame less of input delay in it. Read each time: the game's own menu
+   * changes it.
+   */
+  async interpolates(): Promise<boolean> {
+    const config = await fs.promises.readFile(path.join(this.userData, "Config.toml"), "utf8").catch(() => "");
+    return configInterpolates(config);
   }
 
   /** The extracted disc (`sys/`, `files/`). */
@@ -673,10 +693,16 @@ export class EmissaryRecomp {
   /** Its game is open (or closed): nothing is removed or switched meanwhile; a staged version is switched to at close. */
   setRunning(running: boolean) {
     this.running = running;
-    if (!running) {
-      void this.applyStaged().catch((err) => this.log(`EmissaryRecomp: could not switch versions: ${err}`));
+    if (running) {
+      void this.emit();
+      return;
     }
-    void this.emit();
+    // Its state is sent after the switch (applyStaged's), not during it: state() reading current.json
+    // while the switch replaced it made Windows refuse the rename (bug report #540).
+    void this.applyStaged().catch((err) => {
+      this.log(`EmissaryRecomp: could not switch versions: ${err}`);
+      return this.emit();
+    });
   }
 
   private async readJson<T extends { v: 1 }>(name: string): Promise<T | null> {
@@ -695,7 +721,14 @@ export class EmissaryRecomp {
     }
     await fs.promises.mkdir(this.opts.root, { recursive: true });
     await fs.promises.writeFile(`${this.file(name)}.tmp`, JSON.stringify(value, null, 2) + "\n");
-    await fs.promises.rename(`${this.file(name)}.tmp`, this.file(name));
+    // Windows refuses to replace a file another program (or this launcher's own read of it) has open:
+    // "EPERM: operation not permitted, rename current.json.tmp -> current.json" left a downloaded
+    // version unswitched (bug report #540). Tried again for ~10 s.
+    await moveTree(`${this.file(name)}.tmp`, this.file(name), {
+      tries: 15,
+      delayMs: 100,
+      log: (m) => this.log(`EmissaryRecomp: ${m}`),
+    });
   }
 
   private async emit() {
@@ -916,6 +949,7 @@ export class EmissaryRecomp {
       job: this.job,
       running: this.running,
       error: this.lastError,
+      interpolates: program ? await this.interpolates() : false,
     };
   }
 
@@ -1096,6 +1130,24 @@ export class EmissaryRecomp {
       return { why: `${current.version} could not be linked for the snapshot maker` };
     }
     return { exe: path.join(linked, program), version: current.version };
+  }
+
+  /**
+   * Whether the installed version's game switch snapshots hold the Brawl save by its bytes (EmissaryFeatures
+   * saveContent), so the launcher reckons the save the same way when it makes them (manager._snapshotInputs).
+   */
+  async savesByContent(): Promise<boolean> {
+    const current = await this.readJson<Current>("current.json");
+    const exe = await this.engine();
+    if (!current || !exe) {
+      return false;
+    }
+    let by = current.features?.saveContent ?? this.saveContentFeature.get(current.version);
+    if (by === undefined) {
+      by = (await releaseFeatures(path.dirname(exe))).saveContent === true;
+      this.saveContentFeature.set(current.version, by);
+    }
+    return by;
   }
 
   /** The playback program's portable root (EMISSARY_PLAYBACK_FOLDER). */

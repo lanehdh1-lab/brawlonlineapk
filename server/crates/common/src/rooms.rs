@@ -949,6 +949,11 @@ pub struct HelloResp {
     /// docs/design/pplus-mods.md §8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game: Option<String>,
+    /// Characters the client's build does not play online (mm's games table, `bannedCharacters`:
+    /// `gmCharacterKind`s), past those the game code refuses on every build; left out for none.
+    /// Dolphin passes it on to the game (its BUILD's `bannedKinds`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub banned_characters: Vec<u8>,
 }
 
 /// A build's places on its screens, for a build whose menu art is not P+'s
@@ -987,6 +992,18 @@ pub struct Layout {
     /// works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hazards: Option<[f32; 1]>,
+    /// Where the stage select's "(X) STRIKE" (P+'s legend's pieces, drawn by the plugin while X
+    /// strikes) goes: its middle x, y and the button's height, in the stage select's units. Without
+    /// it, P+'s rule: over the icons on P+ v3.2's design without P+'s own legend (vBrawl), none on
+    /// any other. For a stage select with no legend where that place is taken (REX Raturdays).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sss_hint: Option<[f32; 3]>,
+    /// Whether the build plays auto L-cancel (1) or not (0) before a match has rules of its own:
+    /// the waiting room, which plays before any ticket. Not games.json's: mm puts it in a
+    /// `hello-resp` from the build's Unranked rules (on for Cobalt), so the game plays its
+    /// matches' setting there too; without it the game code plays P+'s, off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_l_cancel: Option<[f32; 1]>,
 }
 
 /// [`Layout::hazards`]: P+'s per-stage hazards (its stage select's Z on a stage).
@@ -1020,6 +1037,8 @@ impl Layout {
             && self.sss_cards.as_ref().map_or(true, |v| ok(v))
             && self.css_text.as_ref().map_or(true, |v| ok(v) && v[..3].iter().all(|c| (0.0..=255.0).contains(c)))
             && self.hazards.map_or(true, |[k]| k == 0.0 || k == 1.0)
+            && self.sss_hint.as_ref().map_or(true, |v| ok(v) && v[2] > 0.0)
+            && self.auto_l_cancel.map_or(true, |[k]| k == 0.0 || k == 1.0)
     }
 }
 

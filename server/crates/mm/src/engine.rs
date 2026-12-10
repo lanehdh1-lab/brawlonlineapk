@@ -857,10 +857,23 @@ pub struct Engine {
     geoip_read: Option<Instant>,
 }
 
-/// `layout`: the client's build's places on its screens (games.json `layout`), if its art is not P+'s.
-fn hello_ok((layout, game): (Option<common::rooms::Layout>, Option<String>)) -> HelloResp {
-    HelloResp { kind: common::rooms::HELLO_RESP.into(), error: None, latest_version: None, game_alive: true, layout, game }
+/// `layout`: the client's build's places on its screens (games.json `layout`), if its art is not P+'s;
+/// `banned_characters`: the characters it does not play online (games.json `bannedCharacters`).
+fn hello_ok((layout, game, banned_characters): BuildOfConn) -> HelloResp {
+    HelloResp {
+        kind: common::rooms::HELLO_RESP.into(),
+        error: None,
+        latest_version: None,
+        game_alive: true,
+        layout,
+        game,
+        banned_characters,
+    }
 }
+
+/// A connection's build as its `hello-resp` names it: layout, id and banned characters
+/// ([`HelloResp::layout`], [`HelloResp::game`], [`HelloResp::banned_characters`]).
+type BuildOfConn = (Option<common::rooms::Layout>, Option<String>, Vec<u8>);
 
 /// The rating a queue pairs by: the Ranked rating of the ticket's game in Ranked, the hidden
 /// Unranked one in Unranked.
@@ -2236,15 +2249,31 @@ impl Engine {
 
     /// An online connection's build's places on its screens (games.json `layout`, for its
     /// `hello-resp`); none for P+'s art and for a connection that is not online.
-    /// The connection's build's layout and its id ([`HelloResp::layout`], [`HelloResp::game`]).
-    fn layout_of(&self, conn: ConnId) -> (Option<common::rooms::Layout>, Option<String>) {
+    /// The connection's build's layout, its id and its banned characters ([`BuildOfConn`]).
+    fn layout_of(&self, conn: ConnId) -> BuildOfConn {
         match self.conns.get(&conn) {
-            Some(Conn { state: State::Online(o), .. }) => (
-                self.cfg.games.get(&o.client.game).layout.clone(),
-                (!o.client.game.is_empty()).then(|| o.client.game.clone()),
-            ),
-            _ => (None, None),
+            Some(Conn { state: State::Online(o), .. }) => {
+                let g = self.cfg.games.get(&o.client.game);
+                (
+                    self.hello_layout(g),
+                    (!o.client.game.is_empty()).then(|| o.client.game.clone()),
+                    g.banned_characters.clone(),
+                )
+            }
+            _ => (None, None, Vec::new()),
         }
+    }
+
+    /// A build's `hello-resp` layout: games.json's, and with auto L-cancel on in its Unranked
+    /// rules (Cobalt's), `autoLCancel` 1, which the game plays before a match has rules of its own
+    /// (the waiting room's practice match; before, it played P+'s, off, there). Off: nothing
+    /// added, as the game's own default is off.
+    fn hello_layout(&self, g: &crate::games::Game) -> Option<common::rooms::Layout> {
+        let mut layout = g.layout.clone();
+        if self.cfg.games.rules(g, Mode::Unranked, &self.cfg.rulesets).rules.auto_l_cancel {
+            layout.get_or_insert_with(Default::default).auto_l_cancel = Some([1.0]);
+        }
+        layout
     }
 
     /// Refuses a `hello`: `hello-resp {error}`, then the connection is closed.
@@ -2260,6 +2289,7 @@ impl Engine {
                 game_alive: false,
                 layout: None,
                 game: None,
+                banned_characters: Vec::new(),
             },
         );
         self.finish(out, conn);
@@ -7716,7 +7746,9 @@ mod tests {
             assert_eq!(g["type"], "get-ticket-resp");
             assert_eq!(g["stages"], cobalt);
             let rules: common::rules::MatchRules = serde_json::from_value(g["rules"].clone()).unwrap();
-            assert_eq!(rules, common::rules::MatchRules { pause: common::rules::Pause::Hold, ..Default::default() });
+            // (auto L-cancel on: Cobalt's default, board card 2026-12-09)
+            let hold = common::rules::Pause::Hold;
+            assert_eq!(rules, common::rules::MatchRules { pause: hold, auto_l_cancel: true, ..Default::default() });
         }
         // P+ named by its key pairs with the P+ that named nothing (a build before the field);
         // P+Ex plays P+'s stage lists.
@@ -7830,7 +7862,23 @@ mod tests {
         let m = matches(&out);
         assert_eq!((m.len(), m[0].game.as_str(), m[0].stages.len()), (1, "cobalt-1.35", 22));
         let rules: common::rules::MatchRules = serde_json::from_value(sent(&out, 3)[0]["rules"].clone()).unwrap();
-        assert_eq!(rules, common::rules::MatchRules::default());
+        assert_eq!(rules, common::rules::MatchRules { auto_l_cancel: true, ..Default::default() });
+    }
+
+    #[test]
+    fn a_builds_hello_resp_names_the_characters_it_does_not_play() {
+        let mut h = Harness::new(EngineConfig { rulesets: Rulesets::load(None).unwrap(), ..Default::default() });
+        let (a, b) = (user("AA#1", "alice"), user("BB#1", "bob"));
+        h.add(&a);
+        h.add(&b);
+        h.connect(1, 1);
+        h.connect(2, 2);
+        // REX's Metal Mario (games.json `bannedCharacters`); Cobalt bans nothing more.
+        let out = h.hello_of(1, &a, "rex_:747b3fc31200c2aea36293fa91b2c657");
+        assert_eq!(sent(&out, 1)[0]["game"], json!("rex-0.5"));
+        assert_eq!(sent(&out, 1)[0]["bannedCharacters"], json!([161]));
+        let out = h.hello_of(2, &b, COBALT);
+        assert!(sent(&out, 2)[0].get("bannedCharacters").is_none());
     }
 
     #[test]
@@ -7846,15 +7894,18 @@ mod tests {
         // A Cobalt game is told where its stage select has room for the turn line; P+'s is not
         // told anything (its own place).
         let out = h.hello_of(1, &a, COBALT);
-        // (Cobalt's own places on its screens, as numbers: games.json `layout`; and its id, which
-        // the game asks accounts for its player's Cobalt rank by)
+        // (Cobalt's own places on its screens, as numbers: games.json `layout`, with its auto
+        // L-cancel, on, for its waiting room; and its id, which the game asks accounts for its
+        // player's Cobalt rank by)
+        let resp = sent(&out, 1)[0].clone();
         assert_eq!(
-            sent(&out, 1)[0],
-            json!({"type": "hello-resp", "gameAlive": true, "game": "cobalt-1.35", "layout": {
-                "sssLine": [220.0, -137.0, 540.0, -177.0, 0.8], "cardPlates": [-22.6, 14.5, 4.3],
-                "cssBar": [-318.0, 330.0, 158.0, 378.0, -640.0, -395.0, 0.0, -905.0, -690.0, 95.0, -905.0, -690.0, 170.0, 1.0],
-                "cssText": [255.0, 255.0, 255.0, 1.0, 0.0]}})
+            (&resp["type"], &resp["gameAlive"], &resp["game"]),
+            (&json!("hello-resp"), &json!(true), &json!("cobalt-1.35"))
         );
+        let mut want = h.e.cfg.games.get("cobalt-1.35").layout.clone().unwrap();
+        assert!(want.sss_line.is_some() && want.auto_l_cancel.is_none(), "{want:?}");
+        want.auto_l_cancel = Some([1.0]);
+        assert_eq!(serde_json::from_value::<common::rooms::Layout>(resp["layout"].clone()).unwrap(), want);
         let out = h.hello_of(2, &b, "");
         assert_eq!(sent(&out, 2)[0], json!({"type": "hello-resp", "gameAlive": true}));
         h.hello_of(3, &c, COBALT);
@@ -7897,7 +7948,8 @@ mod tests {
         let out = h.ticket_of(12, &c, &code, 3, COBALT);
         let resp = sent(&out, 11).into_iter().find(|m| m["type"] == "get-ticket-resp").unwrap();
         assert_eq!(resp["stages"], json!([25, 33, 1, 46, 4, 9, 35, 12, 2, 30, 42, 6, 67, 71, 73, 29, 13, 28, 31, 5, 45, 3]));
-        assert_eq!(resp["rules"], serde_json::to_value(common::rules::MatchRules::default()).unwrap());
+        let direct = common::rules::MatchRules { auto_l_cancel: true, ..Default::default() };
+        assert_eq!(resp["rules"], serde_json::to_value(direct).unwrap());
         let rec = matches(&out);
         assert_eq!((rec.len(), rec[0].game.as_str(), rec[0].mode), (1, "cobalt-1.35", Mode::Teams));
     }

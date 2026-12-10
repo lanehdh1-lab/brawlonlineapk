@@ -49,14 +49,25 @@ constexpr size_t MAX_TASK_NAME_LEN = 64;
 constexpr size_t MAX_DATAGRAM = 1200;
 constexpr size_t FRAGMENT_HEADER = 1 + 4 + 1 + 1;
 constexpr size_t FRAGMENT_PIECE = MAX_DATAGRAM - FRAGMENT_HEADER;
-constexpr size_t MAX_FRAGMENTS = (MAX_CONTROL_SIZE + FRAGMENT_PIECE - 1) / FRAGMENT_PIECE;
+// Some paths lose even 1200-byte datagrams (bug report #574, 2026-12-10: from a Linux host in
+// Australia to a joiner in the UK at 370 ms, no piece of the host's state at the barrier came
+// through, nor its larger single messages on the stage select, while its pings and the joiner's
+// packets did; the joiner dropped the host 7.2 s later, game after game). To a player whose
+// state says it takes them ("sp"), control messages go in datagrams of at most SMALL_DATAGRAM:
+// 576 bytes, the datagram every IPv4 path must carry whole, less the IP and UDP headers. Builds
+// before take only MAX_DATAGRAM's pieces.
+constexpr size_t SMALL_DATAGRAM = 576 - 20 - 8;
+constexpr size_t SMALL_FRAGMENT_PIECE = SMALL_DATAGRAM - FRAGMENT_HEADER;
+constexpr size_t MAX_FRAGMENTS = (MAX_CONTROL_SIZE + SMALL_FRAGMENT_PIECE - 1) / SMALL_FRAGMENT_PIECE;
+static_assert(MAX_FRAGMENTS <= 32, "ControlReassembler keeps the pieces it has in a u32");
 // Sources (address and port) with a message in progress; the least recently heard is forgotten.
 constexpr size_t MAX_REASSEMBLY_SOURCES = 8;
 
 // The datagrams for one control message `text` (at most MAX_CONTROL_SIZE): one 'C' packet when
-// it fits in MAX_DATAGRAM, else its 'F' packets with message id `id`, from piece `first` (modulo
-// their number) on, round to the one before it.
-std::vector<std::vector<u8>> ControlDatagrams(std::string_view text, u32 id, size_t first = 0);
+// it fits in `max_datagram` (MAX_DATAGRAM or SMALL_DATAGRAM), else its 'F' packets with message
+// id `id`, from piece `first` (modulo their number) on, round to the one before it.
+std::vector<std::vector<u8>> ControlDatagrams(std::string_view text, u32 id, size_t first = 0,
+                                              size_t max_datagram = MAX_DATAGRAM);
 
 // GekkoNet sends several small messages a frame to each peer (the frame's inputs, an ack, the
 // checksum of a confirmed frame, a ping now and then), each its own 'G' datagram: about four a
@@ -77,8 +88,8 @@ bool AppendGekkoBundle(std::vector<u8>& bundle, const u8* msg, size_t size);
 std::optional<std::vector<std::vector<u8>>> SplitGekkoBundle(const u8* data, size_t size);
 
 // Puts 'F' packets back together, per source. Everything in a piece is checked: a malformed
-// piece is dropped, a piece of another message (id or count) than the one in progress from that
-// source starts over, and memory is bounded (MAX_REASSEMBLY_SOURCES messages of at most
+// piece is dropped, a piece of another message (id, count or piece size) than the one in progress
+// from that source starts over, and memory is bounded (MAX_REASSEMBLY_SOURCES messages of at most
 // MAX_CONTROL_SIZE).
 class ControlReassembler
 {
@@ -88,6 +99,8 @@ public:
   std::optional<std::string> Add(u64 source, const u8* data, size_t size);
   void Clear() { m_partials.clear(); }
   size_t InProgress() const { return m_partials.size(); }
+  // The message in progress from `source`, for logs: "id 7, pieces 4 of 5 (have 0x10)", or empty.
+  std::string ProgressText(u64 source) const;
 
 private:
   struct Partial
@@ -95,7 +108,8 @@ private:
     u64 source = 0;
     u32 id = 0;
     u8 count = 0;
-    u32 have = 0;  // bit i: piece i arrived
+    size_t piece = 0;  // the size of its pieces but the last (0: only the last has come)
+    u32 have = 0;      // bit i: piece i arrived
     u64 touched = 0;
     std::array<std::string, MAX_FRAGMENTS> pieces;
   };
@@ -401,6 +415,13 @@ std::vector<std::string> SetupKeyDiff(const std::vector<u8>& mine, const std::ve
 // players (5 bytes each in a team battle), the pad layouts, the set rule (then under stock control
 // each player's handicap), the hazard bit and the item switch. nullopt for a shorter key.
 std::optional<size_t> SetupKeyCodeMenuAt(const std::vector<u8>& key);
+
+// A setup key as SetupKey has made it since launcher 0.2.36 (and EmissaryRecomp 0.7.15): the init
+// block's flags (+0x03) with the damage-hidden bit (0x02) set and the set rule's +0xC (Brawl's
+// DAMAGE GAUGE, P+'s INPUT ASSIST) at 0, on every build. A replay recorded before that holds the
+// game's own values there (P+: flags 0x08); playback compares it in this form (bug report #573).
+// Shorter keys keep what they have.
+std::vector<u8> DamageGaugeSetupKey(std::vector<u8> key);
 
 // A Code Menu value line that holds this machine's own setting, which the game's codes copy into it
 // on their own, so the plugin's default does not stay in it online. vBrawl's and Cobalt's "Volume

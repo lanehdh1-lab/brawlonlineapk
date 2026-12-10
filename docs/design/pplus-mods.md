@@ -149,7 +149,7 @@ launcher never starts a mod in one (section 4).
   {"id": "pplus", "name": "Project+", "folder": "Project+"},
   {"id": "pex-1.8", "name": "Project+ Ex 1.8", "folder": "P+Ex", "codes": ["812d…", "1107…"]},
   {"id": "cobalt-1.34", "name": "Cobalt 1.34", "folder": "Cobalt", "codes": ["fe22…", "ee8a…"],
-   "layout": {"sssLine": [220, -137, 540, -177, 0.8], "cardPlates": [-22.6, 14.5, 4.3]},
+   "layout": {"sssLine": [276, -359, 596, -399, 0.8], "cardPlates": [-22.6, 14.5, 4.3]},
    "stageSelect": [1, 2, 3, …], "starters": [25, 33, 1, 46, 4], "counterpicks": [9, 35, 12, 2, 30],
    "rulesets": {"direct": {…}, "unranked": {…}}},
   {"id": "rex-0.5", "name": "REX 0.5", "folder": "rex_", "codes": ["747b…", "2ca7…"],
@@ -215,15 +215,25 @@ launcher never starts a mod in one (section 4).
   layout was a plugin change and a table change, and one number chose three tables.) The groups:
   - `sssLine` (x1, y1, x2, y2, scale): the stage select's turn line ("ANYONE: Everyone picks at
     once", a set's strikes and picks). P+'s is the header strip, on the "STAGE SELECT" line.
-    Cobalt's stage select draws the name of the stage under the cursor there (its own menu art,
-    not one of the stage select's 29 message windows), so its line is under the Cobalt logo,
-    between the two players' cards Ranked shows (until 2026-12-04 it was under the button legend
-    right of the preview, where Ranked's second card stands); REX's is the strip along the top
+    Cobalt's is in its header strip too, moved right of P+'s (x 276..596, y -359..-399), between
+    "STAGE SELECT" and "1 VERSUS", so a line as long as "ANYONE: Everyone picks at once" clears
+    both. Cobalt X's stage select has a big preview in the middle (the Cobalt logo with no stage
+    under the cursor, else the stage's picture with its name banner below it): from 2026-12-04 the
+    line was under the logo, which put it over the bottom of the stage's picture (board card,
+    2026-12-09), and before that it was under the button legend right of the preview, where
+    Ranked's second card stands. REX's is the strip along the top
     between BACK and "STAGE SELECT". vBrawl's stage select has no header strip: at P+'s place the
     line was white on its white art, under the "(X) STRIKE" the plugin draws above the stage
-    icons (board card, 2026-12-08). Its line is in the empty left third, between P1-P4 and the
-    two cards Ranked shows there, at scale 0.7 (x -320..140, y -262..-302), in `cssText`'s
-    colour (black).
+    icons (board card, 2026-12-08). Its line is in the white band along the top, above that
+    "(X) STRIKE", at scale 0.7 (x 240..700, y -408..-448), in `cssText`'s colour (black); from
+    2026-12-08 it was in the left third, over the top of Brawl's stage picture there (2026-12-09).
+    REX Raturdays had REX's numbers, which there put the line against the top edge of the
+    screen. Its header strip and the gap between its preview and its icon rows are no use: the
+    game draws its header art and the icons over this window, so the line does not show there.
+    It is in the left column, under P1-P4 and above the card Ranked shows beside the icon rows,
+    at scale 0.6 (x -887..-461, y 40..0; 2026-12-09); from 2026-12-09 it was over the bottom of
+    the stage's name banner. In this window y grows down the screen, about 2.25 pixels a unit at
+    2484x1440 at scale 0.8.
   - `cardPlates` (P1's plate's middle, the step to the next card's, half its width): on a room's
     character select, A on a card's name plate sits that player out, and the pencil beside it
     opens the name tags. P+'s card has the pencil in a strip left of the plate; Brawl's own card,
@@ -237,11 +247,15 @@ launcher never starts a mod in one (section 4).
   - `sssCards` (left x, y, right x, y, scale; 2026-12-07): Ranked's stage select cards, this
     player's on the left. P+'s stand left and right of its stage preview (-29.4 / 30, scale 0.92).
     REX's stage page runs the width of the screen, so there each card covered the grid's outer
-    columns; its cards are in the strips beside the grid at scale 0.52 (REX Raturdays has REX's
-    stage select, same numbers). vBrawl's strike page reaches the right card's place (its
-    Battlefield tile was under the card) and leaves the left third of the screen empty: both
-    cards stand there side by side at full size (-31.6 and -16.4, scale 0.92), this player's
-    on the left, about 60 px clear of the first stage tile.
+    columns; its cards are in the strips beside the grid at scale 0.52. REX Raturdays' stage
+    select is its own, nearer P+'s: two rows of five icons low in the middle under a wide stage
+    preview. Its cards are P+'s size and x (-29.4 / 30, scale 0.92), lowered to the icons'
+    middle (y -10), each beside its end of the rows (2026-12-09; REX's numbers put them small
+    at the screen's edges there). vBrawl's strike
+    page reaches the right card's place (its Battlefield tile was under the card) and leaves
+    the left third of the screen empty: both cards stand there side by side at full size
+    (-31.6 and -16.4, scale 0.92), this player's on the left, about 60 px clear of the first
+    stage tile.
     LAYOUT grew by this group from 0xD0 to 0xE4 bytes; Dolphin writes a group only into a
     LAYOUT that holds it, so an older plugin keeps P+'s place.
   - `cssText` (r, g, b, column, column text size; 2026-12-08): the room's own lines on the
@@ -272,6 +286,21 @@ launcher never starts a mod in one (section 4).
     per-stage hazard buttons for them (`game_stages.ts gameHazards`), and the room's STAGE SWITCH
     no hazards (Z does nothing, the legend leaves them out; `stage_switch.cpp`). LAYOUT grew from
     0xF8 to 0xFC bytes.
+  - `sssHint` (middle x, y, the button's height, in the stage select's units; 2026-12-09): where
+    the plugin draws P+'s "(X) STRIKE" while X strikes (`sss_strike_hint.cpp`). Without it, P+'s
+    rule: over the icons on a P+ v3.2 stage select without P+'s own legend (vBrawl), none on any
+    other. REX Raturdays' stage select (REX's older design) has no legend and its title block
+    sits where vBrawl's hint goes, so its entry puts the hint under that title in the top right,
+    where P+'s legend is: [27.6, 11.2, 3.2], in the build's text colour (`cssText`, white there).
+    LAYOUT grew from 0xFC to 0x108 bytes; an older Dolphin (or the recomp's core until its
+    bump) writes none, so the hint is not drawn there.
+  - `autoLCancel` ([1] on; 2026-12-10): not in this table. mm adds it to a build's `hello-resp`
+    layout when the build's Unranked rules have auto L-cancel on (Cobalt's; engine.rs
+    `hello_layout`). The waiting room's practice match is set up before any ticket, with no
+    rules from the server, so the plugin plays its built-in set there (`applyRules` without
+    SESSION rules), whose auto L-cancel was P+'s, off: Cobalt's matches had it on and its waiting
+    room off. That set now takes the build's (`g_autoLCancelDefault`). LAYOUT grew from 0x108 to
+    0x10C bytes; with an older Dolphin (or the recomp's core until its bump) the room stays off.
 - **Records.** `mm_matches.game` (`migrations/0054`; `0055` lets mm's own database role read it
   back with its recent matches after a restart) is the id, empty for P+. The match history
   carries it (`game`), the room list carries a mod room's id and name (`game`, `gameName`), and
@@ -373,6 +402,33 @@ All-Stars keep `data.cmnu`'s lines in place in `dnet.cmnu` (vBrawl's and PM Relo
 both); Brawl Minus and Legacy TE have no Code Menu. A Cobalt player on an older launcher still has
 the mechanics on, and nothing in the setup tells the two apart: a match between them desyncs once
 one of them is used. A Cobalt replay recorded before this plays back with them off.
+
+**The waiting room's stage** (`mods/room_stage.ts`, board card 2026-12-09). Unranked's and Ranked's
+waiting room is Brawl's own one-player match on stage kind `0x37` (Online Training), which P+'s
+stage files load as the card has it: `pf/stage/stageslot/37.asl` names a param for each held button
+(`Training`, `Training_L`, ...), each `stageinfo/<name>.param` (STEX) the stage file
+(`pf/stage/melee/STG<name>[_<substage>].pac`), module and tracklist. P+, REX 0.5 and Cobalt have
+the Training Room's files. REX Raturdays TE 1.2.0 took the stage out of its stage select and its
+files off the card but kept the ASL and the params (`TRAININGROOM`, `st_mansion.rel`): the room
+loaded no stage and was a black void. `roomStageFix` reads the source card and, when the room's
+`Training.param` names a stage file the card does not have (and it is not Brawl's own
+`ONLINETRAINING`, on the disc), gives the copy Hammer Express's param in place of each param the
+ASL names (Raturdays: six), as `installPluginOnSdCard`'s `files` beside the add-ons'. The room
+stays stage kind `0x37`, which Dolphin, EmissaryRecomp and the plugin know it by
+(`GameplayRollback.cpp` `IsWaitingRoom`), so nothing else changes; on such a card nothing else
+plays kind `0x37`, as its stage select has no Training Room. Nothing for a card without the ASL
+(vBrawl: the disc's Online Training) or without Hammer Express.
+
+**A random stage variant without its file** (`mods/stage_substages.ts`, bug report #559). A param
+whose operation type (+0x16) is random picks its substage with `randi(range)` (+0x17) from the
+suffixes at +0x2C each time the stage loads (`StageFiles.asm`). Cobalt X 1.35's
+`Shadow_Moses_R.param` lists six (`05_Mesa_Rex` last) and the card has five, so one load in six
+read no stage file: on Dolphin a match with no stage (everyone falls), on EmissaryRecomp a crash
+in the match's loading (guest function 0x800134C4). `substageFix` gives the copy the nearest
+variant before the missing one (else after it) under the missing one's name: the pick is the
+game's as before, so two fixed copies load the same file. Only for a stage with some of its
+variants on the card (REX Raturdays keeps params of stages it took off), never for Brawl's own
+stems with variants on the disc. Of the catalog's cards only Cobalt X's Shadow Moses needs it.
 
 With Settings > Game > "Play Project+ with: EmissaryRecomp", Cobalt, Project+ Ex and REX play in
 the recomp instead, as Play does (`_launchEmissary`): the same card copy as its `sd.raw`, the
@@ -526,8 +582,9 @@ queues and room clicks that start the game start the player's game of it in Othe
 plays there; "Add Cobalt 1.34 in Other Games to play it online." without one), and a click is handed
 to a running game only when it is the game the client is switched to (`handOffRefusedBy`); the
 leaderboard (named after the game) and the Ranked card on Play are that game's. A profile's rank (the
-profile, the hover card on a name) is Project+'s whatever the client is switched to, as the website's page and the
-sidebar's badge always were (board card, 2026-12-09).
+profile, the hover card on a name) does not follow the client's game: it is the game the player picked for their
+profile, Project+ until they pick, and the profile has every game's (docs/design/profiles.md §11); the website's page
+and the sidebar's badge are Project+'s.
 
 Each mod has a colour of its own in mm's table (`themeColor`, which mm does not use): the launcher
 takes it while switched to that game in place of the default (PM's blue), and a colour the player

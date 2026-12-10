@@ -59,14 +59,17 @@ static ImVec4 ARGBToImVec4(const u32 argb)
                 static_cast<float>((argb >> 24) & 0xFF) / 255.0f);
 }
 
-static float DrawMessage(int index, Message& msg, const ImVec2& position, int time_left)
+// `pivot`: the point of the message's box at `position` ((0, 0) its top-left corner, (1, 1) its
+// bottom-right).
+static float DrawMessage(int index, Message& msg, const ImVec2& position, int time_left,
+                         const ImVec2& pivot = ImVec2(0.0f, 0.0f))
 {
   // We have to provide a window name, and these shouldn't be duplicated.
   // So instead, we generate a name based on the number of messages drawn.
   const std::string window_name = fmt::format("osd_{}", index);
 
   // The size must be reset, otherwise the length of old messages could influence new ones.
-  ImGui::SetNextWindowPos(position);
+  ImGui::SetNextWindowPos(position, ImGuiCond_Always, pivot);
   ImGui::SetNextWindowSize(ImVec2(0.0f, 0.0f));
 
   // Gradually fade old messages away (except in their first frame)
@@ -170,6 +173,7 @@ void DrawMessages(float min_top)
 
   for (auto it = s_messages.begin(); it != s_messages.end();)
   {
+    const MessageType type = it->first;
     Message& msg = it->second;
     if (msg.should_discard)
     {
@@ -191,7 +195,16 @@ void DrawMessages(float min_top)
       ++it;
     }
 
-    if (draw_messages)
+    // Why the game stands still (MatchStartWait) goes in the bottom-right corner: the chat window,
+    // open by default, covers the top-left one where the others go.
+    if (draw_messages && type == MessageType::MatchStartWait)
+    {
+      const ImVec2 size = ImGui::GetIO().DisplaySize;
+      DrawMessage(index++, msg,
+                  ImVec2(size.x - LEFT_MARGIN * scale.x, size.y - TOP_MARGIN * scale.y),
+                  time_left, ImVec2(1.0f, 1.0f));
+    }
+    else if (draw_messages)
       current_y += DrawMessage(index++, msg, ImVec2(current_x, current_y), time_left);
   }
 }

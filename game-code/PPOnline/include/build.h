@@ -42,7 +42,8 @@ namespace Build {
     const int CSS_NONE = 0x28;
     const int CSS_RANDOM = 0x29;
     // Giga Bowser and Wario-Man: Final Smash forms in every build (P+ and P+Ex give them a
-    // character select slot, held shield on Bowser and Wario). Never locked in online.
+    // character select slot, held shield on Bowser and Wario). Never locked in online
+    // (bannedForm).
     const int KIND_GIGA_BOWSER = 0x2C;
     const int KIND_WARIOMAN = 0x2D;
     const int KIND_BOWSER = 0x0C;
@@ -56,11 +57,44 @@ namespace Build {
     int slotCount();
     // The gmCharacterKind a slot selects (the game's conversion, which P+ and BrawlEx hook).
     u8 charKindOf(int css);
-    // A slot whose own character is `kind`, else the slot that has it as its second one; -1 none.
+    // A slot whose own character is `kind` (the slot numbered `kind` if it is one, as BrawlEx
+    // numbers a fighter's own slot), else the slot that has it as its second one; -1 none.
     int cssOfKind(int kind);
     // A gmCharacterKind this build's character select can lock in: one of its slots has it, and
-    // it is not a Final Smash form. What another machine sends is checked with this.
+    // it is not a banned form (bannedForm). What another machine sends is checked with this.
     bool playableCharKind(int kind);
+    // The forms that are not played online in any mode: the Final Smash forms (Giga Bowser,
+    // Wario-Man) in every build, and the BrawlEx fighters that are such a form of a character,
+    // by P+Ex's kinds (REX's and Raturdays' L-loads; Cobalt has the same at the same kinds): Giga
+    // Dry Bowser, Super Sonic, Super Shadow, Brawl Meta Knight, Giant D.K., Mega Lucario, Mega
+    // Charizard X, Mega Mewtwo Y and Giant Jigglypuff (bug report #546's list, 2026-12-09); and
+    // what mm's games table bans on this build alone (BUILD's bannedKinds, which Dolphin writes:
+    // REX's Metal Mario; Raturdays plays its own, rebalanced one).
+    bool bannedForm(int kind);
+    // BrawlEx's sub-slots (P+Ex's "SlotsEX Rewrite", REX's and Raturdays' "L-Load variant"): a
+    // slot's table entry is four CSS ids, the slot itself and what L on the character select steps
+    // its panel to (muSelCharPlayerArea+0x1F0, Brawl's Pokémon Trainer field: 0-3). The CSS id the
+    // panel's sub-slot `sub` of slot `css` plays; `css` itself without one (or on a build without
+    // the code). The table is found on a character select only (it is read from the module's
+    // code); found once, it is kept (it is the codeset's own data).
+    int subSlotCss(int css, int sub);
+    // Whether slot `css` has a sub-slot other than itself.
+    bool hasSubSlots(int css);
+    // The slot whose sub-slot `css` is, and its index there (1-3); -1 when `css` is no slot's
+    // sub-slot (or is its own slot).
+    int subSlotBase(int css, int* sub);
+    // Brawl's own forms on one slot, as vBrawl's (Brawl's) character select has them (bug report
+    // #556): the CSS id a panel on `css` plays by its card, Sheik on Zelda's slot turned to Sheik,
+    // the Pokémon picked on Pokémon Trainer's (Charizard, Squirtle, Ivysaur); `css` itself
+    // otherwise, or on a build whose character select does not have Brawl's own code for it.
+    int cardForm(const u8* area, int css);
+    // Pokémon Trainer's slot with no Pokémon picked: the one the panel drew, as the game plays it.
+    int trainerPokemon(const u8* area, int css);
+    // Samus's slot as Zero Suit Samus while the panel's controller holds shield, Brawl's own check
+    // as the character select is left (P+ replaces it with its hold-shield code: never there).
+    int shieldForm(const u8* area, int css);
+    // The slot such a form sits on (Sheik Zelda's, ZSS Samus's, the Pokémon Trainer's); -1 none.
+    int formSlot(int css);
     // A character for a coin on RANDOM: one of those the build's own RANDOM draws from (BrawlEx's
     // random list; else the roster the character select shows), the game's RNG.
     int randomCss();

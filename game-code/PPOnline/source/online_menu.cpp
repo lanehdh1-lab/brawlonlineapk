@@ -437,7 +437,24 @@ namespace OnlineMenu {
         return (c >= 0 && c < Build::CSS_IDS && c != Build::CSS_NONE) ? c : -1;
     }
 
-    static int selectedChar() { return placedChar(playerArea()); }
+    // REX's and Raturdays' L-loads (Build::subSlotCss): L on the character select steps the panel
+    // through its slot's sub-slots (Metal Mario on Mario, Dark Pit on Pit...), +0x1F0, and the game
+    // plays that one. A placed coin's character is the sub-slot's own CSS id, unless that is a
+    // banned form (Super Sonic, Giga Bowser...: Build::bannedForm), which is played as the slot's
+    // own character, as P+'s hold-shield forms are (bug report #546: no L-load was ever played
+    // online, the lock-in took the slot). On Brawl's own character select (vBrawl) Zelda's and
+    // Pokémon Trainer's cards pick the form likewise: Sheik, or the Pokémon the Trainer starts
+    // with (Build::cardForm; bug report #556: Sheik was played as Zelda).
+    static int placedForm(const u8* area)
+    {
+        int css = placedChar(area);
+        if (css < 0) return css;
+        int form = Build::subSlotCss(css, *(const int*)(area + 0x1F0));
+        if (form != css && Build::playableCharKind(Build::charKindOf(form))) return form;
+        return Build::cardForm(area, css);
+    }
+
+    static int selectedChar() { return placedForm(playerArea()); }
 
     // P+'s "Hold Z for AltZ Characters, R/C for AltR Characters" (LegacyTE/AltCostume.asm, hook
     // 0x8068478C) reads the buttons of the player's controller when its CSS is left: Z AltZ, else R
@@ -471,14 +488,21 @@ namespace OnlineMenu {
     // Random is drawn here, so that the lock-in Dolphin sends is a real character, as Slippi
     // resolves random before it sends its selections. The draw is from what the build's own RANDOM
     // draws from (Build::randomCss), not from a list of P+'s: a mod's characters are in it.
+    // Pokémon Trainer's slot with no Pokémon picked on its card (Brawl's own character select)
+    // is the Pokémon the panel drew, as the game plays it (Build::trainerPokemon).
     static int resolveCss(int css)
     {
-        if (css != Build::CSS_RANDOM) return css;
+        if (css != Build::CSS_RANDOM) return Build::trainerPokemon(playerArea(), css);
         return Build::randomCss();
     }
     static u8 charKindOf(int css)
     {
         return Build::charKindOf(css);
+    }
+    // The character a placed coin shows the others before the lock-in (a room's, a 2v2 lobby's).
+    static u8 previewKind(int coin)
+    {
+        return charKindOf(coin == Build::CSS_RANDOM ? 0x00 : Build::trainerPokemon(playerArea(), coin));
     }
 
     // The hold-shield slots of Bowser and Wario (P+ 0x38 and 0x36; docs/brawl-memory-map.md):
@@ -726,9 +750,18 @@ namespace OnlineMenu {
     {
         int picked = selectedChar();
         int coin = lockChar();
+        // Brawl's own Samus played as ZSS: shield held on the START that locks in (vBrawl's
+        // character select does it as it is left, which the online one never is; bug report #556).
+        if (picked >= 0 && coin == picked) coin = picked = Build::shieldForm(playerArea(), picked);
         int css = resolveCss(coin);
         if (css < 0) return;
-        int costume = picked >= 0 ? selectedCostume() : s.lastCostume;
+        // A costume number of the character's list (bug report #575): an opponent's Charizard came
+        // with costume 16 of Charizard's 15, after two games of Game & Watch on 16. The CSS never
+        // shows one past the list, but the lock-in took it, and the match played costume file 00
+        // with an empty HUD portrait and "?" for each stock, the same look as the other player's
+        // Charizard on 00. Done here, not in the match setup: the setup key holds each player's
+        // costume file, so a replay from before plays as it was recorded.
+        int costume = OnlineMatch::listedCostume(charKindOf(css), (u8)(picked >= 0 ? selectedCostume() : s.lastCostume));
         int tag = picked >= 0 ? selectedTag() : s.lastTag;
         PPOM::PortValues pv;
         portValuesOf(tag, &pv);
@@ -1257,7 +1290,7 @@ namespace OnlineMenu {
     {
         int pad = panelPad(area);
         if (pad < 0 || nobodyPlaysHere()) return;
-        int css = placedChar(area);
+        int css = placedForm(area);
         if (css < 0) {
             s_coinAlt[slot] = 0;
             return;
@@ -1347,8 +1380,19 @@ namespace OnlineMenu {
             coin = 0x28;
             return;
         }
-        // A restricted roster can omit a previous choice. Shield forms share their base icon.
+        // A restricted roster can omit a previous choice. Shield forms share their base icon, and
+        // so do L-loads (the panel's initCharKind, which REX's SlotEx hooks, puts a sub-slot's CSS
+        // id back as its slot with that sub-slot, as the game's own way back from a match does).
         int icon = pick.css == 0x37 ? 0x10 : plainCss(pick.css);
+        if (pick.css != Build::CSS_RANDOM && !Build::rosterHas(task, icon)) {
+            const int subBase = Build::subSlotBase(icon, NULL);
+            if (subBase >= 0) icon = subBase;
+        }
+        // Brawl's forms on one slot (Sheik, ZSS, the Trainer's Pokémon) are on their slot's icon;
+        // the panel's initCharKind puts the form's coin back as that slot and its card.
+        if (pick.css != Build::CSS_RANDOM && !Build::rosterHas(task, icon) && Build::formSlot(icon) >= 0) {
+            icon = Build::formSlot(icon);
+        }
         if (pick.css != Build::CSS_RANDOM && !Build::rosterHas(task, icon)) {
             coin = Build::CSS_NONE;
             return;
@@ -1508,7 +1552,8 @@ namespace OnlineMenu {
     // auto L-cancel (+0xB), input assist (+0xC) and stock control (+5); the item frequency and
     // switches in the menu record, and the hazard switch. Without them (an older server), P+'s competitive set: the set rule's 16 bytes P+'s code writes, pause
     // only in Direct, item frequency 0 with P+'s default item switch, hazards off (the default
-    // since 2026-10-12, the user's). Either way hazards
+    // since 2026-10-12, the user's), auto L-cancel as the build's layout says (Cobalt on, the
+    // waiting room's; 2026-12-10). Either way hazards
     // also hold for Direct's loser's pick (its hazard toggle is not part of the setup the other
     // machine gets), and every other Code Menu line is at its default but its activation and
     // Autosave Replays, which are OFF (codeMenuOff). Written when the Wi-Fi sequence starts (in
@@ -1608,6 +1653,9 @@ namespace OnlineMenu {
         } else {
             for (int i = 0; i < PPOM::SPECIAL_ROWS; i++) r[SPECIAL_ROWS_AT + i] = 0;
             r[0xA] = (s.mode == PPOM::MODE_DIRECT) ? 1 : 0;   // m_allowPause
+            // Auto L-cancel: the build's (layout.h; Cobalt's on), which its matches play too. This
+            // is what the waiting room plays: it is set up from here, before any ticket's rules.
+            r[0xB] = g_autoLCancelDefault ? 1 : 0;
             m[0] = 0;                                          // item frequency: none
             memcpy(m + ITEM_SWITCH, PPLUS_ITEM_SWITCH, sizeof(PPLUS_ITEM_SWITCH));
             if (st) st[HAZARD] = 1;                            // hazards off
@@ -3972,7 +4020,7 @@ namespace OnlineMenu {
             return;
         }
         int coin = plainCss(c);
-        u8 kind = charKindOf(coin == 0x29 ? 0x00 : coin);
+        u8 kind = previewKind(coin);
         PPOM::writeLockIn(false, (u8)coin, kind, (u8)selectedCostume(), 0xFFFF, 0, (u8)roomGame(), NULL, s.startPad);
     }
 
@@ -3996,7 +4044,7 @@ namespace OnlineMenu {
                 PPOM::writeLockIn(false, 0xFF, 0xFF, 0, 0xFFFF, 0, 0, NULL, s.startPad);
             } else {
                 int coin = plainCss(c);
-                u8 kind = charKindOf(coin == 0x29 ? 0x00 : coin);
+                u8 kind = previewKind(coin);
                 PPOM::writeLockIn(false, (u8)coin, kind, (u8)selectedCostume(), 0xFFFF, 0, (u8)game, NULL, s.startPad);
             }
         }
@@ -4271,9 +4319,14 @@ namespace OnlineMenu {
             // Neither L nor R switches anything with the hand on the player box: there they step
             // the player's colour (P+'s slot colours, 2026-10-20), and a host changing colour went
             // through FFA / TEAMS and Public / Private with it (a player's report, 2026-10-21).
+            // Nor does L on a build whose L steps the panel's character to its L-loads (REX,
+            // Raturdays: placedForm) while the panel's character has some: a host stepping Mario
+            // to Metal Mario would make the room private too. ITEM with A still switches it.
             bool teamsSwitch = false;
             const bool colourBox = RoomCss::handOnMyPlayerBox();
-            bool publicSwitch = (pressed & BTN_L) && !colourBox;
+            u8* area = playerArea();
+            const bool lLoad = area && Build::hasSubSlots(*(const int*)(area + 0x1B8));
+            bool publicSwitch = (pressed & BTN_L) && !colourBox && !lLoad;
             if ((pressed & BTN_R) && host && waiting && !colourBox) s.roomRHeld = true;
             if (s.roomRHeld && (pressed & BTN_START)) s.roomRHeld = false;
             if (s.roomRHeld && !(held & BTN_R) && !(pressed & BTN_R)) {

@@ -613,6 +613,16 @@ TEST(RoomMessages, OtherMessages)
   m = Parse(R"({"type": "hello-resp", "layout": {"hazards": [1]}})");
   EXPECT_EQ(m.layout.set, L::HAZARDS);
   EXPECT_FLOAT_EQ(m.layout.values[L::HAZARDS_AT], 1.0f);
+  // Where the stage select's "(X) STRIKE" goes (2026-12-09).
+  m = Parse(R"({"type": "hello-resp", "layout": {"sssHint": [27.5, 16, 2.5]}})");
+  EXPECT_EQ(m.layout.set, L::SSS_HINT);
+  EXPECT_FLOAT_EQ(m.layout.values[L::SSS_HINT_AT], 27.5f);
+  EXPECT_FLOAT_EQ(m.layout.values[L::SSS_HINT_AT + 2], 2.5f);
+  EXPECT_EQ(Parse(R"({"type": "hello-resp", "layout": {"sssHint": [1, 2]}})").layout.set, 0u);
+  // The build's auto L-cancel before a match has its rules (the waiting room; 2026-12-10).
+  m = Parse(R"({"type": "hello-resp", "layout": {"autoLCancel": [1]}})");
+  EXPECT_EQ(m.layout.set, L::AUTO_L_CANCEL);
+  EXPECT_FLOAT_EQ(m.layout.values[L::AUTO_L_CANCEL_AT], 1.0f);
   m = Parse(R"({"type": "hello-resp", "error": "Update to 0.2.1 to play online.", "latestVersion": "0.2.1"})");
   EXPECT_EQ(m.error, "Update to 0.2.1 to play online.");
   EXPECT_EQ(m.latest_version, "0.2.1");
@@ -646,6 +656,21 @@ TEST(RoomMessages, OtherMessages)
 
 // SIT OUT and the stage pickers (the user's, 2026-10-18): the server says who sits out, who picks
 // the next stage, and which slots play a starting game and who hosts it.
+TEST(RoomMessages, BannedCharacters)
+{
+  // The characters the build does not play online (mm's games table, `bannedCharacters`), as bits.
+  Message m = Parse(R"({"type": "hello-resp", "bannedCharacters": [161, 0, 254]})");
+  EXPECT_EQ(m.banned_kinds[0xA1 >> 3], 1u << (0xA1 & 7));
+  EXPECT_EQ(m.banned_kinds[0], 1u);
+  EXPECT_EQ(m.banned_kinds[31], 0x40u);
+  // none from an mm without them; what is no kind is skipped
+  EXPECT_EQ(Parse(R"({"type": "hello-resp"})").banned_kinds, Online::GameBuild::BannedKinds{});
+  m = Parse(R"({"type": "hello-resp", "bannedCharacters": [255, -1, 1.5, "3", 300, 8]})");
+  Online::GameBuild::BannedKinds want{};
+  want[1] = 1;
+  EXPECT_EQ(m.banned_kinds, want);
+}
+
 TEST(RoomMessages, Watch)
 {
   const Message m = Parse(Replace(STATE, R"("costume": 3, "inGame": false)",

@@ -967,9 +967,23 @@ already running stops.
 
 **Checked:** `pad.cpp` and `brawl_online_core.cpp` compile with the build's flags. The exe was not built or run.
 
-**Not fixed, same cause:** in an online match the plugin's other rule (only this player's port, sent to their
-controller) does not run in the recomp either. So a recomp player at P2 whose controller is in port 1 likely feels
-P1's rumble, and none of their own (the 2026-10-20 report `test_online_rumble.py` covers in Dolphin). Not tested.
+**Same cause, the online match (bug report #536, 2026-12-09):** the plugin's other rule (only this player's port,
+sent to their controller) did not run in the recomp either. A player whose friend had a second controller plugged
+into the player's port number on the friend's recomp felt nothing, but that controller rumbled whenever the player
+was hit; a recomp player at P2 on controller port 1 got P1's rumble and none of their own (the 2026-10-20 report
+`test_online_rumble.py` covers in Dolphin).
+
+**Fixed (recomp windows-build 99fc357, core `Gprb::SetMotorRoute`):** the core keeps the rule's route. A network
+session's start sets it (in-game port `local_slot` to the controller `local_pad`); after the session's end it holds
+until the match scene ends, as the plugin's does from `tickMatch` until `offMatch`. `PAD__ControlMotor_HLE` asks
+`Gprb::MotorPadOf(chan)` (over the bridge's `CoreMotorPad`): outside a match the port itself, in one the player's
+own controller for their own port and nothing for any other (a Wii Remote player's GameCube ports rumble nothing;
+`WPADControlMotor` is a native no-op here anyway). When the route changes, all four motors stop first, as the
+plugin's `setRumblePorts` does. Dolphin does not use the route: the plugin already maps its commands, and mapping
+them twice would drop the player's own.
+
+**Checked:** the changed core and runtime files compile with the build's flags. The exe was not built or run, and
+nothing measured a motor in the recomp (its harness has no `rumble_status`).
 
 ## 36. First time settings (2026-12-04)
 
@@ -1224,3 +1238,163 @@ file the cache never held (on an SSD, no measurable change per frame, card 1036)
 Not done: the Config.toml write stays on the game's thread (on a PC that pages, anything there can stall);
 the launcher does not tell a player that the PC is short of memory. Checked: dvd.cpp compiles with the release's flags;
 no recomp build or run of the fix. Takes the next EmissaryRecomp release.
+
+## 44. Cobalt's matches without music (board card 1485, 2026-12-09)
+
+Cobalt X 1.35 on v0.7.15 played no song in any match, offline as online, nor in the waiting room; the menus had
+music and the sound effects played. Not the recomp's sound: the song's StrmSound was prepared and never got its
+start (`+0x64` stayed 0), because sora_melee's song task waited `0xCCCC` frames (about 14.5 minutes) before
+starting it. The wait is `fn_800791F0`'s return value, which Cobalt's codeset makes a read of the u16 0x1024 bytes
+below the song manager's song table (Project+ Ex's CustomEnding hook and P+'s My Music both patch that function, and
+the hook wins). That memory belongs to another object. On Dolphin it held zeros during a match; on the recomp, whose
+MEM2 heap is laid out differently, it held that object's unwritten `0xCC` padding. The plugin now makes the hook
+return My Music's address, so the delay is the tracklist's own on both engines (`docs/game-code.md`, "A match's song
+waited on memory 4 KiB below the song table"; `game-code/PPOnline/source/bgm_start_delay.cpp`). No recomp change.
+
+Ways of looking that served here: `BRAWL_INTERPRET=<lo>-<hi>` plus `BRAWL_TRACE_PC` on functions a mod does not patch
+(the music's StrmSound came from `PrepareStrmImpl` 0x801C9F9C's r4, the task from the prepare's caller), a harness
+thread polling the sound object every 4 ms across the match start, and the same probe on Dolphin for the values
+that differ. Cobalt's IdleAudioFade counter (0x805A7400, its hook at 0x801BCE60 in `BasicSound::Update`) only
+advances in the update of a started sound whose fade is done, so with idle fighters and no song it stands still.
+
+## 45. REX's Sceptile: the down special drew giant polygons over the screen (bug report #551, 2026-12-09)
+
+Prod launcher 0.2.36, v0.7.15. About half a second after Sceptile's down special in REX, huge green polygons
+covered part of the screen, then brown ones, for about two seconds; Dolphin draws a small sprout that grows leaves
+behind Sceptile and withers. The move plants `WpnJukainSeed`, whose model's stem (`sporut1m_shape`) is a skinned
+shape with 18 position matrices in one palette: its primitive list loads them with `GX_LOAD_INDX_A` into XF rows 0,
+3, ..., 51 (and their normal matrices to 0x400 + 9k), and its vertices' `PNMTXIDX` run 0..51. Nintendo's tools stop
+at ten (rows 0..27, `GX_PNMTX0..9`), but XF matrix memory is one bank of 64 rows and the hardware takes a position
+matrix from any of them. Aurora kept rows 30..59 as texture matrices only: the loads landed in `texMtxs`, but a
+shader with per-vertex indices had `postex_mtx[10]` and `nrm_mtx[10]`, so `postex_mtx[in_pnmtxidx]` for 30..51 read
+past the array (whatever the uniform held next). The game side was right: the seed's bone matrices, read from memory
+during the artifact, were sane and matched Dolphin's.
+
+Fixed in recomp windows-build 18dab65 (aurora `lib/gx`): `GXState::pnMtxTexRows` is set by an indexed position matrix load
+into rows 30..59 and cleared by one into row 0 (a g3d palette loads from row 0 up, so the next skinned shape clears
+it); while it is set, a draw with per-vertex indices gets `ShaderConfig::pnMtxTexRows` (a spare bit, the struct and the
+saved pipeline configurations unchanged), whose shader has all twenty slots in both arrays. The normal matrices loaded
+at 0x45A..0x4B3 for those rows are kept (`texRowNrmMtxs`); the console's normal memory ends at 0x45F, so there (and in
+Dolphin) those vertices light with other rows' normals, here with their own. Every other draw builds the same
+pipeline and uniform as before. Limits: position matrices put in rows 30+ by direct XF writes
+(`GXLoadPosMtxImm` with such an id) do not set the flag; frame interpolation glides only slots 0..9 (slots 10..19 show
+the frame's own matrices).
+
+Checked on a dev build of the fix (staging's build with the changed aurora objects): the down special on Final
+Destination draws the sprout as Dolphin does, frames 20-120 after the press, with interpolation off and on. Takes the
+next EmissaryRecomp release.
+
+Ways of looking that served here: the model instance's address is the same on both engines (look for the ResMdl's
+address in MEM1), so its world and view matrix arrays compare directly between a Dolphin and a recomp run; the
+draw dump (`AURORA_DRAW_DUMP`) shows which draws a frame gains; parsing the MDL0 object's primitive list gives its
+matrix loads and per-vertex indices.
+
+## 46. Interpolate drew jumps half way: the waiting room's banner and Yoshi's Island's birds (bug report #561, 2026-12-09)
+
+Prod launcher 0.2.36, v0.7.15, Interpolate at 120 frames a second. The reporter saw the waiting room's search line
+flash in the middle of the screen once it had scrolled off, and Yoshi's Island's background birds flicker. Interpolate
+draws each matched draw at the pose between the two last game frames and kept the newest pose only for a move over
+1500 units in one frame. The banner's text scrolls left about 0.008 of the screen a frame and then goes back 127 units,
+past the right edge, so the in-between frame drew the whole line in the middle for one picture. Each bird (depth ~715)
+stands still and then starts its flight about 170 units away, so a bird showed for one picture where it never is.
+Predict already held such draws (`predict_jumps`, made for the character select's hover outline), Interpolate did not.
+
+Fixed in recomp windows-build 3228ff8 (branch `brawlonline/bug561` bc4fc14, aurora `lib/gx/frame_interpolation.cpp`):
+Interpolate measures each coupled unit's step on screen as Predict does, and a unit that moves over 0.2 (a tenth of the
+screen's width) and over 4 times its step of the frame before keeps the newest pose in the inserted frames
+(`interpolate_jumps`). Predict is unchanged. The `[vi] frames:` line counts the draws held (`jumps held N draws`);
+`AURORA_INTERPOLATE_JUMP_LOG=1` logs each one with its step.
+
+Checked with the harness (`harness/tests/test_scratch_b561.py`, not committed: the waiting room after an Unranked
+search, and a local Mario vs Kirby match on Yoshi's Island), Interpolate 120, the window recorded with ffmpeg's
+gfxcapture at up to 240 pictures a second: v0.7.15 drew the banner line in the middle 4 times in 25 s, the fix 0 times
+in 40 s; on Yoshi's Island v0.7.15 drew a bird that is in neither neighbouring picture 91 times in 40 s, the fix none.
+Takes the next EmissaryRecomp release.
+
+## 47. Android: EmissaryRecomp closed 2 s after it started (bug report #565, 2026-12-10)
+
+The Android app (KittenBrix's fork, its own release android-v0.7.15) on a Samsung SM-A156M, Android 16, Mali-G57. Its
+Emissary closed about 2 s after it started, twice; its Dolphin played. The logcat had a SIGTRAP (TRAP_BRKPT) on the SDL
+thread in the downloaded `lib/libmain.so`; that release's library symbolizes the frames (`llvm-symbolizer --obj`) to
+`File::GetSysDirectory` < `BrawlOnlineBridge::CoreUiStart` < `CoreStart` < `BrawlOnlineCore::Start` < `RuntimeMain`.
+
+Recomp d6e95c4 (v0.7.14, the game switch card) has `CoreUiStart` read `File::GetSysDirectory()` for Emissary's mask.
+`CoreStart` called `CoreUiStart` before `BrawlOnline::InitCompat`, and on Android `InitCompat` is where the Sys folder is
+named: the fork's core patch (`tools/android/brawl-online-core-android.patch`) calls `File::SetSysDirectory` there from
+`BRAWL_ONLINE_SYS_DIR`, which the app's `Online.java` sets. Dolphin's `GetSysDirectory` keeps its first answer, and on
+Android it asserts that the folder was set, so the first call ended the program. Desktop builds find Sys beside the
+executable, so nothing changed for them. Every start of the Android build since v0.7.14 makes this call.
+
+Fixed in recomp windows-build 730c94c: `InitCompat` runs before `CoreUiStart`. It adds no on-screen message, so the
+UI hooks are still in place before the first one. Not run on a phone here; the Android build has to take it in (the
+fork merges windows-build), and so does the next EmissaryRecomp release.
+
+The same report's room join was refused by mm with "That room plays another game." The friend's room ran another
+build, and the Android launcher cannot switch games yet: its shim answers `gameSwitchRequest` with "Not available on
+Android yet", and it logs that once a second while signed in.
+
+## 48. REX: a crash in a match = a load through a null pointer read low memory (bug report #571, 2026-12-10)
+
+Prod launcher 0.2.39, v0.7.16, REX Raturdays room set, Green Hill Zone, Fierce Deity against Master Chief (both players
+on EmissaryRecomp). About 4 min (frame ~15,400) into the game the recomp died: `exception 0xc0000005 ... (read
+0x1d964829ea3)`, `guest pc 8005f814 lr 8005fb44 ctr 80026420`, r3 = 0x5D1C9EA3, r4 = 2, r0 = 0x80, r12 = 0. The
+faulting address is in no module (compiled code of the JIT): `fn_8005F814` (an effect manager function) runs in the
+interpreter because REX's codes put hooks at 0x8005FB1C and 0x8005FB44 (the console.log's `code at 0x8005FB1C changed:
+function 0x8005F814 now runs in the interpreter`).
+
+The hook at 0x8005FB44 (`C205FB44` in REX's GCT) runs when the byte at r13-0x42C0 is 0x80. It takes the effect handle
+`*(r1+0x2C)` into r12 and, for i = 0..2, loads an object from `r12 + 8`, `0x10` and `0x18`; for each one not null it
+makes two virtual calls (vtable +0x28, +0x1C). The handle is 0 when the effect was not made (`fn_80064398` fills it).
+On Dolphin, which maps nothing below 0x80000000 for a Wii title with translation on, the three loads read 0 ("Invalid
+read from ...") and the hook does nothing. The lean window masks every address with 0x3FFFFFFF, so the recomp read
+MEM1's low memory: 0x80000008 and 0x80000010 are 0, but 0x80000018 is the disc's Wii magic word 0x5D1C9EA3, so the
+third pass took it as an object and `lwz r8,0(r3)` read 0x5D1C9EA3 (no backing) and crashed. The opponent's recomp left
+mm 9 s later with no game report either.
+
+Fixed in recomp windows-build aa9eaad (457c28d): every guest load of the interpreter and the JIT,
+where mod code and every function a mod patches run, reads 0 below 0x80000000 (`GuestLoadUnmapped` and the
+`GuestLoad*` / `GuestPsqL` helpers in `runtime/src/ppc_interpreter_internal.h`; in `jit_x64_mem.cpp` each load tests the
+effective address's top bit and writes 0 in cold code: integer loads, lmw, lfs/lfd, psq_l through its shim). Translated
+code keeps its masked loads (the game's own code, where Dolphin logs no such read). That completes §42's stores: a
+store below 0x80000000 is still only dropped on the checked path (MEM1's first page, flagged pages).
+
+Tests: since §42 the JIT memory tests crashed in their store-group stage (a group at 0x7FFFFFF0 has
+its stores dropped, then loaded 0x7FFFFFF8, which has no backing); they pass now, with the coverage check updated
+for the slow paths §42 made go on in MEM1's first page, and the frame tests no longer put a stack below 0x80000000
+(it reads back 0, as on Dolphin). New stage `loads below 0x80000000`: every load form at 0x8, 0x18, 0xFFC, MEM1's and
+MEM2's physical views and 0x7FFFFFF0, against the same load of zero bytes, in both engines.
+
+Checked: the runtime's interpreter and JIT test programs on Windows (memory, differential in five configurations,
+interpreter call forms, float, integer, generic, branch: all pass); a full build of the fix (core lock 6e129679c, no
+code variants) in the harness's `test_unranked_crossplay`, against a recomp (2 games, 3,996 checksums) and against a
+Dolphin (2 games, 10,759 checksums), 0 mismatches. Not reproduced: the crash itself (it needs the effect not to be made
+while the hook's byte is 0x80, in a REX match).
+
+Takes the next EmissaryRecomp release. Players on older recomps still crash there; nothing changes for Dolphin.
+
+## 49. REX Raturdays: a match closed with "Uniform size exceeds maximum" (bug report #579, 2026-12-10)
+
+Prod launcher 0.2.39, v0.7.16, REX Raturdays room set, Mach Rider against Sceptile on Green Hill Zone. Twice in the
+player's logs the recomp ended a game with `[aurora::gx] Uniform size exceeds maximum: 3936 > 3840` and `FATAL abort
+signal 22`; the player tied it to Mach Rider's up special catching the ledge.
+
+The cause is §45's fix (recomp 18dab65, first shipped in v0.7.16). A draw with per-vertex matrix indices made while
+`GXState::pnMtxTexRows` is set gets all twenty slots in both `postex_mtx` and `nrm_mtx` (40 matrices, 1920 bytes). When
+that draw is also lit (eight lights, 656 bytes) and a texgen has a dual-texture post matrix, which adds the whole
+`postmtx` array (20 matrices, 960 bytes), its uniform block passes aurora's `MaxUniformSize` (3840), and
+`build_shader_info` treats that as fatal. The cap is real: SDL's Vulkan backend binds each uniform block as a 4096-byte
+window.
+
+Fixed in recomp windows-build a227f3c (aurora `lib/gx`): a shader whose block would pass the cap gets
+`ShaderInfo::compactPTTexMtx`; its `postmtx` holds only the post matrices its texgens name, in slot order, each texgen
+reads its rank there, and `build_uniform` uploads the same ones. The largest block such a shader can have is exactly
+3840 bytes (a `static_assert` adds up every part). Every shader that fits keeps the whole array, so its code, its SPIR-V
+and players' cached pipelines are unchanged.
+
+Checked with the player's replay of the game (its recording ends 3 s before the crash, so the replay alone plays
+through on any build) and test builds that set the rows-30+ layout on every draw with per-vertex indices: stock aurora
+aborted 6 s in (`3872 > 3840`); with the fix all 2,159 frames played with no checksum mismatch, 26 shaders took the
+compact array (2960-3168 bytes), and frame 600 is pixel-identical to an unforced run's.
+
+Takes the next EmissaryRecomp release. v0.7.16 players can still hit it in REX matches whenever a palette that reaches
+rows 30+ (Sceptile's down special is one) meets such a draw; nothing changes for Dolphin.

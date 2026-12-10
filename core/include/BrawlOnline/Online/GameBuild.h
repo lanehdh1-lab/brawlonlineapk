@@ -54,14 +54,18 @@ bool ReadyForHello(bool no_plugin, int wait_seconds = HELLO_WAIT_SECONDS);
 // cards (5; 2026-12-07, after the 0xD0 bytes an older plugin's LAYOUT has), the room's lines'
 // colour and column on the character select (5; 2026-12-08, after the 0xE4 bytes of the one
 // before), what the build's stages do with hazards (1: 0 P+'s per-stage switch, 1 none; 2026-12-08,
-// after the 0xF8 bytes).
+// after the 0xF8 bytes), where the stage select's "(X) STRIKE" goes (3: its middle x, y and the
+// button's height; 2026-12-09, after the 0xFC bytes), whether the build plays auto L-cancel
+// before a match has its rules (1: 1 on, 0 off; mm's, from the build's Unranked rules: the waiting
+// room; 2026-12-10, after the 0x108 bytes).
 struct Layout
 {
   static constexpr u32 SSS_LINE = 1, CARD_PLATES = 2, CSS_BAR = 4, CSS_BUTTONS = 8, SSS_CARDS = 16,
-                       CSS_TEXT = 32, HAZARDS = 64;
+                       CSS_TEXT = 32, HAZARDS = 64, SSS_HINT = 128, AUTO_L_CANCEL = 256;
   static constexpr size_t SSS_LINE_AT = 0, CARD_PLATES_AT = 5, CSS_BAR_AT = 8, CSS_BUTTONS_AT = 22,
-                          SSS_CARDS_AT = 50, CSS_TEXT_AT = 55, HAZARDS_AT = 60;
-  static constexpr size_t VALUES = 61;
+                          SSS_CARDS_AT = 50, CSS_TEXT_AT = 55, HAZARDS_AT = 60,
+                          SSS_HINT_AT = 61, AUTO_L_CANCEL_AT = 64;
+  static constexpr size_t VALUES = 65;
   u32 set = 0;
   std::array<float, VALUES> values{};
   bool operator==(const Layout&) const = default;
@@ -70,6 +74,16 @@ struct Layout
 void SetLayout(const Layout& layout);
 // The layout and a serial that changes whenever it does (never 0).
 Layout GetLayout(u32* serial);
+
+// The characters this build does not play online, past those the plugin refuses on every build
+// (mm's games table, `bannedCharacters`, in the hello-resp: REX's Metal Mario): a bit per
+// gmCharacterKind (bit kind & 7 of byte kind >> 3). GameBridge writes them into the plugin's
+// BUILD (`bannedKinds`), whose character select then plays the slot's own character for such an
+// L-load and refuses one from another machine.
+using BannedKinds = std::array<u8, 32>;
+void SetBannedKinds(const BannedKinds& kinds);
+// The banned kinds and a serial that changes whenever they do (never 0).
+BannedKinds GetBannedKinds(u32* serial);
 
 // The key of a build (pure): "<folder>:<32 hex digits>", the digits from the SHA-256 of
 // "boot=<sha256>\n" and "<NAME>=<sha256>\n" per codeset in CODESETS' order ("-" for a file that

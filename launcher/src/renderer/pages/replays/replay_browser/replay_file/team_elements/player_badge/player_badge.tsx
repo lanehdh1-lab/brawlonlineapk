@@ -3,11 +3,13 @@ import styled from "@emotion/styled";
 import React from "react";
 
 import { getColor } from "@/lib/player_colors";
-import { getCharacterIcon } from "@/lib/utils";
+import { RecordingStockIcon, useRecordingCharacterIcon } from "@/pages/replays/replay_games";
 
 type CommonPlayerBadgeProps = {
   characterId?: number;
   characterColor?: number;
+  /** The recording's build (replay_format.ts `gameBuild`): a mod's own fighter shows the game's picture. */
+  gameBuild?: string | null;
   port: number;
   teamId?: number;
   isWinner?: boolean;
@@ -27,10 +29,9 @@ const BadgeContainer = styled.div<{ color: string; isWinner: boolean }>`
   ${(p) => (p.isWinner ? `box-shadow: 0px 0px 10px var(--accent-primary);` : "")}
 `;
 
-const CharIcon = styled.img`
+const CharIcon = styled(RecordingStockIcon)`
   position: absolute;
   left: 0;
-  width: 24px;
   margin-left: -12px;
 `;
 
@@ -70,14 +71,15 @@ const InternalPlayerBadge = ({
   characterId,
   teamId,
   isWinner,
+  gameBuild,
   children,
 }: React.PropsWithChildren<CommonPlayerBadgeProps>) => {
-  const charIcon = getCharacterIcon(characterId, characterColor);
+  const charIcon = useRecordingCharacterIcon(gameBuild)(characterId, characterColor);
   const color = getColor(port, teamId);
 
   return (
     <BadgeContainer color={color} isWinner={!!isWinner}>
-      <CharIcon src={charIcon} />
+      <CharIcon stock={charIcon} size={24} />
       <BadgeContent>{children}</BadgeContent>
       {isWinner && (
         <CrownContainer>

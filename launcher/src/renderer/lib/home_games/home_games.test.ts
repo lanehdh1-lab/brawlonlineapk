@@ -1,9 +1,10 @@
+import type { RoomList } from "@accounts/types";
 import { describe, expect, it } from "vitest";
 
 import type { GameItem } from "@/pages/home/mods/game_items";
 import { playableHere } from "@/pages/home/mods/game_items";
 
-import { chipLabel, gameCaps, onlineGameOf } from "./home_game";
+import { chipLabel, chipPlayers, gameCaps, onlineGameOf } from "./home_game";
 import {
   chipOrderKey,
   inSavedOrder,
@@ -96,6 +97,42 @@ describe("game chips", () => {
   });
 });
 
+describe("a chip's players", () => {
+  const counts = (u: number, r: number, t: number, pu: number, pr: number, pt: number) => ({
+    queues: { unranked: u, ranked: r, twos: t },
+    playing: { unranked: pu, ranked: pr, twos: pt },
+  });
+  const list = {
+    byGame: { "rex-0.5": counts(1, 0, 0, 2, 0, 0), pplus: counts(3, 1, 2, 4, 2, 4) },
+    rooms: [
+      { players: 2, game: "rex-0.5" },
+      { players: 3, game: null },
+      { players: 4, game: "cobalt-1.35" },
+    ] as RoomList["rooms"],
+  };
+
+  it("are its Play rows' players and its rooms' players: Unranked, Ranked and 2v2, searching and in a match", () => {
+    // REX: 1 searching and 2 in a match (Unranked), and its room's 2.
+    expect(chipPlayers(catalog("rex"), list)).toBe(5);
+    // Project+: none, whatever its counts and rooms.
+    expect(chipPlayers(item("p", { pplus: true, inGame: 2 }), list)).toBe(0);
+    // Nothing from mm yet: none.
+    expect(chipPlayers(catalog("rex"))).toBe(0);
+    // A game mm has no counts or rooms for: none.
+    expect(chipPlayers(catalog("cobalt"), list)).toBe(0);
+    // A machine game: no searches of mm's, so none (its lobbies do not count).
+    expect(chipPlayers(item("kart", { inQueue: 1, inGame: 3 }), list)).toBe(0);
+  });
+
+  it("count a game's rooms without searches, but not Other Games' lobbies", () => {
+    const rooms = [
+      { players: 3, game: "rex-0.5" },
+      { players: 2, game: "rex-0.5", lobby: true },
+    ] as RoomList["rooms"];
+    expect(chipPlayers(catalog("rex"), { rooms })).toBe(3);
+  });
+});
+
 describe("whether a game plays from this computer", () => {
   it("is Project+ always, else a game whose files are here, whole and of the catalog's release", () => {
     const build = {} as NonNullable<GameItem["build"]>;
@@ -153,5 +190,17 @@ describe("Launch's and Create room's games", () => {
     expect(useGameChips.getState().launchGame).toBe("catalog:cobalt-x");
     expect(localStorage.getItem(LAUNCH_GAME_KEY)).toBe("catalog:cobalt-x");
     expect(localStorage.getItem(ROOM_GAME_KEY)).toBe("catalog:rex");
+  });
+
+  it("Create room's pick is cleared by a change of the ticks, Launch's is not", () => {
+    useGameChips.getState().setLaunchGame("catalog:cobalt-x");
+    useGameChips.getState().setRoomGame("catalog:rex");
+    useGameChips.getState().setTicked(["catalog:vbrawl"]);
+    expect(useGameChips.getState().roomGame).toBeNull();
+    expect(localStorage.getItem(ROOM_GAME_KEY)).toBeNull();
+    useGameChips.getState().setRoomGame("catalog:rex");
+    useGameChips.getState().tickOnly("catalog:cobalt-x");
+    expect(useGameChips.getState().roomGame).toBeNull();
+    expect(useGameChips.getState().launchGame).toBe("catalog:cobalt-x");
   });
 });

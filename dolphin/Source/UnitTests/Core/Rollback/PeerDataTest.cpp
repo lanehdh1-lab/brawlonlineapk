@@ -700,6 +700,104 @@ TEST(PeerData, LargeControlMessageIsSplitUnderTheMtuAndPutBackTogether)
   EXPECT_EQ(r.InProgress(), 1u);
 }
 
+TEST(PeerData, UnfinishedMessageIsDescribedForTheSilenceLog)
+{
+  // Bug report #574: the line that drops a silent peer names the pieces of the message that never
+  // came whole (a path that passes only the last, smaller piece has 1 of 5).
+  const std::string text(4 * FRAGMENT_PIECE + 500, 'u');
+  const auto d = ControlDatagrams(text, 7);
+  ASSERT_EQ(d.size(), 5u);
+  ControlReassembler r;
+  EXPECT_EQ(r.ProgressText(3), "");
+  EXPECT_FALSE(r.Add(3, d[4].data(), d[4].size()));
+  EXPECT_EQ(r.ProgressText(3), "id 7, 1 of 5 pieces (have 0x10)");
+  EXPECT_FALSE(r.Add(3, d[0].data(), d[0].size()));
+  EXPECT_EQ(r.ProgressText(3), "id 7, 2 of 5 pieces (have 0x11)");
+  EXPECT_EQ(r.ProgressText(4), "");
+}
+
+TEST(PeerData, SmallPiecesPassAPathThatLosesLargeDatagrams)
+{
+  // Bug report #574: a path that lost every datagram of 1200 bytes. To a player that takes them,
+  // the host's state at the barrier goes in datagrams of at most SMALL_DATAGRAM.
+  EXPECT_LE(SMALL_DATAGRAM + 20 + 8, 576u);
+  std::string text;
+  for (int i = 0; text.size() < 5400; ++i)
+    text += "task" + std::to_string(i) + ",";
+  const auto d = ControlDatagrams(text, 21, 3, SMALL_DATAGRAM);
+  ASSERT_EQ(d.size(), (text.size() + SMALL_FRAGMENT_PIECE - 1) / SMALL_FRAGMENT_PIECE);
+  ControlReassembler r;
+  std::optional<std::string> got;
+  for (const auto& pkt : d)
+  {
+    EXPECT_EQ(pkt[0], 'F');
+    EXPECT_LE(pkt.size(), SMALL_DATAGRAM);
+    EXPECT_FALSE(got);
+    got = r.Add(1, pkt.data(), pkt.size());
+  }
+  ASSERT_TRUE(got);
+  EXPECT_EQ(*got, text);
+  // A message that fits one small datagram is one 'C' packet; one just over it is two pieces.
+  EXPECT_EQ(ControlDatagrams(std::string(SMALL_DATAGRAM - 1, 'c'), 1, 0, SMALL_DATAGRAM).size(), 1u);
+  EXPECT_EQ(ControlDatagrams(std::string(SMALL_DATAGRAM, 'c'), 1, 0, SMALL_DATAGRAM).size(), 2u);
+  // The largest control message, in small pieces.
+  const std::string largest(MAX_CONTROL_SIZE, 'm');
+  const auto dl = ControlDatagrams(largest, 22, 0, SMALL_DATAGRAM);
+  ASSERT_EQ(dl.size(), MAX_FRAGMENTS);
+  got.reset();
+  for (const auto& pkt : dl)
+    got = r.Add(1, pkt.data(), pkt.size());
+  ASSERT_TRUE(got);
+  EXPECT_EQ(*got, largest);
+  // Large pieces still go together as before.
+  const auto db = ControlDatagrams(text, 23);
+  ASSERT_EQ(db.size(), (text.size() + FRAGMENT_PIECE - 1) / FRAGMENT_PIECE);
+  got.reset();
+  for (const auto& pkt : db)
+    got = r.Add(1, pkt.data(), pkt.size());
+  ASSERT_TRUE(got);
+  EXPECT_EQ(*got, text);
+}
+
+TEST(PeerData, PiecesOfOtherSizesAreRefused)
+{
+  // Only MAX_DATAGRAM's and SMALL_DATAGRAM's piece sizes; one message's pieces are all one size,
+  // and its last is no larger than them.
+  const std::string text(3 * SMALL_FRAGMENT_PIECE + 10, 'q');
+  auto d = ControlDatagrams(text, 31, 0, SMALL_DATAGRAM);
+  ASSERT_EQ(d.size(), 4u);
+  ControlReassembler r;
+  auto odd = d[0];
+  odd.push_back('x');  // neither size
+  EXPECT_FALSE(r.Add(1, odd.data(), odd.size()));
+  EXPECT_EQ(r.InProgress(), 0u);
+  // A full-size large piece under the same id and count: another message, so it starts over.
+  std::vector<u8> large(MAX_DATAGRAM, 'L');
+  std::copy(d[1].begin(), d[1].begin() + FRAGMENT_HEADER, large.begin());
+  EXPECT_FALSE(r.Add(1, d[0].data(), d[0].size()));
+  EXPECT_FALSE(r.Add(1, large.data(), large.size()));
+  EXPECT_EQ(r.ProgressText(1), "id 31, 1 of 4 pieces (have 0x2)");
+  // A last piece larger than the message's pieces: the message is dropped.
+  ControlReassembler r2;
+  std::vector<u8> last(FRAGMENT_HEADER + SMALL_FRAGMENT_PIECE + 5, 'z');
+  std::copy(d[3].begin(), d[3].begin() + FRAGMENT_HEADER, last.begin());
+  for (size_t k = 0; k < 3; ++k)
+    EXPECT_FALSE(r2.Add(1, d[k].data(), d[k].size()));
+  EXPECT_FALSE(r2.Add(1, last.data(), last.size()));
+  EXPECT_EQ(r2.InProgress(), 0u);
+  // More small pieces than the largest message has: refused.
+  auto many = d[0];
+  many[6] = static_cast<u8>(MAX_FRAGMENTS + 1);
+  EXPECT_FALSE(r2.Add(1, many.data(), many.size()));
+  // More large pieces than the largest message has: refused, though under MAX_FRAGMENTS.
+  std::vector<u8> big(MAX_DATAGRAM, 'B');
+  big[0] = 'F';
+  big[5] = 0;
+  big[6] = static_cast<u8>((MAX_CONTROL_SIZE + FRAGMENT_PIECE - 1) / FRAGMENT_PIECE + 1);
+  EXPECT_FALSE(r2.Add(1, big.data(), big.size()));
+  EXPECT_EQ(r2.InProgress(), 0u);
+}
+
 TEST(PeerData, CopiesThatLoseTheirLastPiecesStillMakeTheMessage)
 {
   // Bug report #336: a path that passes only the first two datagrams of a burst. Copies of one
@@ -983,6 +1081,35 @@ TEST(PeerData, SetupKeyCodeMenuAtFollowsTheKeysLayout)
   EXPECT_EQ(SetupKeyCodeMenuAt(key), 0x85u);
 }
 
+TEST(PeerData, DamageGaugeSetupKeyHoldsTheFlagSetAndTheRuleAtZero)
+{
+  // KEY_40 is from before launcher 0.2.36: P+'s own flags (0x08) and set rule +0xC.
+  const auto old_key = Key40();
+  ASSERT_EQ(old_key[0x03], 0x08);
+  auto key = DamageGaugeSetupKey(old_key);
+  EXPECT_EQ(key[0x03], 0x0A);
+  EXPECT_EQ(key[0x64 + 0xC], 0);
+  EXPECT_EQ(SetupKeyDiff(key, old_key),
+            (std::vector<std::string>{"init block +0x03 0a, peer 08"}));
+  // The form SetupKey makes: unchanged.
+  EXPECT_EQ(DamageGaugeSetupKey(key), key);
+  // A recorded input assist (set rule +0xC) is 0 in it, after a team battle's fifth bytes too.
+  auto assist = old_key;
+  assist[0x64 + 0xC] = 1;
+  EXPECT_EQ(DamageGaugeSetupKey(assist), key);
+  auto teams = old_key;
+  teams[0x0B] = 1;
+  teams.insert(teams.begin() + 0x24, {0, 0, 0, 0});
+  teams[0x68 + 0xC] = 1;
+  const auto teams_key = DamageGaugeSetupKey(teams);
+  EXPECT_EQ(teams_key[0x68 + 0xC], 0);
+  EXPECT_EQ(SetupKeyDiff(teams_key, teams),
+            (std::vector<std::string>{"init block +0x03 0a, peer 08", "set rule +0x0c 00, peer 01"}));
+  // Too short for the init block: as it was.
+  const std::vector<u8> short_key(0x10, 0);
+  EXPECT_EQ(DamageGaugeSetupKey(short_key), short_key);
+}
+
 TEST(PeerData, ReplayCodeMenuLinesByKind)
 {
   using L = ReplayCodeMenuLine;
@@ -1086,6 +1213,16 @@ TEST(PeerData, ReplaySetupKeyLeavesOtherLayoutsAlone)
   // Keys too short for any Code Menu.
   EXPECT_EQ(ReplaySetupKey({}, recorded, PPlusLines()), recorded);
   EXPECT_TRUE(ReplaySetupKey(here, {}, PPlusLines()).empty());
+}
+
+TEST(PeerData, ReplaySetupKeyOfAnOlderRecordingWithTheDamageGauge)
+{
+  // Bug report #573: every P+ replay from before launcher 0.2.36 was refused, "init block +0x03 0a,
+  // peer 08". Playback compares the recording in SetupKey's form.
+  const auto recorded = Key40();
+  const auto here = DamageGaugeSetupKey(recorded);
+  EXPECT_NE(ReplaySetupKey(here, recorded, PPlusLines()), here);
+  EXPECT_EQ(ReplaySetupKey(here, DamageGaugeSetupKey(recorded), PPlusLines()), here);
 }
 
 TEST(PeerData, RecordedCodeMenuValuesAreSlotColours)

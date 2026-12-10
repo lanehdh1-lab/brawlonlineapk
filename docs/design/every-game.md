@@ -28,6 +28,11 @@ Windows, Linux and macOS.
   computer, Project+ kept as `pplus` whichever item stands for it; a game new to the row goes last); ticking or
   unticking a chip never moves it (276d2e264 put the ticked ones first, removed). The **ticked** chips are the
   filter: Home's searches, the rooms list's order (below), the Leaderboard (one at a time), Match history, Spectate.
+  A chip's person count (and the Launch menu's, below) is its game's players in Unranked, Ranked and 2v2, searching
+  and in a match (`chipPlayers`: mm's `byGame`, the numbers its Play rows show), and the players of its public
+  rooms (mm's rooms of its build); whole-machine lobbies do not count (board card, 2026-12-09: it had counted the
+  lobbies alone, so a game with players in its Play rows showed none on its chip). Project+'s chip has no count
+  (board card, 2026-12-10).
   - One ticked game: the launcher takes its look and name ("REX Online"), its ladder, its rooms
     (what PR #87's switcher did, now chosen with a chip).
   - The Play page's top button is Launch with a game's picture and name, and an arrow part (one frame, a thin line
@@ -37,15 +42,17 @@ Windows, Linux and macOS.
     never change it (2026-12-08: it had followed the client's game, so it said "Launch Cobalt 1.34" with Project+
     ticked). The menu ends under a separator with a footnote that this game is the one of the training room the
     player waits in before matchmaking (`PlayPageMessages.launchGameTraining`).
-  - Create room with several games ticked: its picture and an arrow are one part of the button (the label is the
-    other) and open the ticked games, one per line with the rules its room starts with (`roomRulesName`). The pick
-    is kept (`HOME_ROOM_GAME`) while that game stays ticked, else the ticked plugin game the client plays, the first
-    one, else a machine game (a lobby). The ruleset chip beside it shows the picked game's rules (it was hidden with
-    several ticked); none for a machine game.
+  - Create room with more than one chip: its picture and an arrow are one part of the button (the label is the
+    other) and open every chip's game, ticked or not (board card, 2026-12-09: it listed only the ticked ones), one
+    per line with the rules its room starts with (`roomRulesName`). The pick is
+    kept (`HOME_ROOM_GAME`) until the ticks change (a tick clears it, so the room follows the ticks again); without
+    one, the ticked plugin game the client plays, the first one, else a machine game (a lobby). The ruleset chip
+    beside it shows the picked game's rules (it was hidden with several ticked); none for a machine game.
   - Several ticked: each Play row covers the ticked games that have that search (their pictures beside it);
     the rooms list shows every ticked game's rooms.
   - The rooms list hides no game (board card, 2026-12-09: the ticks used to filter it). The ticked games' rooms come
-    first; under a line, the rooms and lobbies of every other game (a chip's game, or a machine game of the library).
+    first; under a line, the rooms of every other chip's game. A machine game no chip has (Brawl Minus, Brawl's own
+    disc, a game the player added) has its lobbies on the Games page only, never on Home (board card, 2026-12-09).
     Every room has its game's picture, the player's own too, with one game ticked as with several (board card,
     2026-12-09). No line when the ticked games have no rooms. The player's own room is first wherever it is. Each
     part keeps `room_order.ts`'s order.
@@ -78,8 +85,8 @@ all are on today. Home's Play rows with games ticked (board card, 2026-12-08; mo
 Unranked and Ranked show Project+'s ETA whenever P+ is ticked (a launcher search of several games plays the first
 that finds someone, which is nearly always P+), and none without it; after it, each ticked game's picture, every game
 but P+ with a badge of its players in that mode (searching and in a match, mm's `byGame`; none at 0). Pictures only
-in a row of two or more games: P+ alone has its ETA, as before the chips, and another game alone has its players in
-a match in place of the ETA, "X in game" (not its searchers; later board cards, 2026-12-08). 2v2 always has its
+in a row of two or more games: P+ alone has its ETA, as before the chips, and another game alone has the number its
+badge says (searching and in a match) in place of the ETA, "X in game" (board cards, 2026-12-09). 2v2 always has its
 count: "X in queue · Y in game", P+'s (its own, `byGame.pplus`) while it is ticked or a lone game's, else every
 ticked game's players together, "X in game". The ETA is P+'s searches alone
 (`queue_searches.game`, migration 0060); `pp-admin stats --game` shows another game's.
@@ -103,7 +110,9 @@ default = hazards on"); its stages do not read the hazard bit either (REX's Foun
 set, 2026-12-08), so REX and Raturdays have no hazard switch online either (games.json `layout.hazards` 1, pplus-mods.md
 section 3): hazards on everywhere, in every mode. Tested before the lists changed: build profile passes; a Direct set
 plays in sync (7,298 and 518 confirmed frames, 0 mismatches); its Final Destination has no alternate stage, so the
-set test's alternate check and the tests' own Smashville list do not apply to it.
+set test's alternate check and the tests' own Smashville list do not apply to it. Its card has no Training Room
+stage files (only the params), so the online card's copy plays the waiting room on Hammer Express (pplus-mods.md, "The
+waiting room's stage").
 
 **vBrawl V4's stages** (card 1297): vanilla Brawl's, in vanilla's slots (its `pf/stage/switch/SwitchFF.rss`: 41
 stages on three pages; names from `pf/stage/stageslot/<kind>.asl`). P+ put its own stages in vanilla slots, so P+'s
@@ -146,6 +155,17 @@ The design (rounds 2-3): a popup once (first install, and everyone once after th
 always", "You can change this later in Settings > Game", "Ok". Settings > Game > Input Delay gets the two
 buttons "Lowest Input Delay Possible" / "Match Offline" over today's Automatic/Fixed slider; a button moves
 the slider, a slider moved by hand lights neither.
+
+**Match Offline is its own setting** (2026-12-10): stored as -4 (`INPUT_DELAY_MATCH_OFFLINE`), never sent to a game;
+the launcher gives the game its frames (`inputDelayForGame`). 2 frames, but 1 in EmissaryRecomp when its Config.toml
+interpolates (`[video] frame_interpolation_fps` above 0 and `frame_interpolation_mode = "interpolate"`): Interpolate
+shows each frame a frame late, so Match Offline there already has a frame of it. Dolphin.ini gets Dolphin's frames at
+every start; `_launchEmissary` writes the recomp's once the recomp is the one starting, and a change in Settings while
+a game runs takes the running one's (`inputDelayForRunningGame`). The Config.toml is read then, so Interpolate
+switched on in the game's own menu counts from the next start or the next change. The tile, the value and the slider
+show the frames of the game Play opens; letting the slider go at those frames keeps Match Offline, other frames are
+Fixed. The offline delay follows the same frames (no extra frame offline either: Interpolate delays offline too). A 2
+stored before this became Match Offline once (`matchOfflineSplit`), since Settings showed a 2 as Match Offline.
 
 **The offline input delay** (card 1295): practice offline feels like the player's online games. A choice, on by
 default, shown where every player sees it. Offline play (the menus, Training, Subspace, Versus, Project Punch, Other

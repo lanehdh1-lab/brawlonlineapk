@@ -293,6 +293,14 @@ struct PeerView
   // the other players' inputs logs how many of each came in it (bug reports #233-#237: the
   // peer's state messages every 50 ms, but GekkoNet heard nothing from it for 0.8 to 7 s).
   u64 rx_gekko = 0, rx_other = 0;
+  // What came from it since its last whole control message (last_heard), for the line that drops
+  // it for silence: its datagrams, the pieces of split messages among them, the largest one, and
+  // the session's foreign packets then (bug report #574: a joiner dropped the host 7.2 s after
+  // the host's barrier, and only the joiner's log can tell a dead link from a path that loses
+  // the host's 1200-byte pieces, or a host whose packets now come from another address).
+  u64 rx_pieces = 0;
+  u64 rx_other_at_heard = 0, rx_pieces_at_heard = 0, foreign_at_heard = 0;
+  size_t rx_max_since_heard = 0;
   double rtt_ms = -1;
   // Its pongs, of which those held up together do not count toward rtt_ms (bug report #295).
   PeerData::PongFilter pongs;
@@ -300,6 +308,7 @@ struct PeerView
   // (GetLinkRoundTrip): the first PING_CHECK_SAMPLES only.
   std::array<float, PING_CHECK_SAMPLES> first_rtts{};
   u32 rtt_samples = 0;
+  u32 pongs_in = 0;  // its answers to our pings, each one (rtt_samples leaves some out)
   bool oversize_logged = false;  // a control message over MAX_CONTROL_SIZE came from it
   // Its PC is falling behind (its own check, UpdateSlowNotice): its frame rate, 0 if not; and
   // whether this match showed the notice.
@@ -313,6 +322,9 @@ struct PeerView
   bool gekko_bundles = false;
   // Its state says it takes input suggestions ('S', Gprb::Suggest); older builds do not.
   bool suggestions = false;
+  // Its state says it takes control messages in datagrams of PeerData::SMALL_DATAGRAM ("sp",
+  // bug report #574); older builds take only MAX_DATAGRAM's pieces.
+  bool small_pieces = false;
 };
 
 struct FrameRecord
@@ -385,8 +397,14 @@ struct State
   int local_slot = 0;
   int host_slot = -1;
   bool ported = false;
-  // Packets from an address that is not a peer's, dropped (status: foreign_packets).
+  // Packets from an address that is not a peer's, dropped (status: foreign_packets), and where
+  // the first came from (the line that gives up on a player never heard from).
   u64 foreign_packets = 0;
+  std::string first_foreign;
+  // UNMARK_AFTER into the session, a player not heard yet or not answering our pings turns the
+  // voice mark (qos4, socket6) off for the rest of the session (CheckMarking).
+  bool marking_checked = false;
+  std::atomic<bool> unmarked{false};
   // Control messages too large for one datagram go as 'F' pieces (PeerData::ControlDatagrams):
   // the next message id (random at the session's start, so a peer's restarted session cannot
   // mix its pieces with an older message's), and the others' pieces (network thread only).
@@ -1325,9 +1343,7 @@ void AppendSpecialModes(const Guest& g, u32 game_global, const u8* mm, std::vect
   }
 }
 
-// P+'s "Ignore Damage Gauge Setting" (Project+/L-Cancel.asm), as the plugin's
-// Build::damageAlwaysShown reads it; gmGlobalModeMelee's flags byte and its damage gauge bit.
-constexpr u32 DAMAGE_GAUGE_READ = 0x8005063C, LI_R3_1 = 0x38600001;
+// gmGlobalModeMelee's flags byte and its damage gauge bit.
 constexpr u32 MM_FLAGS = 0x0B;
 constexpr u8 MM_DAMAGE_HIDDEN = 0x02;
 
@@ -1347,16 +1363,16 @@ std::vector<u8> SetupKey(const Guest& g)
     return key;
   key.insert(key.end(), p + 0x08, p + 0x08 + 0x20);  // init block: stage kind, rules, time limit
   // Brawl's DAMAGE GAUGE: the set rule's +0xC, and from it the init block's flags (+0x0B, 0x02: the
-  // damage hidden). P+ and its mods show the damage whatever it says ("Ignore Damage Gauge
-  // Setting", `li r3, 1` at 0x8005063C) and read the rule as their 3-frame buffer, so it is
-  // compared there. On a build without that code (vBrawl) it only hides the HUD's damage: the
-  // plugin turns the gauge on since bug report #528, and the key holds the rule at 0 and the flag
-  // set, as every build before that had them online, so those builds still play this one and
-  // their replays still play.
-  const auto gauge_read = g.Ptr32(DAMAGE_GAUGE_READ);
-  const bool brawl_damage_gauge = !gauge_read || *gauge_read != LI_R3_1;
-  if (brawl_damage_gauge)
-    key[MM_FLAGS - 0x08] |= MM_DAMAGE_HIDDEN;
+  // damage hidden). The key holds the rule at 0 and the flag set on every build
+  // (PeerData::DamageGaugeSetupKey): on vBrawl, which lacks P+'s "Ignore Damage Gauge Setting"
+  // (`li r3, 1` at 0x8005063C), the plugin turns the gauge on since bug report #528, and its key
+  // stays the one every build before had online. The same change meant to keep the game's own
+  // values in P+'s key, but its read of that instruction went through Ptr32, which takes only a
+  // pointer, so launcher 0.2.36 and EmissaryRecomp 0.7.15 hold the rule at 0 and the flag set on P+
+  // and its mods too. They compare it so, and this build keeps it: P+'s input assist is the
+  // session's on every machine (the plugin writes it). A replay recorded before that is compared in
+  // this form (bug report #573).
+  key[MM_FLAGS - 0x08] |= MM_DAMAGE_HIDDEN;
   for (u32 i = 0; i < 4; ++i)
   {
     const u8* pl = p + 0x98 + i * 0x5C;
@@ -1402,8 +1418,7 @@ std::vector<u8> SetupKey(const Guest& g)
     if (const u8* r = g.Ptr(*rule, SET_RULE_KEY_SIZE))
     {
       key.insert(key.end(), r, r + SET_RULE_KEY_SIZE);
-      if (brawl_damage_gauge)  // (above)
-        key[key.size() - SET_RULE_KEY_SIZE + SET_RULE_DAMAGE_GAUGE] = 0;
+      key[key.size() - SET_RULE_KEY_SIZE + SET_RULE_DAMAGE_GAUGE] = 0;  // (above)
       // Stock control (set rule +5 = 2, P+'s "on"): each player's picked count, the match
       // player's +0x26 halfword (tenths of a stock), which P+'s "Handicap = Stock Count" makes
       // that player's stocks when the fighter is made. Only then, so that every other game's key
@@ -1903,10 +1918,21 @@ bool TestPortBlocked(const sf::IpAddress& to, u16 port)
   return hit;
 }
 
+// Tests: PPR_GPRB_TEST_DROP_MARKED=1: nothing the session sends goes out while its packets are
+// marked as voice (CheckMarking), as on a network that drops marked packets (bug report #578).
+bool TestMarkedDropped()
+{
+  static const bool on = [] {
+    const char* v = std::getenv("PPR_GPRB_TEST_DROP_MARKED");
+    return v && v[0] == '1';
+  }();
+  return on && !s.unmarked;
+}
+
 // A datagram to `to:port` from the socket of its family.
 sf::Socket::Status SendTo(const void* data, std::size_t size, const sf::IpAddress& to, u16 port)
 {
-  if (TestPortBlocked(to, port))
+  if (TestPortBlocked(to, port) || TestMarkedDropped())
     return sf::Socket::Status::Done;
   if (IsIpv6Handle(to))
     return s.socket6 ? s.socket6->Send(data, size, to, port) : sf::Socket::Status::Error;
@@ -1999,16 +2025,35 @@ void SendToAll(const std::vector<u8>& data)
 // A control message to every other player, `copies` times: one 'C' packet, or 'F' pieces when
 // one datagram would be fragmented on the way (PeerData::ControlDatagrams). Returns the number
 // of datagrams one copy took.
+// One copy of control message `text` (id `id`, from piece `first` on) to every other player, in
+// the datagrams it takes: small ones to a player whose state says it takes them, else
+// MAX_DATAGRAM's (PeerData::SMALL_DATAGRAM). The number of datagrams the copy took (the most).
+size_t SendControlCopy(std::string_view text, u32 id, size_t first = 0)
+{
+  std::optional<std::vector<std::vector<u8>>> big, small;
+  size_t sent = 0;
+  ForEachPeer([&](int slot, const PeerView& p) {
+    if (p.left)
+      return;
+    auto& d = p.small_pieces ? small : big;
+    if (!d)
+    {
+      d = PeerData::ControlDatagrams(text, id, first,
+                                     p.small_pieces ? PeerData::SMALL_DATAGRAM :
+                                                      PeerData::MAX_DATAGRAM);
+    }
+    for (const auto& pkt : *d)
+      SendRaw(slot, pkt);
+    sent = std::max(sent, d->size());
+  });
+  return sent;
+}
+
 size_t SendControlToAll(std::string_view text, int copies = 1)
 {
   size_t sent = 0;
   for (int i = 0; i < copies; ++i)
-  {
-    const auto datagrams = PeerData::ControlDatagrams(text, s.control_id.fetch_add(1));
-    for (const auto& d : datagrams)
-      SendToAll(d);
-    sent = datagrams.size();
-  }
+    sent = SendControlCopy(text, s.control_id.fetch_add(1));
   return sent;
 }
 
@@ -2970,6 +3015,8 @@ void SendState(bool tick = false)
     o["v"] = picojson::value(1.0);
     // Takes GekkoNet's messages bundled ('B', GekkoBatch).
     o["gb"] = picojson::value(1.0);
+    // Takes control messages in small datagrams (PeerData::SMALL_DATAGRAM).
+    o["sp"] = picojson::value(1.0);
     // Takes input suggestions ('S', Gprb::Suggest).
     if (Suggest::Enabled())
       o["sg"] = picojson::value(1.0);
@@ -3102,16 +3149,16 @@ void SendState(bool tick = false)
   {
     ++s.state_first;
   }
-  const auto pieces = PeerData::ControlDatagrams(text, s.state_id, s.state_first);
-  for (const auto& d : pieces)
-    SendToAll(d);
-  const size_t datagrams = pieces.size();
+  const size_t datagrams = SendControlCopy(text, s.state_id, s.state_first);
   s.state_sent = std::move(text);
   if (datagrams > 1 && !s.split_logged)
   {
     s.split_logged = true;
+    bool small = false;
+    ForEachPeer([&](int, const PeerView& p) { small |= !p.left && p.small_pieces; });
     INFO_LOG_FMT(BRAWLBACK, "gprb: our state message is {} bytes: sent as {} datagrams of at most {}",
-                 s.state_sent.size(), datagrams, PeerData::MAX_DATAGRAM);
+                 s.state_sent.size(), datagrams,
+                 small ? PeerData::SMALL_DATAGRAM : PeerData::MAX_DATAGRAM);
   }
 }
 
@@ -3419,6 +3466,51 @@ void LogPeerDesync(int slot, s64 frame, const picojson::object& p)
   }
 }
 
+// The voice mark (Online/MatchQoS.h) goes off for the rest of the session when, this long into
+// it, a player has not been heard or has answered none of our pings (bug report #578: two
+// players who each played others had every session between them end on "nothing from P2",
+// right after their matchmaking connect had worked both ways in 80 ms; DSCP 56, Windows' voice
+// mark, is network control's class, and a router or network that drops it on the way in would
+// do exactly that). A session's players hear each other within a round trip, so this costs
+// nothing when the mark is harmless.
+constexpr std::chrono::milliseconds UNMARK_AFTER{3000};
+
+void CheckMarking(Clock::time_point now)
+{
+  if (s.marking_checked || s.mode != Mode::Network || now - s.connecting_since < UNMARK_AFTER ||
+      (s.phase != Phase::Connecting && s.phase != Phase::Connected))
+  {
+    return;
+  }
+  s.marking_checked = true;
+  std::string list;
+  ForEachPeer([&](int slot, const PeerView& p) {
+    if (p.left || (p.seen && p.pongs_in > 0))
+      return;
+    list += fmt::format("{}P{} ({})", list.empty() ? "" : ", ", slot + 1,
+                        !p.seen ? "not heard" : "none of our pings answered");
+  });
+  if (list.empty())
+    return;
+  s.unmarked = true;
+  if (s.qos4)
+    s.qos4->SetBulk(true);
+  if (s.socket6)
+    s.socket6->SetBulk(true);
+  WARN_LOG_FMT(BRAWLBACK,
+               "gprb: {} ms into the session, {}: our packets go unmarked from now on (no voice "
+               "priority mark; some routers drop marked packets)",
+               UNMARK_AFTER.count(), list);
+}
+
+// A packet from an address that is not a player's, dropped (under s.mutex).
+void NoteForeign(const sf::IpAddress& from, u16 from_port)
+{
+  ++s.foreign_packets;
+  if (s.first_foreign.empty())
+    s.first_foreign = EndpointText(from, from_port);
+}
+
 void HandleControl(std::string_view text, const sf::IpAddress& from, u16 from_port)
 {
   // Everything here comes from the other players' machines (or anyone who can send UDP to this
@@ -3431,7 +3523,7 @@ void HandleControl(std::string_view text, const sf::IpAddress& from, u16 from_po
   const int slot = ControlSender(o, from, from_port);
   if (slot < 0)
   {
-    ++s.foreign_packets;
+    NoteForeign(from, from_port);
     return;
   }
   if (const auto t = o.find("t"); t != o.end() && t->second.is<std::string>() &&
@@ -3495,6 +3587,10 @@ void HandleControl(std::string_view text, const sf::IpAddress& from, u16 from_po
   const bool first = !p.seen;
   p.seen = true;
   p.last_heard = Clock::now();
+  p.rx_other_at_heard = p.rx_other;
+  p.rx_pieces_at_heard = p.rx_pieces;
+  p.foreign_at_heard = s.foreign_packets;
+  p.rx_max_since_heard = 0;
   auto get = [&](const char* k) -> const picojson::value* {
     const auto it = o.find(k);
     return it == o.end() ? nullptr : &it->second;
@@ -3513,6 +3609,8 @@ void HandleControl(std::string_view text, const sf::IpAddress& from, u16 from_po
     p.behind = x->get<bool>();
   if (const auto* x = get("gb"); x && x->is<double>())
     p.gekko_bundles = x->get<double>() >= 1;
+  if (const auto* x = get("sp"); x && x->is<double>())
+    p.small_pieces = x->get<double>() >= 1;
   if (const auto* x = get("sg"); x && x->is<double>() && (x->get<double>() >= 1) != p.suggestions)
   {
     p.suggestions = x->get<double>() >= 1;
@@ -3739,8 +3837,12 @@ void HandleControl(std::string_view text, const sf::IpAddress& from, u16 from_po
   }
   if (first)
   {
-    INFO_LOG_FMT(BRAWLBACK, "gprb: peer {} ({}, P{}) heard", EndpointText(from, from_port), p.name,
-                 slot + 1);
+    INFO_LOG_FMT(BRAWLBACK, "gprb: peer {} ({}, P{}) heard, {} ms into the session{}",
+                 EndpointText(from, from_port), p.name, slot + 1,
+                 std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() -
+                                                                       s.connecting_since)
+                     .count(),
+                 s.unmarked ? " (our packets unmarked)" : "");
   }
   if (s.phase == Phase::Connecting)
   {
@@ -4056,9 +4158,12 @@ void NetThread()
             from_peer.last_packet = Clock::now();
             (six ? from_peer.rx6 : from_peer.rx4) = from_peer.last_packet;
             ++(buf[0] == 'G' || buf[0] == 'B' ? from_peer.rx_gekko : from_peer.rx_other);
+            if (buf[0] == 'F')
+              ++from_peer.rx_pieces;
+            from_peer.rx_max_since_heard = std::max(from_peer.rx_max_since_heard, received);
           }
           if (slot < 0 && buf[0] != 'C' && buf[0] != 'F')
-            ++s.foreign_packets;
+            NoteForeign(*from, from_port);
         }
         const bool known = slot >= 0;
         if (buf[0] == 'G' && known)
@@ -4147,6 +4252,7 @@ void NetThread()
           {
             std::lock_guard<std::recursive_timed_mutex> lk(s.mutex);
             auto& p = s.peers[slot];
+            ++p.pongs_in;
             // Pongs held up together by a stopped machine are left out (PeerData::PongFilter).
             if (const auto rtt = p.pongs.Add((now_us - sent_us) / 1000.0, now_us / 1000.0))
             {
@@ -4168,10 +4274,30 @@ void NetThread()
       ForEachPeer([&](int slot, PeerView& p) {
         if (p.seen && !p.left && !s.gekko && now - p.last_heard > silence)
         {
-          WARN_LOG_FMT(BRAWLBACK, "gprb: nothing from P{} for {} ms", slot + 1, silence.count());
+          // What did come meanwhile: nothing at all (the link or the peer is gone), its pings and
+          // the pieces of messages that never came whole (a path that loses large datagrams), or
+          // packets from an address that is not its own (its NAT moved it to another port).
+          std::string partial;
+          if (p.ip)
+          {
+            partial = s.reassembler.ProgressText((static_cast<u64>(p.ip->toInteger()) << 16) |
+                                                 p.port);
+          }
+          WARN_LOG_FMT(BRAWLBACK,
+                       "gprb: nothing from P{} for {} ms (no whole message; since then {} other "
+                       "datagrams from it, {} of them pieces of split messages, the largest {} "
+                       "bytes, the last {:.0f} ms ago{}{}; {} packets from addresses no player's)",
+                       slot + 1, silence.count(), p.rx_other - p.rx_other_at_heard,
+                       p.rx_pieces - p.rx_pieces_at_heard, p.rx_max_since_heard,
+                       p.last_packet == Clock::time_point{} ?
+                           -1.0 :
+                           std::chrono::duration<double, std::milli>(now - p.last_packet).count(),
+                       partial.empty() ? "" : "; unfinished: ", partial,
+                       s.foreign_packets - p.foreign_at_heard);
           OnPeerLeft(slot, "peer timed out");
         }
       });
+      CheckMarking(now);
       // A player never heard from at all: its own connect to another player failed, so it never
       // started a session. Everyone gives up (the leave below tells the others at once) rather
       // than waiting on the CSS for good.
@@ -4179,17 +4305,31 @@ void NetThread()
           now - s.connecting_since > std::chrono::milliseconds(Online::PEER_NEVER_HEARD_TIMEOUT_MS))
       {
         u8 unheard = 0;
-        std::string list;
+        std::string list, came;
         ForEachPeer([&](int slot, const PeerView& p) {
           if (p.seen || p.left)
             return;
           unheard |= static_cast<u8>(1 << slot);
           list += fmt::format("{}P{}", list.empty() ? "" : ", ", slot + 1);
+          // What did come from its address: nothing (it never started, or every packet of its
+          // session is dropped on the way), its pings but no whole control message (a path that
+          // loses larger datagrams), and whether our pings came back (bug report #578).
+          came += fmt::format("; from P{} at {}: {} datagrams, {} of them pieces, the largest {} "
+                              "bytes, {} answers to our pings",
+                              slot + 1, p.ip ? EndpointText(*p.ip, p.port) : std::string("?"),
+                              p.rx_other + p.rx_gekko, p.rx_pieces, p.rx_max_since_heard,
+                              p.pongs_in);
         });
         if (unheard != 0)
         {
-          WARN_LOG_FMT(BRAWLBACK, "gprb: nothing from {} in {} ms since the session began",
-                       list, Online::PEER_NEVER_HEARD_TIMEOUT_MS);
+          WARN_LOG_FMT(BRAWLBACK,
+                       "gprb: nothing from {} in {} ms since the session began{}; {} packets from "
+                       "addresses no player's{}{}; our packets {}",
+                       list, Online::PEER_NEVER_HEARD_TIMEOUT_MS, came, s.foreign_packets,
+                       s.first_foreign.empty() ? "" : ", the first from ", s.first_foreign,
+                       s.unmarked ? "unmarked since " + std::to_string(UNMARK_AFTER.count()) +
+                                        " ms in" :
+                                    std::string("marked as voice throughout"));
           s.unheard_ports = unheard;
           s.error = NEVER_HEARD_FROM + list;
           s.phase = Phase::Error;
@@ -4536,6 +4676,9 @@ bool CreateGekko(bool stress, int num_players)
     ClearHostPadPlaysPort();
     if (s.mode == Mode::Network && s.local_pad < 4)
       SetHostPadPlaysPort(s.local_pad, s.local_slot);
+    // Rumble: only this player's in-game port, on their controller (bug report #536).
+    if (s.mode == Mode::Network)
+      SetMotorRoute(s.local_slot, s.local_pad);
     // Input suggestions (Gprb::Suggest): the peers' predict this player's GameCube controller
     // with them; this machine predicts the peers' with theirs, and stops following a peer whose
     // suggestions keep doing worse than its last input.
@@ -5094,6 +5237,7 @@ void EndRunning(Core::System& system, const std::string& reason)
   if (s.mode == Mode::Network && reason == "game set" && s.local_slot >= 0 && s.local_slot < 4)
     PadsKeepLocalAfterEnd(s.local_pad, s.local_slot);
   ClearHostPadPlaysPort();
+  MotorRouteEnding();
   SetHostPadsScheduled(false);
   auto& ct = BrawlOnline::GetEngine();
   ct.ResetThrottleToNow();  // drops a rollback burst still pending
@@ -9214,6 +9358,9 @@ std::optional<std::string> Connect(const ConnectOptions& options)
     INFO_LOG_FMT(BRAWLBACK,
                  "gprb: the pair room's match is still on; this session waits for it to end");
   s.foreign_packets = 0;
+  s.first_foreign.clear();
+  s.marking_checked = false;
+  s.unmarked = false;
   s.control_id = std::random_device{}();
   s.reassembler.Clear();
   s.split_logged = false;
@@ -10502,6 +10649,70 @@ void LogWait(std::string_view where, Clock::time_point since)
                WaitText());
 }
 
+// Which players a wait on the way into a match stands still on.
+enum class WaitOn
+{
+  Host,          // the joiner's wait for the host's setup
+  Barrier,       // the players not at the barrier yet
+  StartBarrier,  // the players not at the start barrier yet
+};
+
+// Every round of a wait the game stands still in on the way into a match (the joiner's for the
+// host's setup, the barrier, the start barrier; under s.mutex, held once), once it has lasted a
+// second: "Waiting for <players> (<seconds left of `limit`>)" on the screen, counting down, as a
+// room session's start wait (MachineSession.cpp ShowStartWait). With `redraw` (the wait is at the
+// loop top, between two frames) the last frame is shown again about 30 times a second, so the
+// message draws while nothing else moves: Dolphin's video thread redraws, EmissaryRecomp presents
+// on its game thread (Engine::WhileStandingStill), which also keeps its window answering. Before,
+// the picture just froze until the limit's error, and a player whose opponent's game never got to
+// the match took it for a crash and closed theirs 21 s into the 60 (bug report #567, launcher
+// 0.2.36: the host's setup for an Unranked REX set's game 5 never came).
+void ShowWait(Core::System& system, WaitOn on, Clock::duration waited, Clock::duration limit,
+              bool redraw)
+{
+  if (waited < std::chrono::seconds(1))
+    return;
+  static Clock::time_point shown_at, drawn_at;
+  const auto now = Clock::now();
+  if (now - shown_at >= std::chrono::milliseconds(250))
+  {
+    shown_at = now;
+    std::vector<std::string> names, others;
+    const int host = HostSlot();
+    ForEachPeer([&](int slot, const PeerView& p) {
+      if (p.left)
+        return;
+      const std::string name = p.name.empty() ? fmt::format("P{}", slot + 1) : p.name;
+      others.push_back(name);
+      if (on == WaitOn::Host ? slot == host : on == WaitOn::Barrier ? !p.at_s : !p.at_start)
+        names.push_back(name);
+    });
+    if (names.empty())
+      names = std::move(others);
+    if (!names.empty())
+    {
+      const auto left =
+          std::max<s64>(0, std::chrono::ceil<std::chrono::seconds>(limit - waited).count());
+      // Refreshed while the wait lasts, gone a second after it ends.
+      OSD::AddTypedMessage(OSD::MessageType::MatchStartWait,
+                           fmt::format("Waiting for {} ({})", fmt::join(names, ", "), left), 1000,
+                           OSD::Color::YELLOW);
+    }
+  }
+  if (!redraw || now - drawn_at < std::chrono::milliseconds(33))
+    return;
+  drawn_at = now;
+  AsyncRequests::GetInstance()->PushEventWhileStopped([] {
+    if (g_presenter)
+      g_presenter->RedrawLastFrame();
+  });
+  // The event wakes the GPU thread, which then sleeps again only once GpuMaySleep is called (a
+  // CoreTiming event, and emulated time stands still here): without this it spun for the whole
+  // wait (bug report #567's "gpu thread: 7938 ms CPU since the field").
+  system.GetFifo().GpuMaySleep();
+  StandStill();
+}
+
 // P+'s stage files (Project+/StageFiles.asm, "Stage Roster Expansion System" and "Custom Stage SD
 // File Loader"): the stage's STEX parameter file at 0x8053F000, with the stage it was loaded for at
 // -0x80 and the substage P+ picked for that stage at -0x7E (0xFF: none yet; a STEX loaded again
@@ -10596,7 +10807,9 @@ void PinSubstage(Core::System& system, bool file_load, std::string_view when)
 // scMelee pending or the first one in scMelee, or the stage's constructor (OnStageCreate; some paths
 // into the match construct the stage within the pass that switches the scene, and the
 // constructor shuffles the fighters' start points with g_mtRand).
-MatchStart ApplyMatchStart(Core::System& system, std::string_view when)
+// `at_loop_top`: between two frames (the loop top), where a wait may show the last frame again
+// (ShowWait); else inside one (the stage's constructor).
+MatchStart ApplyMatchStart(Core::System& system, std::string_view when, bool at_loop_top)
 {
   const Guest g(system.GetMemory());
   if (s.net_opts.pair_room)
@@ -10613,6 +10826,7 @@ MatchStart ApplyMatchStart(Core::System& system, std::string_view when)
     while (!IsHost() && !host_block_ready())
     {
       LogWait("waiting for the host's match setup", since);
+      ShowWait(system, WaitOn::Host, Clock::now() - since, std::chrono::seconds(60), at_loop_top);
       if (Clock::now() - since > std::chrono::seconds(60))
       {
         s.error = "the host's match setup never arrived";
@@ -11178,9 +11392,11 @@ bool PlaybackLoopTop(const Core::CPUThreadGuard& guard)
   // The Code Menu lines the match never reads (PeerData::ReplayCodeMenuLine) are not compared:
   // the recorder's plugin may have written other values in them (Autosave Replays was ON before
   // 2026-10-18). Live peers still compare every line.
+  // A recording from before launcher 0.2.36 has the game's own damage gauge rule and flag in its
+  // key, which SetupKey no longer holds (bug report #573: every older P+ replay was refused).
   const auto key = SetupKey(g);
-  const auto recorded =
-      PeerData::ReplaySetupKey(key, s.pb.setup_key, ReplayCodeMenuLines(g, CodeMenuValueLines(g)));
+  const auto recorded = PeerData::ReplaySetupKey(key, PeerData::DamageGaugeSetupKey(s.pb.setup_key),
+                                                 ReplayCodeMenuLines(g, CodeMenuValueLines(g)));
   if (key != recorded)
   {
     WARN_LOG_FMT(BRAWLBACK, "replay: the match's setup differs from the recording's:\n  here {}\n  file {}",
@@ -11192,8 +11408,8 @@ bool PlaybackLoopTop(const Core::CPUThreadGuard& guard)
   }
   else if (key != s.pb.setup_key)
   {
-    INFO_LOG_FMT(BRAWLBACK, "replay: Code Menu lines the match does not read differ from the "
-                            "recording's (not compared): {}",
+    INFO_LOG_FMT(BRAWLBACK, "replay: what the match does not read (Code Menu lines, the damage "
+                            "gauge from before 0.2.36) differs from the recording's (not compared): {}",
                  fmt::join(PeerData::SetupKeyDiff(key, s.pb.setup_key), "; "));
   }
   const u32 human = HumanPorts(g);
@@ -11642,6 +11858,8 @@ bool OnLoopTop(const Core::CPUThreadGuard& guard)
         return true;
       }
       LogWait("at the start barrier", s.barrier_since);
+      ShowWait(system, WaitOn::StartBarrier, Clock::now() - s.barrier_since,
+               std::chrono::seconds(60), true);
       s.mutex.unlock();
       std::this_thread::sleep_for(std::chrono::microseconds(500));
       s.mutex.lock();
@@ -11694,7 +11912,7 @@ bool OnLoopTop(const Core::CPUThreadGuard& guard)
       return false;
     if (!s.did_frame0 && s.phase == Phase::Connected && (IsHost() || s.have_seed))
     {
-      switch (ApplyMatchStart(system, melee_pending ? "before the scene change" : ""))
+      switch (ApplyMatchStart(system, melee_pending ? "before the scene change" : "", true))
       {
       case MatchStart::Error:
         return false;
@@ -11949,6 +12167,8 @@ bool OnLoopTop(const Core::CPUThreadGuard& guard)
       return true;
     }
     LogWait("at the barrier", s.barrier_since);
+    ShowWait(system, WaitOn::Barrier, Clock::now() - s.barrier_since, std::chrono::seconds(60),
+             true);
     // GekkoNet's handshake runs in its network poll above. Never call gekko_update_session here:
     // the update that first sees the peer synced returns frame 0's save and advance events.
     s.mutex.unlock();
@@ -12041,7 +12261,7 @@ void OnStageCreate(const Core::CPUThreadGuard& guard)
     return;
   if (!s.did_frame0)
   {
-    ApplyMatchStart(system, "at the stage's construction");
+    ApplyMatchStart(system, "at the stage's construction", false);
     return;
   }
   // Seeded at the loop top already: seed the RNGs again here, so that the stage and everything

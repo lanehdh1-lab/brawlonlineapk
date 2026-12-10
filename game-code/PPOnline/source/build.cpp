@@ -63,6 +63,14 @@ namespace Build {
         u32 t = slotTable();
         int n = slotCount();
         if (!t || kind < 0 || kind >= 0xFF) return -1;   // 0xFF: "no second character" in the table
+        // A BrawlEx fighter's own slot has the fighter's id (CSS slot 0x6C plays fighter 0x6C), and
+        // that slot is the one the roster shows. Another slot can play the same fighter: Cobalt's
+        // slots 0x38-0x3B, on none of its rosters, play 0x6A-0x6D (bug report #553). The first of
+        // them was taken: a room CSS panel showed fighter 0x6C on slot 0x3A, whose portrait P+'s
+        // AsyncRSP loads from char_bust_alt, a folder Cobalt has not (a blank card on Dolphin,
+        // EmissaryRecomp crashed), and a match took that slot's costume list. Brawl, P+, vBrawl
+        // and REX have no such second slot (their tables, 2026-12-09): for them this is the first.
+        if (kind < n && realSlot(kind) && *(const u8*)(t + kind * 0x10) == kind) return kind;
         int second = -1;
         for (int css = 0; css < n; css++) {
             if (!realSlot(css)) continue;
@@ -73,9 +81,148 @@ namespace Build {
         return second;
     }
 
+    // P+Ex's kinds of the banned BrawlEx forms (build.h), as REX's and Raturdays' slots have them
+    // (each L-load slot's fighter is its own CSS id there; the CosmeticConfig names them): Giga
+    // Dry Bowser, Super Sonic, Super Shadow, Brawl Meta Knight, Giant D.K., Mega Lucario, Mega
+    // Charizard X, Mega Mewtwo Y, Giant Jigglypuff. None is on any build's roster as a slot of its
+    // own; the rest of those builds' L-loads (Metal Mario, Suitless Samus, Dark Pit...) are played.
+    static const u8 BANNED_EX_FORMS[] = {0x99, 0x8A, 0xBD, 0x9B, 0xA6, 0xA3, 0x94, 0x9F, 0x9C};
+
+    bool bannedForm(int kind)
+    {
+        if (kind < 0 || kind > 0xFF) return false;
+        if (kind == KIND_GIGA_BOWSER || kind == KIND_WARIOMAN) return true;
+        if (PPOM::g_block.build.bannedKinds[kind >> 3] & (1 << (kind & 7))) return true;
+        for (u32 i = 0; i < sizeof(BANNED_EX_FORMS); i++) {
+            if (kind == BANNED_EX_FORMS[i]) return true;
+        }
+        return false;
+    }
+
+    // ---- BrawlEx's sub-slots (build.h) ------------------------------------------------------------
+    // SlotEx.asm ("SlotsEX Rewrite", REX's v1.0.3 L-Load variant, Cobalt's v1.1.1) hooks
+    // exchangePoke3ToGmCharKind (0x806948C4, in sora_menu_sel_character.rel) and keeps its table's
+    // address in the function's next word (".BA -> $806948C8"): a u32 per CSS slot, its four bytes
+    // the slot and its sub-slots 1-3, 0xFF none (REX 242 entries, Cobalt 128). Its L hook
+    // (buttonProc, 0x80689B28) steps the panel's +0x1F0 through them; the game's own conversions
+    // (exchangeCharKindDetail, sendSystemCharKind) play the sub-slot. Only an entry whose first byte
+    // is its own slot is one (the table's length is the codeset's: an entry past it is never
+    // that); Cobalt's one (the alloys' slot 0x38) is on no roster of Cobalt's.
+    static const u32 SUBSLOT_HOOK = 0x806948C4, SUBSLOT_TABLE = 0x806948C8;
+    static u32 s_subSlots = 0;
+
+    static const u8* subSlotEntry(int css)
+    {
+        if (!s_subSlots && Online::inScene("scSelctCharacter")) {
+            u32 op = *(const u32*)SUBSLOT_HOOK, t = *(const u32*)SUBSLOT_TABLE;
+            if ((op >> 26) == 18 && (t & 3) == 0 && t >= 0x80000000 && t < 0x81800000) s_subSlots = t;
+        }
+        if (!s_subSlots || !realSlot(css)) return NULL;
+        const u8* e = (const u8*)(s_subSlots + 4 * css);
+        return e[0] == css ? e : NULL;
+    }
+
+    int subSlotCss(int css, int sub)
+    {
+        const u8* e = subSlotEntry(css);
+        if (!e || sub < 1 || sub > 3) return css;
+        return e[sub] != 0xFF && realSlot(e[sub]) ? e[sub] : css;
+    }
+
+    bool hasSubSlots(int css)
+    {
+        for (int sub = 1; sub <= 3; sub++) {
+            if (subSlotCss(css, sub) != css) return true;
+        }
+        return false;
+    }
+
+    int subSlotBase(int css, int* sub)
+    {
+        if (!realSlot(css)) return -1;
+        for (int base = 0; base < slotCount(); base++) {
+            if (base == css) continue;
+            for (int k = 1; k <= 3; k++) {
+                if (subSlotCss(base, k) == css) {
+                    if (sub) *sub = k;
+                    return base;
+                }
+            }
+        }
+        return -1;
+    }
+
+    // ---- Brawl's own forms on one slot (build.h) ----------------------------------------------
+    // sel_char's exchangeCharKindDetail (text+0x12010, 0x806948D4) gives the CSS id a panel plays
+    // from its slot and its card: Zelda's slot (0x0E) plays its +0x1E8's entry of {Zelda, Sheik},
+    // Samus's (0x03) its +0x1EC's of {Samus, ZSS} (the CSS only ever writes 0 there) and Pokémon
+    // Trainer's (0x1B) its +0x1F0's of {Trainer, Charizard, Squirtle, Ivysaur}; the CSS's exit
+    // (text+0x1E3C) then plays a Trainer on 0 as the Pokémon the panel drew (+0x418, 1-3), and a
+    // Samus as ZSS while the panel's controller holds shield (text+0x1EF8..0x1F6C: the pad's
+    // current buttons, getSysPadStatus +4, against the mask its type has in the table at
+    // 0x806A0800). P+ replaces that check with its own hold-shield code (branches at 0x806847BC and
+    // 0x8068482C), so it is looked for word by word, as the function is.
+    static const u32 KIND_DETAIL = 0x806948D4;
+    static const u32 SEL_EXIT_SAMUS = 0x806847BC, SEL_EXIT_ZSS = 0x8068482C;
+    static const u32 SHIELD_MASKS = 0x806A0800;
+    static const int CSS_SAMUS = 0x03, CSS_ZSS = 0x04, CSS_ZELDA = 0x0E, CSS_SHEIK = 0x0F;
+    static const int CSS_TRAINER = 0x1B;
+
+    static bool brawlCardForms()
+    {
+        return Online::inScene("scSelctCharacter") && *(const u32*)KIND_DETAIL == 0x2C04000E &&
+               *(const u32*)(KIND_DETAIL + 0x2C) == 0x800301E8 && *(const u32*)(KIND_DETAIL + 0x3C) == 0x800301EC &&
+               *(const u32*)(KIND_DETAIL + 0x4C) == 0x800301F0;
+    }
+
+    static int playableForm(int form, int css)
+    {
+        return form != css && realSlot(form) && playableCharKind(charKindOf(form)) ? form : css;
+    }
+
+    int cardForm(const u8* area, int css)
+    {
+        if (!isPtr((u32)area) || (css != CSS_ZELDA && css != CSS_TRAINER) || !brawlCardForms()) return css;
+        const int zelda = *(const int*)(area + 0x1E8), poke = *(const int*)(area + 0x1F0);
+        if (zelda < 0 || zelda > 1 || poke < 0 || poke > 3) return css;
+        typedef u8 (*DetailFn)(const u8*, int);
+        return playableForm(((DetailFn)KIND_DETAIL)(area, css), css);
+    }
+
+    int trainerPokemon(const u8* area, int css)
+    {
+        if (css != CSS_TRAINER || !isPtr((u32)area) || !brawlCardForms()) return css;
+        const int drawn = *(const int*)(area + 0x418);
+        return playableForm(CSS_TRAINER + (drawn >= 1 && drawn <= 3 ? drawn : 2), css);
+    }
+
+    int shieldForm(const u8* area, int css)
+    {
+        if (css != CSS_SAMUS || !isPtr((u32)area) || !Online::inScene("scSelctCharacter") ||
+            *(const u32*)SEL_EXIT_SAMUS != 0x2C030003 || *(const u32*)SEL_EXIT_ZSS != 0x3BA00004 ||
+            *(const u32*)(SEL_EXIT_SAMUS - 0xC8) != 0x3C00806A || *(const u32*)(SEL_EXIT_SAMUS - 0x90) != 0x38630800) {
+            return css;
+        }
+        const int pad = *(const int*)(area + 0x1DC);
+        const u32 ps = *(const u32*)0x805A0040;
+        if (pad < 0 || pad >= 8 || !isPtr(ps)) return css;
+        const u8* st = (const u8*)(ps + 0x244 + 0x40 * pad);
+        const int type = *(const int*)(st + 0x3C);
+        if (*(const s8*)(st + 0x38) != 0 || type < 0 || type > 3) return css;
+        return *(const u32*)(st + 4) & *(const u32*)(SHIELD_MASKS + 4 * type) ? playableForm(CSS_ZSS, css) : css;
+    }
+
+    int formSlot(int css)
+    {
+        if (css == CSS_SHEIK) return CSS_ZELDA;
+        if (css == CSS_ZSS) return CSS_SAMUS;
+        if (css > CSS_TRAINER && css <= CSS_TRAINER + 3) return CSS_TRAINER;
+        return -1;
+    }
+
     bool playableCharKind(int kind)
     {
-        if (kind < 0 || kind > 0xFF || kind == KIND_GIGA_BOWSER || kind == KIND_WARIOMAN) return false;
+        if (kind < 0 || kind > 0xFF || bannedForm(kind)) return false;
         // A build whose slot table this cannot find (another patch at 0x800AF708): P+ v3.2's
         // roster, which is also what Dolphin checks by when the game published none (publish).
         if (!slotTable()) return kind <= 0x11 || (kind >= 0x13 && kind <= 0x2B) || kind == 0x32 || kind == 0x33 || kind == 0x35;
@@ -196,7 +343,7 @@ namespace Build {
             const u8* e = (const u8*)(t + css * 0x10);
             for (int k = 0; k < 2; k++) {
                 u8 kind = e[k];
-                if (kind == 0xFF || kind == KIND_GIGA_BOWSER || kind == KIND_WARIOMAN) continue;
+                if (kind == 0xFF || bannedForm(kind)) continue;
                 kinds[kind >> 3] |= (u8)(1 << (kind & 7));
             }
         }
