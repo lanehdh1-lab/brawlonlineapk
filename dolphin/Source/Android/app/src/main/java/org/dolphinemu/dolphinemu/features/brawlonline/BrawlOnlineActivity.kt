@@ -14,10 +14,16 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.flowWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.onEach
 import org.dolphinemu.dolphinemu.NativeLibrary
 import org.dolphinemu.dolphinemu.activities.EmulationActivity
+import org.dolphinemu.dolphinemu.features.brawlonline.setup.BrawlSetupNative
 import org.dolphinemu.dolphinemu.services.GameFileCacheManager
 import org.dolphinemu.dolphinemu.ui.main.ThemeProvider
 import org.dolphinemu.dolphinemu.ui.theme.DolphinTheme
@@ -70,9 +76,34 @@ class BrawlOnlineActivity : AppCompatActivity(), ThemeProvider {
     override fun onResume() {
         ThemeHelper.setCorrectTheme(this)
         super.onResume()
+        keepGameAlive()
+    }
+
+    /**
+     * Opening this screen over a running game pauses it (Dolphin pauses without its surface), and
+     * the server takes a game that stops beating for 30 s as gone: the room or the connection
+     * went with it (2026-12-09 report). While this screen is in front, the paused game counts as
+     * running, on its menus and in rooms only (a match or a search waits on this player for real),
+     * for at most KEEP_ALIVE_MAX_MS.
+     */
+    private fun keepGameAlive() {
+        val store = BrawlOnlineStore(this)
+        lifecycleScope.launch {
+            val until = System.currentTimeMillis() + KEEP_ALIVE_MAX_MS
+            while (isActive && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                System.currentTimeMillis() < until
+            ) {
+                val screen = withContext(Dispatchers.IO) { store.readGameStatus()?.screen }
+                if (NativeLibrary.IsRunning() && screen != "match" && screen != "searching")
+                    runCatching { BrawlSetupNative.keepAlive() }
+                delay(1000)
+            }
+        }
     }
 
     companion object {
+        private const val KEEP_ALIVE_MAX_MS = 5 * 60 * 1000L
+
         @JvmStatic
         fun launch(context: Context) {
             context.startActivity(Intent(context, BrawlOnlineActivity::class.java))

@@ -1055,4 +1055,5 @@ It can efficiently compress both junk data and encrypted Wii data.
     <string name="netplay_transfer_progress">%1$s/%2$s MiB</string>
     <string name="touch_controls">Touch controls</string>
     <string name="touch_controls_description">Show the on-screen buttons while a game runs. Turn off to play with a controller.</string>
+    <string name="ingame_brawl_online">Brawl Online: Unranked, Ranked, rooms…</string>
 </resources>

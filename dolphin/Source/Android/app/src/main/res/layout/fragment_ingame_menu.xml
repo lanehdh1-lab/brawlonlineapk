@@ -42,6 +42,11 @@
             android:orientation="vertical">
 
             <Button
+                android:id="@+id/menu_brawl_online"
+                style="@style/InGameMenuOption"
+                android:text="@string/ingame_brawl_online" />
+
+            <Button
                 android:id="@+id/menu_pause_emulation"
                 style="@style/InGameMenuOption"
                 android:text="@string/pause_emulation" />

@@ -19,6 +19,22 @@ object BrawlSetupNative {
     @JvmStatic
     external fun checkProjectPlusCard(imagePath: String): Int
 
+    /** Where the game's CPU is (PC, LR, call stack, scene); "" when no game runs. */
+    @JvmStatic
+    external fun cpuSnapshot(): String
+
+    /** Whether a disc image is unmodified Brawl: "key: value" lines (game_data, h3_ok, file sizes). */
+    @JvmStatic
+    external fun discCheck(path: String): String
+
+    /** Bytes of the image file at [offset] through Dolphin's disc reader; empty when the read fails. */
+    @JvmStatic
+    external fun rawRead(path: String, offset: Long, length: Int): ByteArray
+
+    /** Counts the paused game as running for the server (one beat). */
+    @JvmStatic
+    external fun keepAlive()
+
     fun describe(code: Int): String = when {
         code == OK -> "ok"
         code == CANNOT_OPEN_IMAGE -> "the SD card image could not be opened"

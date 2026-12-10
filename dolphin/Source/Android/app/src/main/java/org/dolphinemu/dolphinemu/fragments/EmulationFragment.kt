@@ -167,6 +167,8 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
 
     fun stopEmulation() {
         Log.debug("[EmulationFragment] Stopping emulation.")
+        // Brawl Online's diagnostic report: where the game was when the player left it.
+        org.dolphinemu.dolphinemu.features.brawlonline.setup.BrawlDiagnostics.noteExit()
         NativeLibrary.StopEmulation()
     }
 
