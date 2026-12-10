@@ -33,6 +33,8 @@
 #include "Common/Version.h"
 #include "Common/WindowSystemInfo.h"
 
+#include "BrawlOnline/Online/OnlineSession.h"
+#include "Core/Rollback/GameplayOnlineBackend.h"
 #include "Core/AchievementManager.h"
 #include "Core/Boot/Boot.h"
 #include "Core/BootManager.h"
@@ -521,6 +523,13 @@ JNIEXPORT void JNICALL Java_org_dolphinemu_dolphinemu_NativeLibrary_Initialize(J
   WiimoteReal::InitAdapterClass();
   UICommon::Init();
   UICommon::InitControllers(WindowSystemInfo(WindowSystemType::Android, nullptr, nullptr, nullptr));
+
+  // Online play: a match found from the game's own menus is handed to the session backend
+  // ([Online] SessionBackend, "gameplay" by default), which runs the online character select and
+  // the rollback match. DolphinQt and DolphinNoGUI do this at start-up; without it a connected
+  // match logs "no hand-off (no session backend)" and the game waits forever.
+  Gprb::RegisterOnlineBackend();
+  Online::Session::SelectConfigured();
 
   AchievementManager::GetInstance().Init(nullptr);
 }

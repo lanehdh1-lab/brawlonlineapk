@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The main screen's Brawl Online button: a labelled pill in the toolbar instead of a bare icon,
+     so it reads at a glance. Tapping it opens the Brawl Online menu (MainActivity). -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="wrap_content"
+    android:layout_height="match_parent"
+    android:paddingStart="4dp"
+    android:paddingEnd="8dp">
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/brawl_online_action"
+        style="@style/Widget.Material3.Button.TonalButton.Icon"
+        android:layout_width="wrap_content"
+        android:layout_height="44dp"
+        android:layout_gravity="center_vertical"
+        android:insetTop="0dp"
+        android:insetBottom="0dp"
+        android:minWidth="0dp"
+        android:paddingStart="14dp"
+        android:paddingEnd="16dp"
+        android:text="@string/grid_menu_brawl_group"
+        android:textSize="16sp"
+        android:textStyle="bold"
+        android:letterSpacing="0.02"
+        android:contentDescription="@string/grid_menu_brawl_group"
+        app:icon="@drawable/ic_brawl_online"
+        app:iconSize="24dp"
+        app:iconPadding="8dp" />
+</FrameLayout>

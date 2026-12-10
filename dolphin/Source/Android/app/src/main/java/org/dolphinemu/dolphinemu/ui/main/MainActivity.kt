@@ -116,7 +116,24 @@ class MainActivity : AppCompatActivity(), MainView, OnRefreshListener, ThemeProv
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.menu_game_grid, menu)
         this.menu = menu
+        // The Brawl Online button is a labelled pill (action_brawl_online); a custom action view
+        // doesn't open its submenu by itself, so show the same three choices here.
+        menu.findItem(R.id.menu_brawl_group)?.actionView
+            ?.findViewById<View>(R.id.brawl_online_action)
+            ?.setOnClickListener { showBrawlOnlineMenu(it) }
         return true
+    }
+
+    private fun showBrawlOnlineMenu(anchor: View) {
+        val popup = androidx.appcompat.widget.PopupMenu(this, anchor)
+        popup.menu.add(0, R.id.menu_brawl_online, 0, R.string.grid_menu_brawl_online)
+        popup.menu.add(0, R.id.menu_brawl_setup, 1, R.string.grid_menu_brawl_setup)
+        popup.menu.add(0, R.id.menu_brawl_touch, 2, R.string.grid_menu_brawl_touch).apply {
+            isCheckable = true
+            isChecked = org.dolphinemu.dolphinemu.features.brawlonline.BrawlOnlineStore(this@MainActivity).touchControls
+        }
+        popup.setOnMenuItemClickListener { presenter.handleOptionSelection(it.itemId, this) }
+        popup.show()
     }
 
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {

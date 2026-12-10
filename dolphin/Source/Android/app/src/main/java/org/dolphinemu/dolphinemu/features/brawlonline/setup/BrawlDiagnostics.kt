@@ -125,6 +125,8 @@ object BrawlDiagnostics {
             line("Brawl Online game choice: ${prefs.all["gamePath"]}")
         }
         line("Game running now: ${runCatching { NativeLibrary.IsRunning() }.getOrNull()}")
+        line("Online match engine (session backend): " +
+            (runCatching { BrawlSetupNative.sessionBackend() }.getOrNull()?.ifEmpty { "NONE: connected matches can't start" } ?: "unknown"))
         runCatching { line("setup.json: " + File(user, "Online/setup.json").readText().replace("\n", " ")) }
         runCatching {
             line("game-status.json: " + File(user, "Online/game-status.json").readText().replace("\n", " "))
