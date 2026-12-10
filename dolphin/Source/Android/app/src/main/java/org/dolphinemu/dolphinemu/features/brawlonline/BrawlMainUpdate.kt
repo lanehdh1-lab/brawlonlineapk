@@ -54,7 +54,7 @@ object BrawlMainUpdate {
         if (Build.VERSION.SDK_INT >= 26 && !activity.packageManager.canRequestPackageInstalls()) {
             // Not done: back from Android's setting, the main screen checks again.
             MaterialAlertDialogBuilder(activity)
-                .setTitle("Brawl Online ${check.desktop} is out")
+                .setTitle(if (check.app != null) "App update ${check.app} is out" else "Brawl Online ${check.desktop} is out")
                 .setMessage("To update, allow Brawl Online to install updates: tap Open setting, turn on \"Allow from this source\", then come back.")
                 .setCancelable(false)
                 .setPositiveButton("Open setting") { _, _ ->
@@ -80,7 +80,7 @@ object BrawlMainUpdate {
             addView(bar)
         }
         val dialog: AlertDialog = MaterialAlertDialogBuilder(activity)
-            .setTitle("Updating to Brawl Online ${check.desktop}")
+            .setTitle(if (check.app != null) "Updating the app to ${check.app}" else "Updating to Brawl Online ${check.desktop}")
             .setView(body)
             .setCancelable(false)
             .show()

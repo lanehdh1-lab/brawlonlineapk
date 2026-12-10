@@ -54,11 +54,18 @@ object BrawlLaunch {
         NativeConfig.setBoolean(layer, Settings.FILE_DOLPHIN, Settings.SECTION_INI_CORE, "WiiSDCardEnableFolderSync", false)
         // The disc the launcher boots, set again in case another setting layer lost it.
         NativeConfig.setString(layer, Settings.FILE_DOLPHIN, Settings.SECTION_INI_CORE, "DefaultISO", disc)
+        // The online input delay chosen on the Brawl Online screen.
+        BrawlInputDelay.writeConfig(store.inputDelay)
         NativeConfig.save(layer)
         // Without the Brawl save Project+ stops at "Create save file" and waits for a button.
         runCatching { BrawlSave.ensure(user) }
-        // The overlay as last set (Settings > Controllers, the Brawl Online switch or the home menu).
-        runCatching { BrawlControls.apply(BooleanSetting.MAIN_SHOW_INPUT_OVERLAY.boolean) }
+        // A connected controller plays GameCube port 1 with the on-screen controls hidden
+        // (BrawlGamepad); without one, the overlay as last set.
+        runCatching { BrawlGamepad.setUp(context, store.touchControls, BooleanSetting.MAIN_SHOW_INPUT_OVERLAY.boolean) }
+            .onFailure {
+                org.dolphinemu.dolphinemu.utils.Log.warning("[BrawlGamepad] set-up failed: $it")
+                runCatching { BrawlControls.apply(BooleanSetting.MAIN_SHOW_INPUT_OVERLAY.boolean) }
+            }
         // The desktop's per-game settings for P+'s launchers (dolphin/Data/user/GameSettings, which
         // the desktop launcher ships in Dolphin's User folder): dual core with the deterministic GPU
         // thread (GPUDeterminismMode fake-completion). Rollback needs it: without it a rollback can

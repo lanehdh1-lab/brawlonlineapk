@@ -32,6 +32,7 @@ import org.dolphinemu.dolphinemu.utils.ThemeHelper
 /** Sign in, queue, create or join a room; the game itself does the rest (docs/rooms-protocol.md). */
 class BrawlOnlineActivity : AppCompatActivity(), ThemeProvider {
     override var themeId: Int = 0
+    private var viewModel: BrawlOnlineViewModel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         ThemeHelper.setTheme(this)
@@ -43,6 +44,7 @@ class BrawlOnlineActivity : AppCompatActivity(), ThemeProvider {
         val updated = BrawlUpdater.consumeLaunchAfterUpdate(this)
 
         val viewModel = ViewModelProvider(this)[BrawlOnlineViewModel::class.java]
+        this.viewModel = viewModel
 
         viewModel.launchGame
             .flowWithLifecycle(lifecycle, Lifecycle.State.STARTED)
@@ -89,6 +91,8 @@ class BrawlOnlineActivity : AppCompatActivity(), ThemeProvider {
         ThemeHelper.setCorrectTheme(this)
         super.onResume()
         keepGameAlive()
+        // The "Ready to play" checklist: a controller or the network may have changed meanwhile.
+        viewModel?.refreshReadiness()
     }
 
     /**

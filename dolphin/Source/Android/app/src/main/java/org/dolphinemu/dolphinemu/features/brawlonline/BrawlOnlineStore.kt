@@ -37,6 +37,20 @@ class BrawlOnlineStore(context: Context) {
         get() = prefs.getBoolean(KEY_TOUCH, true)
         set(value) = prefs.edit().putBoolean(KEY_TOUCH, value).apply()
 
+    /** The online input delay setting (BrawlInputDelay); Automatic: Normal unless changed. */
+    var inputDelay: Int
+        get() = prefs.getInt(KEY_INPUT_DELAY, BrawlInputDelay.NORMAL)
+        set(value) = prefs.edit().putInt(KEY_INPUT_DELAY, value).apply()
+
+    /** A running game takes a changed input delay from its next frame (core: PollInputDelayRequest). */
+    fun writeInputDelayRequest(setting: Int) {
+        val o = JSONObject()
+            .put("version", 1)
+            .put("id", java.util.UUID.randomUUID().toString())
+            .put("inputDelay", BrawlInputDelay.forGame(setting))
+        writeAtomically(File(onlineDir(), "input-delay.json"), o.toString())
+    }
+
     private fun onlineDir(): File {
         // The directory Dolphin's native side uses (set when the main screen started).
         return File(DirectoryInitialization.getUserDirectory(), "Online").also { it.mkdirs() }
@@ -95,6 +109,7 @@ class BrawlOnlineStore(context: Context) {
         private const val KEY_TOKEN = "sessionToken"
         private const val KEY_GAME = "gamePath"
         private const val KEY_TOUCH = "touchControls"
+        private const val KEY_INPUT_DELAY = "input_delay"
         const val STATUS_FRESH_MS = 15_000L
     }
 }

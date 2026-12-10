@@ -46,6 +46,8 @@ android {
 
         buildConfigField("String", "GIT_HASH", "\"${getGitHash()}\"")
         buildConfigField("String", "BRANCH", "\"${getBranch()}\"")
+        // The Android app's own version (1.2.5), next to the Brawl Online version in versionName.
+        buildConfigField("String", "BRAWL_APP_VERSION", "\"${brawlAppVersion()}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -239,3 +241,8 @@ fun getBranch(): String {
 
     return "master"
 }
+
+/** tools/android/APP_VERSION: the Android app's version, raised with each app release. */
+fun brawlAppVersion(): String =
+    runCatching { rootProject.file("../../../tools/android/APP_VERSION").readText().trim() }
+        .getOrDefault("").ifEmpty { "?" }

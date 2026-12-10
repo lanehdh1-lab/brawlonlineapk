@@ -53,7 +53,12 @@ fun BrawlOnlineScreen(
     vm: BrawlOnlineViewModel,
 ) {
     DolphinScaffold(
-        title = { Text("Brawl Online") },
+        title = {
+            Column {
+                Text("Brawl Online")
+                Text(BrawlVersion.label(), style = MaterialTheme.typography.bodySmall)
+            }
+        },
         navigationIcon = {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
         },
@@ -136,10 +141,12 @@ private fun ConnectCodeForm(account: Account, busy: Boolean, vm: BrawlOnlineView
 @Composable
 private fun Home(state: OnlineUiState, account: Account, games: List<GameChoice>, vm: BrawlOnlineViewModel) {
     var pickGame by remember { mutableStateOf(false) }
+    var pickDelay by remember { mutableStateOf(false) }
     var code by remember { mutableStateOf("") }
     val rooms = state.rooms
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item { ReadyToPlay(state.readiness, vm) }
         item {
             Text(account.displayName, style = MaterialTheme.typography.titleLarge)
             Text(
@@ -156,12 +163,30 @@ private fun Home(state: OnlineUiState, account: Account, games: List<GameChoice>
                 Column(Modifier.weight(1f)) {
                     Text("Touch controls", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "On-screen buttons in the game. Turn off to play with a controller. " +
-                            "Applies the next time the game starts (in the game: menu, Toggle Controls).",
+                        "On-screen buttons in the game. A controller connected before Start is used " +
+                            "instead and hides them. Applies the next time the game starts " +
+                            "(in the game: menu, Toggle Controls).",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 Switch(checked = state.touchControls, onCheckedChange = vm::setTouchControls)
+            }
+        }
+        item {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Input delay", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        BrawlInputDelay.label(state.inputDelay) + ". More delay means fewer rollbacks " +
+                            "(less stutter and teleporting) on a slow connection.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                TextButton(onClick = { pickDelay = true }) { Text("Change") }
             }
         }
         item {
@@ -218,6 +243,30 @@ private fun Home(state: OnlineUiState, account: Account, games: List<GameChoice>
         item { TextButton(onClick = vm::logout) { Text("Sign out") } }
     }
 
+    if (pickDelay) {
+        AlertDialog(
+            onDismissRequest = { pickDelay = false },
+            confirmButton = { TextButton({ pickDelay = false }) { Text("Cancel") } },
+            title = { Text("Input delay") },
+            text = {
+                LazyColumn {
+                    items(BrawlInputDelay.OPTIONS, key = { it.setting }) { o ->
+                        Column(
+                            Modifier.fillMaxWidth().clickable { vm.setInputDelay(o.setting); pickDelay = false }
+                                .padding(vertical = 10.dp),
+                        ) {
+                            Text(
+                                (if (o.setting == state.inputDelay) "✓ " else "") + o.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                            if (o.detail.isNotEmpty())
+                                Text(o.detail, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            },
+        )
+    }
     if (pickGame) {
         AlertDialog(
             onDismissRequest = { pickGame = false },
@@ -239,6 +288,42 @@ private fun Home(state: OnlineUiState, account: Account, games: List<GameChoice>
                 }
             },
         )
+    }
+}
+
+/** What a match needs, each with a mark: ✓ ready, ! worth a look, ✗ missing, ? not known. */
+@Composable
+private fun ReadyToPlay(lines: List<BrawlReadiness.Line>?, vm: BrawlOnlineViewModel) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                Text("Ready to play", style = MaterialTheme.typography.titleSmall)
+                TextButton(onClick = vm::refreshReadiness) { Text("Check again") }
+            }
+            if (lines == null) {
+                Text("Checking…", style = MaterialTheme.typography.bodySmall)
+            } else {
+                for (line in lines) {
+                    val (mark, color) = when (line.level) {
+                        BrawlReadiness.Level.OK -> "✓" to MaterialTheme.colorScheme.primary
+                        BrawlReadiness.Level.WARN -> "!" to MaterialTheme.colorScheme.tertiary
+                        BrawlReadiness.Level.BAD -> "✗" to MaterialTheme.colorScheme.error
+                        BrawlReadiness.Level.UNKNOWN -> "?" to MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(mark, color = color, style = MaterialTheme.typography.bodyMedium)
+                        Column {
+                            Text(line.title, style = MaterialTheme.typography.bodyMedium)
+                            Text(line.detail, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

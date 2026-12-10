@@ -279,6 +279,8 @@ jobs:
             --title "Brawl Online Android (debug build)" --notes "Install on your phone: download brawlonline-android.apk.
 
           version: $BRAWL_ONLINE_VERSION
+          versionCode: $new
+          app: $(cat tools/android/APP_VERSION 2>/dev/null || echo unknown)
           branch: $GITHUB_REF_NAME
           commit: $GITHUB_SHA"
           gh release download android-latest -p brawlonline-android.apk -O uploaded.apk --clobber

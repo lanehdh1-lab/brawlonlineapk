@@ -80,6 +80,7 @@ object BrawlDiagnostics {
         fun line(text: String) { out.append(text).append('\n') }
 
         line("Brawl Online diagnostic report, ${Instant.now()}")
+        line("${org.dolphinemu.dolphinemu.features.brawlonline.BrawlVersion.label()} (${BuildConfig.VERSION_NAME}, versionCode ${BuildConfig.VERSION_CODE})")
         line("App ${BuildConfig.VERSION_NAME}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), " +
             "${Build.MANUFACTURER} ${Build.MODEL}, ABIs ${Build.SUPPORTED_ABIS.joinToString()}")
         line("Free space: ${runCatching { StatFs(user.path).availableBytes / (1024 * 1024) }.getOrNull()} MB")

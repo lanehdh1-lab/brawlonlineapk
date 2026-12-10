@@ -28,13 +28,16 @@ data class OnlineUiState(
     val gamePath: String? = null,
     val gameRunning: Boolean = false,
     val touchControls: Boolean = true,
+    val inputDelay: Int = BrawlInputDelay.NORMAL,
+    /** The "Ready to play" checklist; null until the first check finishes. */
+    val readiness: List<BrawlReadiness.Line>? = null,
 )
 
 class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
     private val api = BrawlOnlineApi()
     private val store = BrawlOnlineStore(app)
 
-    private val _state = MutableStateFlow(OnlineUiState(gamePath = store.gamePath, touchControls = store.touchControls))
+    private val _state = MutableStateFlow(OnlineUiState(gamePath = store.gamePath, touchControls = store.touchControls, inputDelay = store.inputDelay))
     val state = _state.asStateFlow()
 
     /** The activity starts the emulator (it needs an Activity) with this game file. */
@@ -80,7 +83,7 @@ class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
         val token = store.sessionToken
         poller?.cancel()
         store.clearLogin()
-        _state.value = OnlineUiState(gamePath = store.gamePath, touchControls = store.touchControls)
+        _state.value = OnlineUiState(gamePath = store.gamePath, touchControls = store.touchControls, inputDelay = store.inputDelay)
         if (token != null)
             viewModelScope.launch(Dispatchers.IO) { runCatching { api.logout(token) } }
     }
@@ -105,6 +108,30 @@ class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The on-screen controls on or off; the game takes it at its next start (its own menu has Toggle Controls). */
+    private var readinessJob: Job? = null
+
+    /** The checklist, again (the screen opening or coming back: a controller may have connected). */
+    fun refreshReadiness() {
+        if (readinessJob?.isActive == true) return
+        val app = getApplication<Application>()
+        org.dolphinemu.dolphinemu.utils.AfterDirectoryInitializationRunner().runWithoutLifecycle {
+            readinessJob = viewModelScope.launch {
+                val lines = withContext(Dispatchers.IO) { BrawlReadiness.check(app) }
+                _state.value = _state.value.copy(readiness = lines)
+            }
+        }
+    }
+
+    /** Saved for the next start of the game; a running game takes it from its next frame. */
+    fun setInputDelay(setting: Int) {
+        store.inputDelay = setting
+        _state.value = _state.value.copy(inputDelay = setting)
+        viewModelScope.launch(Dispatchers.IO) {
+            if (store.isGameRunning())
+                runCatching { store.writeInputDelayRequest(setting) }
+        }
+    }
+
     fun setTouchControls(enabled: Boolean) {
         store.touchControls = enabled
         _state.value = _state.value.copy(touchControls = enabled)

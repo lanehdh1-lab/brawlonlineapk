@@ -69,6 +69,8 @@ class MainActivity : AppCompatActivity(), MainView, OnRefreshListener, ThemeProv
         ThemeHelper.enableStatusBarScrollTint(this, binding.appbarMain)
 
         binding.toolbarMain.setTitle(R.string.app_name)
+        // Brawl Online: which app and which Brawl Online are installed, at a glance.
+        binding.toolbarMain.subtitle = org.dolphinemu.dolphinemu.features.brawlonline.BrawlVersion.label()
         setSupportActionBar(binding.toolbarMain)
 
         // Set up the FAB.
@@ -111,9 +113,18 @@ class MainActivity : AppCompatActivity(), MainView, OnRefreshListener, ThemeProv
         }
 
         presenter.onResume()
-        // Brawl Online: behind the desktop's version, download and install the update now.
-        org.dolphinemu.dolphinemu.features.brawlonline.BrawlMainUpdate.onMainScreen(this)
+        // Brawl Online: after a crash, offer the report first; then, behind the desktop's version,
+        // download and install the update.
+        val checkUpdate = { org.dolphinemu.dolphinemu.features.brawlonline.BrawlMainUpdate.onMainScreen(this) }
+        val crashShown = org.dolphinemu.dolphinemu.features.brawlonline.BrawlCrashNotice
+            .showIfNeeded(this, saveCrashReport, after = checkUpdate)
+        if (!crashShown) checkUpdate()
     }
+
+    // Brawl Online's crash notice: the report file the player picks.
+    private val saveCrashReport = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri -> org.dolphinemu.dolphinemu.features.brawlonline.BrawlCrashNotice.saveReport(this, uri) }
 
     override fun onStop() {
         super.onStop()

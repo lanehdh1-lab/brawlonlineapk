@@ -42,7 +42,8 @@ object BrawlUpdater {
         object UpToDate : Check()
         /** Desktop moved on; the phone build for it is not published yet. */
         data class Building(val desktop: String) : Check()
-        data class Ready(val desktop: String, val apkUrl: String) : Check()
+        /** [app]: set when it is a newer build of the app for the same Brawl Online (its app version). */
+        data class Ready(val desktop: String, val apkUrl: String, val app: String? = null) : Check()
         /** Could not tell (offline, a server down): play on. */
         data class Unknown(val why: String) : Check()
     }
@@ -54,18 +55,25 @@ object BrawlUpdater {
 
     fun check(): Check = try {
         val desktop = desktopVersion() ?: return Check.Unknown("no version in the desktop feed")
-        if (!isNewer(desktop, installedVersion())) {
-            Check.UpToDate
-        } else {
-            val release = JSONObject(httpText(RELEASE))
-            val published = Regex("(?m)^\\s*version:\\s*([0-9.]+)\\s*$").find(release.optString("body"))?.groupValues?.get(1)
-            val assets = release.optJSONArray("assets")
-            var url: String? = null
-            for (i in 0 until (assets?.length() ?: 0)) {
-                val a = assets!!.getJSONObject(i)
-                if (a.optString("name") == APK_NAME) url = a.optString("browser_download_url")
-            }
-            if (published == desktop && url != null) Check.Ready(desktop, url) else Check.Building(desktop)
+        val newerBrawl = isNewer(desktop, installedVersion())
+        val release = JSONObject(httpText(RELEASE))
+        val body = release.optString("body")
+        fun field(name: String) = Regex("(?m)^\\s*$name:\\s*(\\S+)\\s*$").find(body)?.groupValues?.get(1)
+        val published = field("version")
+        val assets = release.optJSONArray("assets")
+        var url: String? = null
+        for (i in 0 until (assets?.length() ?: 0)) {
+            val a = assets!!.getJSONObject(i)
+            if (a.optString("name") == APK_NAME) url = a.optString("browser_download_url")
+        }
+        when {
+            newerBrawl && published == desktop && url != null -> Check.Ready(desktop, url)
+            newerBrawl -> Check.Building(desktop)
+            // The same Brawl Online: a newer build of the app itself (the release notes' versionCode).
+            published == desktop && url != null &&
+                (field("versionCode")?.toLongOrNull() ?: 0L) > BuildConfig.VERSION_CODE.toLong() ->
+                Check.Ready(desktop, url, app = field("app") ?: "new build")
+            else -> Check.UpToDate
         }
     } catch (e: Exception) {
         Log.warning("[BrawlUpdater] check failed: $e")
