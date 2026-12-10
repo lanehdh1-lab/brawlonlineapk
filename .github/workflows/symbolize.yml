@@ -1,0 +1,93 @@
+# Symbolize a native crash: rebuilds this commit as android.yml does (same version stamp), keeps the
+# unstripped libmain.so, checks its BuildId against the tombstone's, and resolves the given pcs to
+# functions and source lines in the log. Diagnostics only; publishes nothing.
+name: symbolize
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Brawl Online version the crashing build was stamped with"
+        default: "0.2.42"
+      build_id:
+        description: "libmain.so BuildId from the tombstone (empty: just print it)"
+        default: ""
+      pcs:
+        description: "rel_pc values from the tombstone, space separated hex"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  symbolize:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Stamp the Brawl Online version
+        # The servers hold a client to the current release: unstamped, the core reports 0.1.0 and
+        # matchmaking answers "update required". Stamped in this checkout only, never committed.
+        # Empty input: the version the desktop launchers update to (their electron-updater feed), so
+        # this build is the release desktop players have. Sync the code too (tools/android/sync-upstream.sh).
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          v="$INPUT_VERSION"
+          if [ -z "$v" ]; then
+            v=$(curl -fsSL --retry 3 https://brawlonline.net/updates/launcher/latest.yml | sed -n 's/^version: *//p' | tr -d "\"'\r ")
+          fi
+          echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::No Brawl Online version (got '$v')"; exit 1; }
+          echo "Brawl Online version: $v"
+          echo "BRAWL_ONLINE_VERSION=$v" >> "$GITHUB_ENV"
+          .github/scripts/stamp-version.sh "$v"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install NDK and CMake
+        run: |
+          SDKM=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          yes | "$SDKM" --licenses >/dev/null || true
+          # Missing packages are fetched by Gradle (licenses are accepted above), so a name that
+          # sdkmanager does not know must not fail the job.
+          for pkg in "ndk;30.0.15729638" "cmake;3.31.6"; do "$SDKM" --install "$pkg" || true; done
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ninja-build ccache gettext
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.ccache
+            ~/.gradle/caches
+          key: android-${{ github.sha }}
+          restore-keys: android-
+      - name: Build APK (arm64-v8a)
+        working-directory: dolphin/Source/Android
+        shell: bash  # runs with pipefail, so a failed gradlew is not hidden by tee
+        env:
+          CCACHE_MAXSIZE: 3G
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: ./gradlew --no-daemon assembleDebug -Pandroid.injected.build.abi=arm64-v8a -Pandroid.injected.testOnly=false 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+      - name: Locate APK
+      - name: Symbolize
+        env:
+          WANT_ID: ${{ inputs.build_id }}
+          PCS: ${{ inputs.pcs }}
+        run: |
+          NDK="$ANDROID_HOME/ndk/30.0.15729638"
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          lib=$(find dolphin/Source/Android/app/build/intermediates -path '*arm64-v8a*' -name libmain.so -size +50M | grep -v stripped | head -1)
+          [ -n "$lib" ] || lib=$(find dolphin/Source/Android -name libmain.so | xargs ls -S | head -1)
+          echo "unstripped: $lib ($(stat -c %s "$lib") bytes)"
+          id=$("$BIN/llvm-readelf" -n "$lib" | sed -n 's/.*Build ID: //p' | head -1)
+          echo "BuildId: $id"
+          if [ -n "$WANT_ID" ] && [ "$WANT_ID" != "$id" ]; then echo "::warning::BuildId differs from the tombstone's $WANT_ID; lines may be off"; fi
+          for pc in $PCS; do
+            echo "== pc $pc"
+            "$BIN/llvm-addr2line" -f -C -i -e "$lib" "0x${pc#0x}"
+          done
