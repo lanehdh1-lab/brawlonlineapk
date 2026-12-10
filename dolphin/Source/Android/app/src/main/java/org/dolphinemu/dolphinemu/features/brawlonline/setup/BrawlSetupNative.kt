@@ -39,6 +39,18 @@ object BrawlSetupNative {
     @JvmStatic
     external fun sessionBackend(): String
 
+    /** The online chat as JSON (BrawlChatOverlay); "" when [knownSerial] is still current. */
+    @JvmStatic
+    external fun chatView(knownSerial: Long): String
+
+    /** Sends a chat message: "sent", "empty", "no-group", "no-readers" or "too-fast". */
+    @JvmStatic
+    external fun chatSend(text: String): String
+
+    /** The launcher's quick-chat messages, one per line ("" when none). */
+    @JvmStatic
+    external fun quickChat(): String
+
     fun describe(code: Int): String = when {
         code == OK -> "ok"
         code == CANNOT_OPEN_IMAGE -> "the SD card image could not be opened"

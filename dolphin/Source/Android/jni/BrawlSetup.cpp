@@ -14,6 +14,11 @@
 #include <jni.h>
 
 #include "BrawlOnline/Online/OnlineSession.h"
+#include "BrawlOnline/Online/Chat.h"
+#include "BrawlOnline/Online/QuickChat.h"
+#include "BrawlOnline/Config/OnlineSettings.h"
+#include "Common/Config/Config.h"
+#include <picojson.h>
 #include "jni/AndroidCommon/AndroidCommon.h"
 
 #include <ff.h>
@@ -488,5 +493,84 @@ JNIEXPORT jstring JNICALL Java_org_dolphinemu_dolphinemu_features_brawlonline_se
     JNIEnv* env, jclass)
 {
   return ToJString(env, Online::Session::BackendName());
+}
+
+/**
+ * The online chat for the app's chat panel: the room's or the match's group as JSON
+ * ({"serial", "active", "title", "disabled", "members": [...], "lines": [...]}), or "" when
+ * `known_serial` is still current.
+ */
+JNIEXPORT jstring JNICALL Java_org_dolphinemu_dolphinemu_features_brawlonline_setup_BrawlSetupNative_chatView(
+    JNIEnv* env, jclass, jlong known_serial)
+{
+  const std::optional<Online::Chat::View> view = Online::Chat::GetView(static_cast<u64>(known_serial));
+  if (!view)
+    return ToJString(env, "");
+  picojson::object o;
+  o["serial"] = picojson::value(static_cast<double>(view->serial));
+  o["active"] = picojson::value(view->active);
+  o["room"] = picojson::value(view->room);
+  o["title"] = picojson::value(view->title);
+  o["group"] = picojson::value(static_cast<double>(view->group_number));
+  o["disabled"] = picojson::value(Config::Get(Config::ONLINE_DISABLE_CHAT));
+  picojson::array members;
+  for (const auto& m : view->members)
+  {
+    picojson::object j;
+    j["name"] = picojson::value(m.name);
+    j["code"] = picojson::value(m.code);
+    j["me"] = picojson::value(m.is_me);
+    j["color"] = picojson::value(static_cast<double>(m.color));
+    members.emplace_back(std::move(j));
+  }
+  o["members"] = picojson::value(std::move(members));
+  picojson::array lines;
+  for (const auto& l : view->lines)
+  {
+    picojson::object j;
+    j["id"] = picojson::value(static_cast<double>(l.id));
+    j["kind"] = picojson::value(l.kind == Online::Chat::Line::Kind::Own     ? "own" :
+                                l.kind == Online::Chat::Line::Kind::Message ? "message" :
+                                                                               "system");
+    j["name"] = picojson::value(Online::Chat::IsHidden(l.uid) ? std::string() : l.name);
+    j["text"] = picojson::value(Online::Chat::IsHidden(l.uid) ? std::string("(ignored)") : l.text);
+    j["color"] = picojson::value(static_cast<double>(l.color));
+    lines.emplace_back(std::move(j));
+  }
+  o["lines"] = picojson::value(std::move(lines));
+  return ToJString(env, picojson::value(std::move(o)).serialize());
+}
+
+/** Sends a chat message: "sent", "empty", "no-group", "no-readers" or "too-fast". */
+JNIEXPORT jstring JNICALL Java_org_dolphinemu_dolphinemu_features_brawlonline_setup_BrawlSetupNative_chatSend(
+    JNIEnv* env, jclass, jstring j_text)
+{
+  switch (Online::Chat::Send(GetJString(env, j_text)))
+  {
+  case Online::Chat::SendResult::Sent:
+    return ToJString(env, "sent");
+  case Online::Chat::SendResult::Empty:
+    return ToJString(env, "empty");
+  case Online::Chat::SendResult::NoGroup:
+    return ToJString(env, "no-group");
+  case Online::Chat::SendResult::NoReaders:
+    return ToJString(env, "no-readers");
+  case Online::Chat::SendResult::TooFast:
+    return ToJString(env, "too-fast");
+  }
+  return ToJString(env, "");
+}
+
+/** The quick-chat messages (launcher's quick-chat.json), newline-separated; empty ones dropped. */
+JNIEXPORT jstring JNICALL Java_org_dolphinemu_dolphinemu_features_brawlonline_setup_BrawlSetupNative_quickChat(
+    JNIEnv* env, jclass)
+{
+  std::string out;
+  for (const std::string& m : Online::QuickChat::GetMessages())
+  {
+    if (!m.empty())
+      out += m + "\n";
+  }
+  return ToJString(env, out);
 }
 }

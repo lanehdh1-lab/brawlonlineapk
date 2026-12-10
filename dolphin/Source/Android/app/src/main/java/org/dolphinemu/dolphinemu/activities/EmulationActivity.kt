@@ -181,6 +181,8 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
         }
     }
 
+    private var brawlChat: org.dolphinemu.dolphinemu.features.brawlonline.BrawlChatOverlay? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         ThemeHelper.setTheme(this)
 
@@ -212,6 +214,9 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
         setContentView(binding.root)
 
         setInsets()
+
+        // Brawl Online's chat for phones, over the game (shown only while there is a chat).
+        brawlChat = org.dolphinemu.dolphinemu.features.brawlonline.BrawlChatOverlay(this, binding.frameContent)
 
         // Find or create the EmulationFragment
         emulationFragment = supportFragmentManager
@@ -344,6 +349,7 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
     }
 
     override fun onBackPressed() {
+        if (brawlChat?.closePanel() == true) return
         if (!closeSubmenu()) {
             toggleMenu()
         }
@@ -542,6 +548,8 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
 
     // Gets button presses
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Typing in Brawl Online's chat: the keys are text for its box, not controller buttons.
+        if (brawlChat?.isTyping == true) return super.dispatchKeyEvent(event)
         if (!menuVisible) {
             if (ControllerInterface.dispatchKeyEvent(event)) {
                 return true
