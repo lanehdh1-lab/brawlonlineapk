@@ -179,9 +179,14 @@ object BrawlUpdater {
         return false
     }
 
-    /** Hands the APK to Android's installer; Android asks the player to confirm. */
-    fun install(context: Context, apk: File, version: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putString(KEY_LAUNCH_AFTER, version) }
+    /**
+     * Hands the APK to Android's installer; Android asks the player to confirm. [startGameAfter]:
+     * the updated app goes straight into the game (Brawl Online's Start); otherwise it opens as usual.
+     */
+    fun install(context: Context, apk: File, version: String, startGameAfter: Boolean = true) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+            if (startGameAfter) putString(KEY_LAUNCH_AFTER, version) else remove(KEY_LAUNCH_AFTER)
+        }
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)

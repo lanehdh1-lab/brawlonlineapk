@@ -111,6 +111,8 @@ class MainActivity : AppCompatActivity(), MainView, OnRefreshListener, ThemeProv
         }
 
         presenter.onResume()
+        // Brawl Online: behind the desktop's version, download and install the update now.
+        org.dolphinemu.dolphinemu.features.brawlonline.BrawlMainUpdate.onMainScreen(this)
     }
 
     override fun onStop() {
