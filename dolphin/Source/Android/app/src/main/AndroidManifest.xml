@@ -26,6 +26,8 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Brawl Online updates itself to the desktop's release before starting (BrawlUpdater). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <uses-permission android:name="com.android.providers.tv.permission.READ_EPG_DATA"/>
     <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
@@ -142,6 +144,14 @@
             android:name=".features.brawlonline.BrawlOnlineActivity"
             android:exported="false"
             android:theme="@style/Theme.Dolphin.Main" />
+
+        <receiver
+            android:name=".features.brawlonline.BrawlUpdateReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <activity
             android:name=".features.brawlonline.setup.BrawlSetupActivity"

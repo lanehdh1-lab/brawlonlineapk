@@ -168,7 +168,7 @@ private fun Home(state: OnlineUiState, account: Account, games: List<GameChoice>
             val game = games.firstOrNull { it.path == state.gamePath }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
-                    "Brawl disc: " + (game?.title
+                    "Brawl ISO: " + (game?.title
                         ?: state.gamePath?.takeIf { it.endsWith(".dol", true) }?.let { "the one from Game setup" }
                         ?: state.gamePath ?: "the one from Game setup"),
                     Modifier.weight(1f).padding(top = 8.dp),
@@ -222,7 +222,7 @@ private fun Home(state: OnlineUiState, account: Account, games: List<GameChoice>
         AlertDialog(
             onDismissRequest = { pickGame = false },
             confirmButton = { TextButton({ pickGame = false }) { Text("Cancel") } },
-            title = { Text("Choose the Brawl disc") },
+            title = { Text("Choose the Brawl ISO") },
             text = {
                 if (games.isEmpty()) {
                     Text("No games found. Open Brawl Online game setup from the main menu first.")

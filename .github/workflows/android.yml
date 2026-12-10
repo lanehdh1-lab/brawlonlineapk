@@ -172,7 +172,11 @@ jobs:
           sum=$(sha256sum brawlonline-android.apk | cut -d' ' -f1)
           gh release delete android-latest --yes --cleanup-tag || true
           gh release create android-latest brawlonline-android.apk --prerelease \
-            --title "Brawl Online Android (debug build)" --notes "Install on your phone: download brawlonline-android.apk."
+            --title "Brawl Online Android (debug build)" --notes "Install on your phone: download brawlonline-android.apk.
+
+          version: $BRAWL_ONLINE_VERSION
+          branch: $GITHUB_REF_NAME
+          commit: $GITHUB_SHA"
           gh release download android-latest -p brawlonline-android.apk -O uploaded.apk --clobber
           [ "$(sha256sum uploaded.apk | cut -d' ' -f1)" = "$sum" ] || { echo "::error::The uploaded APK differs from the built one"; exit 1; }
           echo "Release verified: sha256 $sum"

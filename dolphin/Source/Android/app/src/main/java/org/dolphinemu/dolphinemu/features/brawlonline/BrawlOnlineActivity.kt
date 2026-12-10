@@ -54,6 +54,16 @@ class BrawlOnlineActivity : AppCompatActivity(), ThemeProvider {
             }
             .launchIn(lifecycleScope)
 
+        // The updated app, after an update started from here: straight into the game.
+        val updated = BrawlUpdater.consumeLaunchAfterUpdate(this)
+        if (savedInstanceState == null && (updated || intent.getBooleanExtra(EXTRA_START_GAME, false))) {
+            // A fresh process (the updated app) may not have Dolphin's folders ready yet.
+            org.dolphinemu.dolphinemu.utils.AfterDirectoryInitializationRunner().runWithLifecycle(this) {
+                viewModel.skipUpdateCheck = true
+                viewModel.startGame()
+            }
+        }
+
         setContent {
             DolphinTheme {
                 val games = GameFileCacheManager.getGameFiles().observeAsState(emptyArray()).value
@@ -103,6 +113,7 @@ class BrawlOnlineActivity : AppCompatActivity(), ThemeProvider {
 
     companion object {
         private const val KEEP_ALIVE_MAX_MS = 5 * 60 * 1000L
+        const val EXTRA_START_GAME = "start_game"
 
         @JvmStatic
         fun launch(context: Context) {

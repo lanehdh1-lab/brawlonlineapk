@@ -38,9 +38,9 @@ object BrawlLaunch {
             }
         }
         val disc = status.discPath
-            ?: throw NotReady("No Brawl disc chosen. Open Brawl Online > Game setup and choose the disc (step 3).")
+            ?: throw NotReady("No Brawl ISO chosen. Open Brawl Online > Game setup and choose it (step 2).")
         if (!installer.checkDisc(disc).ok)
-            throw NotReady("The Brawl disc can no longer be read. Choose it again in Brawl Online > Game setup.")
+            throw NotReady("The Brawl ISO can no longer be read. Choose it again in Brawl Online > Game setup.")
 
         if (status.pluginAvailable && !status.pluginInstalled)
             installer.installPlugin()
