@@ -1,0 +1,80 @@
+# Keeps the Android app on the desktop's Brawl Online release. The servers turn away any client
+# that is not the current release ("Close Dolphin and update to 0.2.36"), so each desktop release
+# would lock phones out until someone synced and rebuilt by hand.
+#
+# Every 30 minutes: when the desktop launchers' feed names a newer version than the published APK,
+# bring the release branch (TRACK_BRANCH, the current app version: 1.2) up to upstream's code
+# (tools/android/sync-upstream.sh), push it, and run the android workflow on it, which builds,
+# checks and publishes the APK. The app then updates itself before Brawl Online starts
+# (BrawlUpdater).
+# A sync that does not apply cleanly fails this run (GitHub emails the repo owner) and nothing is
+# published.
+name: android-track
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: android-track
+  cancel-in-progress: false
+
+jobs:
+  track:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TRACK_BRANCH: "1.2"
+    steps:
+      - name: Compare the desktop release with the published APK
+        id: cmp
+        run: |
+          want=$(curl -fsSL --retry 3 https://brawlonline.net/updates/launcher/latest.yml | sed -n 's/^version: *//p' | tr -d "\"'\r ")
+          echo "$want" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::No desktop version (got '$want')"; exit 1; }
+          notes=$(gh release view android-latest --json body -q .body 2>/dev/null || true)
+          have=$(printf '%s\n' "$notes" | sed -n 's/^ *version: *//p' | head -1)
+          branch="$TRACK_BRANCH"
+          echo "desktop $want, APK ${have:-unknown} from $branch"
+          echo "want=$want" >> "$GITHUB_OUTPUT"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          if [ "$want" = "$have" ]; then echo "up to date"; echo "stale=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # A build already running on that branch will publish the new version itself.
+          running=$(gh run list --workflow android.yml --branch "$branch" --event workflow_dispatch \
+            --json status -q '[.[] | select(.status != "completed")] | length')
+          if [ "${running:-0}" != "0" ]; then echo "a build is running"; echo "stale=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "stale=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v6
+        if: steps.cmp.outputs.stale == 'true'
+        with:
+          ref: ${{ steps.cmp.outputs.branch }}
+          fetch-depth: 0
+          lfs: false
+
+      - name: Sync upstream code and push
+        if: steps.cmp.outputs.stale == 'true'
+        env:
+          GIT_LFS_SKIP_SMUDGE: "1"
+          BRANCH: ${{ steps.cmp.outputs.branch }}
+          WANT: ${{ steps.cmp.outputs.want }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
+          sh tools/android/sync-upstream.sh
+          if ! git diff --cached --quiet; then
+            git commit -m "Sync upstream Brawl Online to $(cat tools/android/UPSTREAM) (desktop $WANT)"
+            git push origin "HEAD:$BRANCH"
+          fi
+
+      - name: Build and publish the APK
+        if: steps.cmp.outputs.stale == 'true'
+        env:
+          BRANCH: ${{ steps.cmp.outputs.branch }}
+        run: gh workflow run android.yml --ref "$BRANCH"

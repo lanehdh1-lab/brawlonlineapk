@@ -55,6 +55,16 @@ class MainActivity : AppCompatActivity(), MainView, OnRefreshListener, ThemeProv
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        // Just updated from Brawl Online's Start, and Android didn't let the update open it:
+        // the first open of the app goes straight into Brawl Online and the game.
+        if (savedInstanceState == null &&
+            org.dolphinemu.dolphinemu.features.brawlonline.BrawlUpdater.hasLaunchAfterUpdate(this)
+        ) {
+            startActivity(
+                android.content.Intent(this, org.dolphinemu.dolphinemu.features.brawlonline.BrawlOnlineActivity::class.java)
+            )
+        }
+
         setInsets()
         ThemeHelper.enableStatusBarScrollTint(this, binding.appbarMain)
 

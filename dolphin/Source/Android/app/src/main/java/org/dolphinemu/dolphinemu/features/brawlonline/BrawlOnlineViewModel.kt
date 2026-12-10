@@ -138,6 +138,7 @@ class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
         if (running && status?.busy == true)
             throw ApiException("busy", "The game is busy (a match or a search). Go back to its menus first.")
         // Checked before the request is written, so a game that cannot start leaves none behind.
+        if (!running && updateFirst()) return@launchIo
         val boot = if (running) "" else prepareLaunch() ?: return@launchIo
         store.writeHandOff(request)
         // The activity opens the game: a running one is brought to the front, else it is started.
@@ -153,8 +154,55 @@ class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
             _launchGame.tryEmit("")
             return@launchIo
         }
+        if (!skipUpdateCheck && updateFirst()) return@launchIo
+        skipUpdateCheck = false
         val boot = prepareLaunch() ?: return@launchIo
         _launchGame.tryEmit(boot)
+    }
+
+    /** Set by the updated app's automatic start: the check already ran before the update. */
+    var skipUpdateCheck = false
+
+    /**
+     * Before Brawl Online starts: when the desktop is on a newer Brawl Online than this app (the
+     * servers turn away older clients), install the matching APK first. True when an update is
+     * being installed: the game starts from the updated app instead.
+     */
+    private fun updateFirst(): Boolean {
+        val app = getApplication<Application>()
+        when (val check = BrawlUpdater.check()) {
+            is BrawlUpdater.Check.Ready -> {
+                if (!BrawlUpdater.canInstall(app)) {
+                    _state.value = _state.value.copy(
+                        error = "Brawl Online ${check.desktop} is out. Allow this app to install updates " +
+                            "(Android's setting just opened: turn on \"Allow from this source\"), then tap Start again.",
+                    )
+                    return true
+                }
+                _state.value = _state.value.copy(notice = "Updating to Brawl Online ${check.desktop}: downloading…")
+                val apk = BrawlUpdater.download(app, check.apkUrl) { pct ->
+                    _state.value = _state.value.copy(notice = "Updating to Brawl Online ${check.desktop}: downloading $pct%")
+                }
+                try {
+                    BrawlUpdater.verify(app, apk, check.desktop)
+                } catch (e: BrawlUpdater.UpdateFailed) {
+                    apk.delete()
+                    throw e
+                }
+                BrawlUpdater.install(app, apk, check.desktop)
+                _state.value = _state.value.copy(
+                    notice = "Confirm the update. Brawl Online ${check.desktop} then opens and starts the game " +
+                        "(if it doesn't, open the app once and it goes straight in).",
+                )
+                return true
+            }
+            is BrawlUpdater.Check.Building -> _state.value = _state.value.copy(
+                notice = "Desktop is on Brawl Online ${check.desktop}; the phone update for it is being built " +
+                    "(usually within the hour). Until then the servers may ask you to update.",
+            )
+            else -> Unit
+        }
+        return false
     }
 
     /** The file to boot, or null (with the reason shown) when the game setup is not finished. */
