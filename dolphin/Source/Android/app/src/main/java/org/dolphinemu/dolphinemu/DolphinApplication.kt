@@ -18,6 +18,10 @@ class DolphinApplication : Application() {
         super.onCreate()
         instance = this
         registerActivityLifecycleCallbacks(activityTracker)
+        // Before Dolphin's native code: when the last run crashed, the app shows the crash
+        // (BrawlCrashActivity) instead of starting Dolphin, which might crash the same way.
+        org.dolphinemu.dolphinemu.features.brawlonline.BrawlCrashReport.onAppStart(this)
+        if (org.dolphinemu.dolphinemu.features.brawlonline.BrawlCrashReport.pending != null) return
         System.loadLibrary("main")
 
         val usbManager = getSystemService(USB_SERVICE) as UsbManager

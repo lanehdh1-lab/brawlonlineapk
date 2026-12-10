@@ -148,6 +148,11 @@
             android:exported="false"
             android:theme="@style/Theme.Dolphin.Main" />
 
+        <activity
+            android:name=".features.brawlonline.BrawlCrashActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault"/>
+
         <receiver
             android:name=".features.brawlonline.BrawlUpdateReceiver"
             android:exported="false">

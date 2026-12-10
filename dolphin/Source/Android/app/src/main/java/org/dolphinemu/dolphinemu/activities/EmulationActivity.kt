@@ -184,6 +184,15 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
     private var brawlChat: org.dolphinemu.dolphinemu.features.brawlonline.BrawlChatOverlay? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (org.dolphinemu.dolphinemu.features.brawlonline.BrawlCrashReport.pending != null) {
+            // Android brought back the game screen after a crash, but Dolphin was not started:
+            // show the crash instead of starting the game again.
+            ThemeHelper.setTheme(this)
+            super.onCreate(null)
+            startActivity(Intent(this, org.dolphinemu.dolphinemu.features.brawlonline.BrawlCrashActivity::class.java))
+            finish()
+            return
+        }
         ThemeHelper.setTheme(this)
 
         super.onCreate(savedInstanceState)
@@ -329,7 +338,7 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
 
     override fun onStop() {
         super.onStop()
-        settings.saveSettings()
+        if (::settings.isInitialized) settings.saveSettings()
     }
 
     fun onTitleChanged() {
@@ -353,7 +362,7 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
 
     override fun onDestroy() {
         super.onDestroy()
-        settings.close()
+        if (::settings.isInitialized) settings.close()  // not when it closed for a crash report
     }
 
     override fun onBackPressed() {

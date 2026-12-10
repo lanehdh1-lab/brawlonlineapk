@@ -45,6 +45,14 @@ class MainActivity : AppCompatActivity(), MainView, OnRefreshListener, ThemeProv
     private lateinit var menu: Menu
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (org.dolphinemu.dolphinemu.features.brawlonline.BrawlCrashReport.pending != null) {
+            // The last run crashed and Dolphin was not started: show the crash first.
+            installSplashScreen()
+            super.onCreate(savedInstanceState)
+            startActivity(android.content.Intent(this, org.dolphinemu.dolphinemu.features.brawlonline.BrawlCrashActivity::class.java))
+            finish()
+            return
+        }
         installSplashScreen().setKeepOnScreenCondition { !DirectoryInitialization.areDolphinDirectoriesReady() }
 
         ThemeHelper.setTheme(this)
