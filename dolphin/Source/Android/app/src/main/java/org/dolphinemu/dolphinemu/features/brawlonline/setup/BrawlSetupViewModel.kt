@@ -23,6 +23,8 @@ data class SetupUiState(
     val notice: String? = null,
     val discMessage: String? = null,
     val discGood: Boolean = false,
+    /** What "Use phone graphics settings" chose for this phone, once applied. */
+    val phoneGraphics: String? = null,
 )
 
 class BrawlSetupViewModel(app: Application) : AndroidViewModel(app) {
@@ -47,6 +49,29 @@ class BrawlSetupViewModel(app: Application) : AndroidViewModel(app) {
             val status = withContext(Dispatchers.IO) { runCatching { installer.status() }.getOrNull() }
             if (status != null)
                 _state.value = _state.value.copy(status = status)
+        }
+    }
+
+    /** Game setup's "Use phone graphics settings": the settings that suit this phone's GPU. */
+    fun usePhoneGraphics() {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val choice = org.dolphinemu.dolphinemu.features.brawlonline.BrawlPerformance.recommend(getApplication())
+                    org.dolphinemu.dolphinemu.features.brawlonline.BrawlPerformance.apply(choice)
+                    choice
+                }
+            }
+            result.onSuccess { c ->
+                _state.value = _state.value.copy(
+                    phoneGraphics = "Applied for ${c.gpu}: ${c.backendLabel} (${c.why}), the game's own " +
+                        "resolution, no anti-aliasing, shaders prepared in the background. Change any of " +
+                        "it in Settings > Graphics.",
+                    error = null,
+                )
+            }.onFailure { e ->
+                _state.value = _state.value.copy(error = "Could not apply the phone graphics settings: ${e.message}")
+            }
         }
     }
 

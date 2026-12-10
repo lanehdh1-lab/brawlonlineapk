@@ -62,6 +62,7 @@ class BrawlSetupActivity : AppCompatActivity(), ThemeProvider {
                     onCancel = viewModel::cancel,
                     onPickDisc = { pickDisc.launch(arrayOf("*/*")) },
                     onSaveReport = { saveReport.launch("brawl-online-report.txt") },
+                    onPhoneGraphics = { viewModel.usePhoneGraphics() },
                 )
             }
         }
