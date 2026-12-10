@@ -13,7 +13,8 @@ name: android-track
 
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    # Twice an hour, off the busy :00/:30 marks (GitHub drops many on-the-hour scheduled runs).
+    - cron: "13,43 * * * *"
   workflow_dispatch:
 
 permissions:
