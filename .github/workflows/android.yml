@@ -150,6 +150,9 @@ jobs:
         run: |
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           apk=signed/brawlonline-android.apk
+          # 0. Dolphin's Sys folder is in it (online matches need Sys/Rollback).
+          unzip -l "$apk" | grep -q "assets/Sys/Rollback/gp-v" || { echo "::error::The APK has no Sys/Rollback data"; exit 1; }
+          unzip -l "$apk" | grep -q "assets/Sys/GameSettings/" || { echo "::error::The APK has no Sys/GameSettings"; exit 1; }
           # Checked before it replaces the release, so a phone never gets an APK it refuses:
           # 1. signed with the repo's key (a different key: "conflicts with an existing package");
           want=$(keytool -list -v -keystore .github/signing/debug.keystore -storepass android | sed -n 's/.*SHA256: //p' | tr -d ':' | tr 'A-F' 'a-f')

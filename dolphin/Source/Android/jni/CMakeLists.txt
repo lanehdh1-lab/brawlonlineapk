@@ -65,12 +65,8 @@ PRIVATE
     ${CMAKE_SOURCE_DIR}/Externals/VulkanMemoryAllocator/include
 )
 
-file(MAKE_DIRECTORY ${CMAKE_SOURCE_DIR}/Source/Android/app/src/main/assets/)
-file(REMOVE_RECURSE ${CMAKE_SOURCE_DIR}/Source/Android/app/src/main/assets/Sys/)
-file(COPY ${CMAKE_SOURCE_DIR}/Data/Sys DESTINATION ${CMAKE_SOURCE_DIR}/Source/Android/app/src/main/assets/)
-
-# Delete folders that aren't used by the Android version of Dolphin
-file(REMOVE_RECURSE ${CMAKE_SOURCE_DIR}/Source/Android/app/src/main/assets/Sys/Themes/)
+# Data/Sys goes into the APK's assets from Gradle (app/build.gradle.kts copySysAssets), before the
+# assets are merged. Copying it here raced the merge: CMake configures after it on a clean build.
 
 set(CPACK_PACKAGE_EXECUTABLES ${CPACK_PACKAGE_EXECUTABLES} main)
 
