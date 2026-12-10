@@ -36,6 +36,7 @@ fun BrawlSetupScreen(
     onCancel: () -> Unit,
     onPickDisc: () -> Unit,
     onSaveReport: () -> Unit,
+    onPhoneGraphics: () -> Unit = {},
 ) {
     val s = state.status
     val busy = state.running != null
@@ -77,6 +78,18 @@ fun BrawlSetupScreen(
             ) {
                 if (!busy)
                     OutlinedButton(onClick = onPickDisc) { Text(if (s.discOk) "Choose another" else "Choose ISO") }
+            }
+
+            StepCard(
+                title = "Phone graphics",
+                done = state.phoneGraphics != null,
+                text = state.phoneGraphics
+                    ?: ("Picks the graphics settings that suit this phone for smooth online play: Vulkan " +
+                        "or OpenGL depending on its GPU, the game's own resolution, and shaders prepared " +
+                        "in the background so the game doesn't hitch the first time something appears."),
+                showStatus = state.phoneGraphics != null,
+            ) {
+                OutlinedButton(onClick = onPhoneGraphics) { Text("Use phone graphics settings") }
             }
 
             StepCard(

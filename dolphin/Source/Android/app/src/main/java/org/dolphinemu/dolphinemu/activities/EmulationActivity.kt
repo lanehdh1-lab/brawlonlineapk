@@ -317,6 +317,14 @@ class EmulationActivity : AppCompatActivity(), ThemeProvider {
         }
 
         DolphinSensorEventListener.setDeviceRotation(windowManager.defaultDisplay.rotation)
+
+        // Online play: low-latency Wi-Fi and a steady CPU speed while the game is on screen.
+        org.dolphinemu.dolphinemu.features.brawlonline.BrawlPerformance.onGameResumed(this)
+    }
+
+    override fun onPause() {
+        org.dolphinemu.dolphinemu.features.brawlonline.BrawlPerformance.onGamePaused(this)
+        super.onPause()
     }
 
     override fun onStop() {
