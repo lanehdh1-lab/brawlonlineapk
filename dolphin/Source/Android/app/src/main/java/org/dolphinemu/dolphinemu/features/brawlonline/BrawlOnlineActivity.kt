@@ -38,6 +38,10 @@ class BrawlOnlineActivity : AppCompatActivity(), ThemeProvider {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
+        // The updated app, after an update started from here: straight into the game. Taken first,
+        // so a start that fails cannot leave it set and send every later open of the app here again.
+        val updated = BrawlUpdater.consumeLaunchAfterUpdate(this)
+
         val viewModel = ViewModelProvider(this)[BrawlOnlineViewModel::class.java]
 
         viewModel.launchGame
@@ -54,8 +58,6 @@ class BrawlOnlineActivity : AppCompatActivity(), ThemeProvider {
             }
             .launchIn(lifecycleScope)
 
-        // The updated app, after an update started from here: straight into the game.
-        val updated = BrawlUpdater.consumeLaunchAfterUpdate(this)
         if (savedInstanceState == null && (updated || intent.getBooleanExtra(EXTRA_START_GAME, false))) {
             // A fresh process (the updated app) may not have Dolphin's folders ready yet.
             org.dolphinemu.dolphinemu.utils.AfterDirectoryInitializationRunner().runWithLifecycle(this) {

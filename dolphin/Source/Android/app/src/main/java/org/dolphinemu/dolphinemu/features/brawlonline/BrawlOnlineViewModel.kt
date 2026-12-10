@@ -45,7 +45,12 @@ class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         // The emulator's log (saved from Game setup) is how a game that does not start is looked into.
-        runCatching { org.dolphinemu.dolphinemu.features.brawlonline.setup.BrawlDiagnostics.enableLogging() }
+        // Only once Dolphin's folders and config are set up: right after an install or update the app
+        // copies its Sys folder first, and a config write before that ends (NativeConfig with no
+        // config loaded yet) crashed the app at every start (null pointer in NativeConfig.setBoolean).
+        org.dolphinemu.dolphinemu.utils.AfterDirectoryInitializationRunner().runWithoutLifecycle {
+            runCatching { org.dolphinemu.dolphinemu.features.brawlonline.setup.BrawlDiagnostics.enableLogging() }
+        }
         store.sessionToken?.let { restore(it) }
     }
 
