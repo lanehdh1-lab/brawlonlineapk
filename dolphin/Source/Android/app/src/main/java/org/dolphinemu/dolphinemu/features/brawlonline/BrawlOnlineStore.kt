@@ -51,6 +51,11 @@ class BrawlOnlineStore(context: Context) {
         writeAtomically(File(onlineDir(), "input-delay.json"), o.toString())
     }
 
+    /** The signed-in player's uid (user.json), or null when signed out. */
+    fun userUid(): String? = runCatching {
+        JSONObject(File(onlineDir(), "user.json").readText()).optString("uid").takeIf { it.isNotEmpty() }
+    }.getOrNull()
+
     private fun onlineDir(): File {
         // The directory Dolphin's native side uses (set when the main screen started).
         return File(DirectoryInitialization.getUserDirectory(), "Online").also { it.mkdirs() }

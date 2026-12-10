@@ -5,59 +5,20 @@ package org.dolphinemu.dolphinemu.features.brawlonline
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import org.dolphinemu.dolphinemu.features.brawlonline.setup.BrawlSetupInstaller
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.TimeUnit
 
 /**
- * The Brawl Online screen's "Ready to play" checklist: what a match needs, each line ok, a warning
- * or not known yet. Runs off the main thread, once Dolphin's folders are ready (the setup status
- * reads Dolphin's config).
+ * The Brawl Online screen's connection line: Wi-Fi or cellular and the round trip to the match
+ * server, rated good, fair or poor. Runs off the main thread.
  */
 object BrawlReadiness {
     enum class Level { OK, WARN, BAD, UNKNOWN }
     data class Line(val level: Level, val title: String, val detail: String)
 
-    fun check(context: Context): List<Line> = listOf(
-        runCatching { setup(context) }.getOrElse { listOf(Line(Level.UNKNOWN, "Game setup", "Could not check: ${it.message}")) },
-        listOf(runCatching { version() }.getOrElse { Line(Level.UNKNOWN, "App version", "Could not check") }),
-        listOf(controller(context)),
-        listOf(runCatching { connection(context) }.getOrElse { Line(Level.UNKNOWN, "Connection", "Could not check") }),
-    ).flatten()
-
-    private fun setup(context: Context): List<Line> {
-        val s = BrawlSetupInstaller(context).status()
-        return listOf(
-            if (s.filesInstalled) Line(Level.OK, "Project+ files", "Installed")
-            else Line(Level.BAD, "Project+ files", "Not installed: open Brawl Online game setup, step 1"),
-            if (s.discPath != null && s.discOk) Line(Level.OK, "Brawl ISO", "Ready")
-            else Line(Level.BAD, "Brawl ISO", "Not chosen: open Brawl Online game setup, step 2"),
-        )
-    }
-
-    private fun version(): Line = when (val c = BrawlUpdater.check()) {
-        is BrawlUpdater.Check.UpToDate -> Line(Level.OK, "App version", "Up to date (Brawl Online ${BrawlVersion.brawlOnline})")
-        is BrawlUpdater.Check.Ready -> Line(
-            Level.WARN, "App version",
-            if (c.app != null) "App update ${c.app} is out: Start installs it first"
-            else "Brawl Online ${c.desktop} is out: Start installs it first",
-        )
-        is BrawlUpdater.Check.Building -> Line(
-            Level.WARN, "App version",
-            "Desktop is on ${c.desktop}; the phone update is being built (usually within the hour)",
-        )
-        is BrawlUpdater.Check.Unknown -> Line(Level.UNKNOWN, "App version", "Could not check (${c.why})")
-    }
-
-    private fun controller(context: Context): Line {
-        val pad = runCatching { BrawlGamepad.find(context) }.getOrNull()
-            ?: return Line(Level.UNKNOWN, "Controller", "None: touch controls. Connect one before Start to use it")
-        return when (pad.kind) {
-            BrawlGamepad.Kind.GC_ADAPTER -> Line(Level.OK, "Controller", "GameCube adapter: plays port 1")
-            BrawlGamepad.Kind.GAMEPAD -> Line(Level.OK, "Controller", "${pad.name}: set up when the game starts")
-        }
-    }
+    fun check(context: Context): List<Line> =
+        listOf(runCatching { connection(context) }.getOrElse { Line(Level.UNKNOWN, "Connection", "Could not check") })
 
     private fun connection(context: Context): Line {
         val cm = context.getSystemService(ConnectivityManager::class.java)

@@ -29,7 +29,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -146,31 +145,13 @@ private fun Home(state: OnlineUiState, account: Account, games: List<GameChoice>
     val rooms = state.rooms
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item { ReadyToPlay(state.readiness, vm) }
+        item { ConnectionCard(state.readiness, vm) }
         item {
             Text(account.displayName, style = MaterialTheme.typography.titleLarge)
             Text(
                 "${account.userJson?.connectCode}  ·  ${rooms?.online ?: "?"} online",
                 style = MaterialTheme.typography.bodyMedium,
             )
-        }
-        item {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Touch controls", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "On-screen buttons in the game. A controller connected before Start is used " +
-                            "instead and hides them. Applies the next time the game starts " +
-                            "(in the game: menu, Toggle Controls).",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Switch(checked = state.touchControls, onCheckedChange = vm::setTouchControls)
-            }
         }
         item {
             Row(
@@ -291,38 +272,28 @@ private fun Home(state: OnlineUiState, account: Account, games: List<GameChoice>
     }
 }
 
-/** What a match needs, each with a mark: ✓ ready, ! worth a look, ✗ missing, ? not known. */
+/** The connection: Wi-Fi or cellular and the ping to the match server, with a mark: ✓ good, ! fair, ✗ poor. */
 @Composable
-private fun ReadyToPlay(lines: List<BrawlReadiness.Line>?, vm: BrawlOnlineViewModel) {
+private fun ConnectionCard(lines: List<BrawlReadiness.Line>?, vm: BrawlOnlineViewModel) {
+    val line = lines?.firstOrNull()
     Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-            ) {
-                Text("Ready to play", style = MaterialTheme.typography.titleSmall)
-                TextButton(onClick = vm::refreshReadiness) { Text("Check again") }
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        ) {
+            val (mark, color) = when (line?.level) {
+                BrawlReadiness.Level.OK -> "✓" to MaterialTheme.colorScheme.primary
+                BrawlReadiness.Level.WARN -> "!" to MaterialTheme.colorScheme.tertiary
+                BrawlReadiness.Level.BAD -> "✗" to MaterialTheme.colorScheme.error
+                else -> "?" to MaterialTheme.colorScheme.onSurfaceVariant
             }
-            if (lines == null) {
-                Text("Checking…", style = MaterialTheme.typography.bodySmall)
-            } else {
-                for (line in lines) {
-                    val (mark, color) = when (line.level) {
-                        BrawlReadiness.Level.OK -> "✓" to MaterialTheme.colorScheme.primary
-                        BrawlReadiness.Level.WARN -> "!" to MaterialTheme.colorScheme.tertiary
-                        BrawlReadiness.Level.BAD -> "✗" to MaterialTheme.colorScheme.error
-                        BrawlReadiness.Level.UNKNOWN -> "?" to MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(mark, color = color, style = MaterialTheme.typography.bodyMedium)
-                        Column {
-                            Text(line.title, style = MaterialTheme.typography.bodyMedium)
-                            Text(line.detail, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
+            Text(mark, color = color, style = MaterialTheme.typography.titleMedium)
+            Column(Modifier.weight(1f)) {
+                Text("Connection", style = MaterialTheme.typography.titleSmall)
+                Text(line?.detail ?: "Checking…", style = MaterialTheme.typography.bodySmall)
             }
+            TextButton(onClick = vm::refreshReadiness) { Text("Check") }
         }
     }
 }

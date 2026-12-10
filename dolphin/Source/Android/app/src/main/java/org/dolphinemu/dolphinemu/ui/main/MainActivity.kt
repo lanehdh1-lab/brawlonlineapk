@@ -269,6 +269,8 @@ class MainActivity : AppCompatActivity(), MainView, OnRefreshListener, ThemeProv
             object : TabLayout.ViewPagerOnTabSelectedListener(binding.pagerPlatforms) {
                 override fun onTabSelected(tab: TabLayout.Tab) {
                     super.onTabSelected(tab)
+                    // The add-folder button is for the game lists, not Brawl Online's tabs.
+                    showAddDirectoryButton(PlatformPagerAdapter.isGameList(tab.position))
                     IntSetting.MAIN_LAST_PLATFORM_TAB.setInt(
                         NativeConfig.LAYER_BASE,
                         tab.position
@@ -281,9 +283,14 @@ class MainActivity : AppCompatActivity(), MainView, OnRefreshListener, ThemeProv
         }
 
         binding.pagerPlatforms.currentItem = IntSetting.MAIN_LAST_PLATFORM_TAB.int
+        showAddDirectoryButton(PlatformPagerAdapter.isGameList(binding.pagerPlatforms.currentItem))
 
         showGames()
         GameFileCacheManager.startLoad()
+    }
+
+    private fun showAddDirectoryButton(show: Boolean) {
+        if (show) binding.buttonAddDirectory.show() else binding.buttonAddDirectory.hide()
     }
 
     override fun setTheme(themeId: Int) {

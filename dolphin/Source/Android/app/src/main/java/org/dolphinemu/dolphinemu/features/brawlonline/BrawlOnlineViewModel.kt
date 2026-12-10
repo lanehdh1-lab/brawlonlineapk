@@ -27,7 +27,6 @@ data class OnlineUiState(
     val notice: String? = null,
     val gamePath: String? = null,
     val gameRunning: Boolean = false,
-    val touchControls: Boolean = true,
     val inputDelay: Int = BrawlInputDelay.NORMAL,
     /** The "Ready to play" checklist; null until the first check finishes. */
     val readiness: List<BrawlReadiness.Line>? = null,
@@ -37,7 +36,7 @@ class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
     private val api = BrawlOnlineApi()
     private val store = BrawlOnlineStore(app)
 
-    private val _state = MutableStateFlow(OnlineUiState(gamePath = store.gamePath, touchControls = store.touchControls, inputDelay = store.inputDelay))
+    private val _state = MutableStateFlow(OnlineUiState(gamePath = store.gamePath, inputDelay = store.inputDelay))
     val state = _state.asStateFlow()
 
     /** The activity starts the emulator (it needs an Activity) with this game file. */
@@ -83,7 +82,7 @@ class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
         val token = store.sessionToken
         poller?.cancel()
         store.clearLogin()
-        _state.value = OnlineUiState(gamePath = store.gamePath, touchControls = store.touchControls, inputDelay = store.inputDelay)
+        _state.value = OnlineUiState(gamePath = store.gamePath, inputDelay = store.inputDelay)
         if (token != null)
             viewModelScope.launch(Dispatchers.IO) { runCatching { api.logout(token) } }
     }
@@ -129,15 +128,6 @@ class BrawlOnlineViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             if (store.isGameRunning())
                 runCatching { store.writeInputDelayRequest(setting) }
-        }
-    }
-
-    fun setTouchControls(enabled: Boolean) {
-        store.touchControls = enabled
-        _state.value = _state.value.copy(touchControls = enabled)
-        viewModelScope.launch(Dispatchers.IO) {
-            if (!store.isGameRunning())
-                runCatching { BrawlControls.apply(enabled) }
         }
     }
 

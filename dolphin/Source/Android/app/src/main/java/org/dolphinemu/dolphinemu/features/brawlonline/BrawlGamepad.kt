@@ -57,7 +57,7 @@ object BrawlGamepad {
     /**
      * Before the game starts (Dolphin's folders ready, the base layer saved by the caller): the
      * on-screen controls for this start, then the controller in GameCube port 1.
-     * [touchControls]: the Brawl Online screen's switch, used when no controller is connected.
+     * [touchControls]: the touch controls setting (main menu), restored when the controller is gone.
      */
     fun setUp(context: Context, touchControls: Boolean, currentOverlay: Boolean): Pad? {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
