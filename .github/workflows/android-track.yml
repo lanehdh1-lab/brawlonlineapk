@@ -4,11 +4,12 @@
 #
 # Every 30 minutes: when the desktop launchers' feed names a newer version than the published APK,
 # bring the release branch (TRACK_BRANCH, the current app version: 1.2) up to upstream's code
-# (tools/android/sync-upstream.sh), push it, and run the android workflow on it, which builds,
-# checks and publishes the APK. The app then updates itself before Brawl Online starts
-# (BrawlUpdater).
+# (tools/android/sync-upstream.sh), push it, and run the android workflow on it, which builds the
+# APK, starts it in an emulator as an update starts it, and publishes it only when it runs without a
+# crash. Phones then update from the Dolphin main screen (BrawlMainUpdate) or Brawl Online's Start.
 # A sync that does not apply cleanly fails this run (GitHub emails the repo owner) and nothing is
-# published.
+# published. A build that fails twice is not retried for the same code (no rebuild every half
+# hour): the next upstream change, or a fix pushed to the branch, builds again.
 name: android-track
 
 on:
@@ -78,4 +79,15 @@ jobs:
         if: steps.cmp.outputs.stale == 'true'
         env:
           BRANCH: ${{ steps.cmp.outputs.branch }}
-        run: gh workflow run android.yml --ref "$BRANCH"
+          WANT: ${{ steps.cmp.outputs.want }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          failed=$(gh run list --workflow android.yml --branch "$BRANCH" --event workflow_dispatch -L 30 \
+            --json headSha,status,conclusion \
+            -q "[.[] | select(.headSha == \"$sha\" and .status == \"completed\" and .conclusion == \"failure\")] | length")
+          # Twice: one retry for a passing hiccup (a dependency download), then wait for new code.
+          if [ "${failed:-0}" -ge 2 ]; then
+            echo "::warning::The build of $BRANCH at $sha failed twice; not built again until the code changes."
+            exit 0
+          fi
+          gh workflow run android.yml --ref "$BRANCH" -f version="$WANT"
