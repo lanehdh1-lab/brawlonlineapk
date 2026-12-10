@@ -127,7 +127,13 @@ val copySysAssets by tasks.registering(Sync::class) {
     from(file("../../../Data/Sys")) { exclude("Themes/**") }
     into(file("src/main/assets/Sys"))
 }
-tasks.named("preBuild") { dependsOn(copySysAssets) }
+// The desktop launcher's per-game settings for P+'s launcher DOLs (GPUDeterminismMode for
+// rollback); BrawlLaunch copies them into User/GameSettings before each launch.
+val copyBrawlGameSettings by tasks.registering(Sync::class) {
+    from(file("../../../Data/user/GameSettings"))
+    into(file("src/main/assets/brawl-gamesettings"))
+}
+tasks.named("preBuild") { dependsOn(copySysAssets, copyBrawlGameSettings) }
 
 dependencies {
     baselineProfile(project(":benchmark"))

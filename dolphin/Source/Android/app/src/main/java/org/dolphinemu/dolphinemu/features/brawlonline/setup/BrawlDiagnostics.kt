@@ -125,6 +125,12 @@ object BrawlDiagnostics {
             line("Brawl Online game choice: ${prefs.all["gamePath"]}")
         }
         line("Game running now: ${runCatching { NativeLibrary.IsRunning() }.getOrNull()}")
+        runCatching {
+            val gs = java.io.File(org.dolphinemu.dolphinemu.utils.DirectoryInitialization.getUserDirectory(),
+                "GameSettings/ID-Project+ Netplay Launcher.ini")
+            line("Launcher game settings (rollback needs GPUDeterminismMode): " +
+                if (gs.exists()) gs.readLines().filter { "=" in it }.joinToString("; ") { it.trim() } else "MISSING")
+        }
         line("Online match engine (session backend): " +
             (runCatching { BrawlSetupNative.sessionBackend() }.getOrNull()?.ifEmpty { "NONE: connected matches can't start" } ?: "unknown"))
         runCatching { line("setup.json: " + File(user, "Online/setup.json").readText().replace("\n", " ")) }
