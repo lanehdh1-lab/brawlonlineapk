@@ -389,7 +389,11 @@ void OnScreenUI::DrawDebugText()
     g_netplay_golf_ui->Display();
 
   BrawlOnline::UI::InputDisplay::Display(m_backbuffer_scale);
+#ifndef ANDROID
+  // On Android the chat is the app's own panel (BrawlChat.kt): ImGui there gets no touches and no
+  // keyboard, so its window could be read but not typed in, folded or moved.
   OnlineChatUI::Display(m_backbuffer_scale);
+#endif
   ReplayOverlayUI::Display(m_backbuffer_scale);
 
   // A game switch's card (core's Online/GameSwitchKept.h; docs/design/game-switch.md §4.1).
