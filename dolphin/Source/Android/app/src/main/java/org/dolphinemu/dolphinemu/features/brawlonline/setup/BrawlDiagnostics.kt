@@ -188,9 +188,21 @@ object BrawlDiagnostics {
                 val am = context.getSystemService(android.app.ActivityManager::class.java)
                 val exits = am.getHistoricalProcessExitReasons(context.packageName, 0, 6)
                 if (exits.isEmpty()) line("(none recorded)")
+                var tombstones = 0
                 exits.forEach { e ->
                     line("${Instant.ofEpochMilli(e.timestamp)} pid ${e.pid} ${exitReason(e.reason)} " +
                         "status ${e.status} importance ${e.importance}: ${e.description}")
+                    // A native crash comes with its tombstone: where each thread was (the newest three).
+                    if (e.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE &&
+                        android.os.Build.VERSION.SDK_INT >= 31 && tombstones < 3
+                    ) {
+                        tombstones++
+                        val bytes = runCatching { e.traceInputStream?.use { it.readBytes() } }.getOrNull()
+                        if (bytes == null) line("    (Android kept no tombstone)")
+                        else org.dolphinemu.dolphinemu.features.brawlonline.BrawlTombstone
+                            .describe(bytes, frames = 40, otherThreads = 3)
+                            .lines().forEach { line("    " + it.take(300)) }
+                    }
                     // A freeze (ANR) comes with the threads' stacks as text.
                     if (e.reason == android.app.ApplicationExitInfo.REASON_ANR) {
                         runCatching {
