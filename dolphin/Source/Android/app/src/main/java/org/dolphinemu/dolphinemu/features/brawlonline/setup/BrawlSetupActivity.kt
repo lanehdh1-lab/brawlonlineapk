@@ -18,7 +18,7 @@ import org.dolphinemu.dolphinemu.ui.main.ThemeProvider
 import org.dolphinemu.dolphinemu.ui.theme.DolphinTheme
 import org.dolphinemu.dolphinemu.utils.ThemeHelper
 
-/** First-run game setup: Project+'s files, the online plugin and the Brawl disc. */
+/** First-run game setup: Project+'s files (with the online plugin) and the Brawl ISO. */
 class BrawlSetupActivity : AppCompatActivity(), ThemeProvider {
     override var themeId: Int = 0
 

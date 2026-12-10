@@ -50,8 +50,8 @@ fun BrawlSetupScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                "Brawl Online needs Project+'s game files, our online game plugin and your own " +
-                    "Brawl disc. Do the steps in order and keep the app open while they run.",
+                "Brawl Online needs Project+'s game files and your own Brawl ISO. Do the steps in " +
+                    "order and keep the app open while they run.",
                 style = MaterialTheme.typography.bodyMedium,
             )
 
@@ -67,30 +67,16 @@ fun BrawlSetupScreen(
             }
 
             StepCard(
-                title = "2. Online game plugin",
-                done = s.pluginInstalled,
-                text = when {
-                    !s.pluginAvailable -> "This build of the app has no game plugin inside. Get a newer build."
-                    s.pluginInstalled -> "Installed on the Project+ SD card."
-                    !s.filesInstalled -> "Installed together with step 1."
-                    else -> "Puts the plugin on the Project+ SD card."
-                },
-            ) {
-                if (s.filesInstalled && !s.pluginInstalled && s.pluginAvailable && !busy)
-                    Button(onClick = onInstallPlugin) { Text("Install plugin") }
-            }
-
-            StepCard(
-                title = "3. Brawl disc",
+                title = "2. Brawl ISO",
                 done = s.discOk,
                 text = when {
                     state.discMessage != null -> state.discMessage
-                    s.discOk -> "Using: ${s.discPath}"
-                    else -> "Choose your NTSC-U Super Smash Bros. Brawl disc image (ISO, WBFS, RVZ…)."
+                    s.discOk -> "Using: ${s.discPath?.let { android.net.Uri.decode(it).substringAfterLast(':').substringAfterLast("primary/") } ?: ""}"
+                    else -> "Choose your NTSC-U Super Smash Bros. Brawl ISO (WBFS and RVZ work too)."
                 },
             ) {
                 if (!busy)
-                    OutlinedButton(onClick = onPickDisc) { Text(if (s.discOk) "Choose another" else "Choose disc") }
+                    OutlinedButton(onClick = onPickDisc) { Text(if (s.discOk) "Choose another" else "Choose ISO") }
             }
 
             StepCard(
@@ -129,7 +115,8 @@ fun BrawlSetupScreen(
             state.notice?.let {
                 Text(it, color = MaterialTheme.colorScheme.primary)
             }
-            if (s.filesInstalled && s.pluginInstalled && s.discOk) {
+            // The game plugin installs with step 1 (and again before a launch if it is missing).
+            if (s.filesInstalled && s.discOk) {
                 Text(
                     "All set. Go back and open Brawl Online to sign in and play.",
                     style = MaterialTheme.typography.titleSmall,
