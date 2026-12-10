@@ -29,6 +29,8 @@ concurrency:
 jobs:
   apk:
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.stamp.outputs.version }}
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v6
@@ -37,6 +39,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Stamp the Brawl Online version
+        id: stamp
         # The servers hold a client to the current release: unstamped, the core reports 0.1.0 and
         # matchmaking answers "update required". Stamped in this checkout only, never committed.
         # Empty input: the version the desktop launchers update to (their electron-updater feed), so
@@ -51,6 +54,7 @@ jobs:
           echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::No Brawl Online version (got '$v')"; exit 1; }
           echo "Brawl Online version: $v"
           echo "BRAWL_ONLINE_VERSION=$v" >> "$GITHUB_ENV"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
           .github/scripts/stamp-version.sh "$v"
       - uses: actions/setup-java@v5
         with:
@@ -143,10 +147,111 @@ jobs:
           name: brawlonline-android-debug
           path: signed/brawlonline-android.apk
           retention-days: 14
-      - name: Publish release (manual runs)
-        if: github.event_name == 'workflow_dispatch'
+
+  # Before a phone can get it: the APK installed over the published one in an Android emulator
+  # (x86_64, ARM translation), started the way an update starts it: right after the install, with
+  # "start the game after the update" set, while the app is still copying its Sys folder. Then a
+  # second cold start. Any crash (Java or native) or a dead app fails the run and nothing is
+  # published. (0.2.42's first build crashed on phones exactly there: a native config write before
+  # Dolphin's config was loaded.)
+  smoke:
+    needs: apk
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.apk.outputs.version }}
+    steps:
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: actions/download-artifact@v5
+        with:
+          name: brawlonline-android-debug
+          path: new
+      - name: The published APK, to update from
+        run: gh release download android-latest --repo "$GITHUB_REPOSITORY" -p brawlonline-android.apk -O prev.apk || echo "no published APK"
+      - name: Write the emulator script
+        run: |
+          cat > smoke.sh <<'SH'
+          set -u
+          PKG=net.brawlonline.android.app
+          fail=0
+          crashed() {
+            adb logcat -d -v time > "logcat-$1.txt"
+            grep -nE "FATAL EXCEPTION|Fatal signal|>>> $PKG <<<|Process: $PKG|backtrace:|#[0-9]{2} pc|Abort message|Caused by" "logcat-$1.txt" | head -80
+            grep -qE "Fatal signal|FATAL EXCEPTION|>>> $PKG <<<" "logcat-$1.txt"
+          }
+          check() {
+            sleep 45
+            adb shell dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity" | head -2
+            if crashed "$1"; then echo "::error::$1: the app crashed"; fail=1
+            elif ! adb shell pidof $PKG >/dev/null; then echo "::error::$1: the app is not running"; fail=1
+            else echo "$1: running, no crash"; fi
+          }
+          if [ -f prev.apk ]; then
+            echo "== the published APK =="
+            adb install -g prev.apk
+            adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null
+            sleep 40
+            adb shell am force-stop $PKG
+            # As BrawlUpdater.install leaves it when an update is started from Brawl Online's Start.
+            printf '<?xml version="1.0" encoding="utf-8" standalone="yes" ?><map><string name="launch_after_update_version">%s</string></map>' "$VERSION" > brawl_updater.xml
+            adb push brawl_updater.xml /data/local/tmp/brawl_updater.xml >/dev/null
+            adb shell "run-as $PKG sh -c 'mkdir -p shared_prefs && cp /data/local/tmp/brawl_updater.xml shared_prefs/ && cat shared_prefs/brawl_updater.xml'" || echo "(could not set the update flag)"
+            echo
+            echo "== update to the new APK, first start =="
+            adb install -r -g new/brawlonline-android.apk
+          else
+            echo "== fresh install of the new APK =="
+            adb install -g new/brawlonline-android.apk
+          fi
+          adb logcat -c
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null
+          check first-start
+          echo "== second start =="
+          adb shell am force-stop $PKG
+          adb logcat -c
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null
+          check second-start
+          exit $fail
+          SH
+      - name: Start it in an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash smoke.sh
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: smoke-logcat
+          path: logcat-*.txt
+          retention-days: 7
+
+  publish:
+    needs: [apk, smoke]
+    if: false  # gate check only: the old 0.2.42 code, never published
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          lfs: false
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: brawlonline-android-debug
+          path: signed
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          BRAWL_ONLINE_VERSION: ${{ needs.apk.outputs.version }}
         run: |
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           apk=signed/brawlonline-android.apk
