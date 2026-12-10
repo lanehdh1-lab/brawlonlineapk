@@ -13,6 +13,7 @@
 
 #include <jni.h>
 
+#include "BrawlOnline/Online/OnlineSession.h"
 #include "jni/AndroidCommon/AndroidCommon.h"
 
 #include <ff.h>
@@ -480,5 +481,12 @@ JNIEXPORT jbyteArray JNICALL Java_org_dolphinemu_dolphinemu_features_brawlonline
   jbyteArray out = env->NewByteArray(static_cast<jsize>(buf.size()));
   env->SetByteArrayRegion(out, 0, static_cast<jsize>(buf.size()), reinterpret_cast<const jbyte*>(buf.data()));
   return out;
+}
+
+/** The online session backend matches are handed to ("" when none is registered). */
+JNIEXPORT jstring JNICALL Java_org_dolphinemu_dolphinemu_features_brawlonline_setup_BrawlSetupNative_sessionBackend(
+    JNIEnv* env, jclass)
+{
+  return ToJString(env, Online::Session::BackendName());
 }
 }

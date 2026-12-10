@@ -26,9 +26,13 @@ object BrawlDiagnostics {
 
     // Dolphin's log types (Common/Logging/LogManager.cpp); a name it does not know is ignored.
     private val LOG_TYPES = listOf(
-        "MASTER", "BOOT", "CORE", "OSREPORT", "OSREPORT_HLE", "DVD", "DISCIO", "IOS", "IOS_DI",
-        "IOS_ES", "IOS_FS", "IOS_SD", "HLE", "VIDEO", "NETPLAY", "Brawlback",
+        "MASTER", "BOOT", "CORE", "OSREPORT", "OSREPORT_HLE", "DVD", "DISCIO", "IOS",
+        "IOS_ES", "HLE", "VIDEO", "NETPLAY", "Brawlback",
     )
+
+    // Per-read disc, SD card and NAND lines: thousands a minute, they pushed a whole online match
+    // out of Android's log before the report could read it. The disc check covers the disc now.
+    private val QUIET_LOG_TYPES = listOf("IOS_DI", "IOS_FS", "IOS_SD")
 
     /** Writes Logs/dolphin.log at info level for the next game run (takes effect at once). */
     fun enableLogging() {
@@ -38,6 +42,8 @@ object BrawlDiagnostics {
         NativeConfig.setInt(layer, file, "Options", "Verbosity", 4)
         for (type in LOG_TYPES)
             NativeConfig.setBoolean(layer, file, "Logs", type, true)
+        for (type in QUIET_LOG_TYPES)
+            NativeConfig.setBoolean(layer, file, "Logs", type, false)
         NativeConfig.save(layer)
         NativeLibrary.ReloadLoggerConfig()
     }
@@ -125,6 +131,14 @@ object BrawlDiagnostics {
             line("Brawl Online game choice: ${prefs.all["gamePath"]}")
         }
         line("Game running now: ${runCatching { NativeLibrary.IsRunning() }.getOrNull()}")
+        runCatching {
+            val gs = java.io.File(org.dolphinemu.dolphinemu.utils.DirectoryInitialization.getUserDirectory(),
+                "GameSettings/ID-Project+ Netplay Launcher.ini")
+            line("Launcher game settings (rollback needs GPUDeterminismMode): " +
+                if (gs.exists()) gs.readLines().filter { "=" in it }.joinToString("; ") { it.trim() } else "MISSING")
+        }
+        line("Online match engine (session backend): " +
+            (runCatching { BrawlSetupNative.sessionBackend() }.getOrNull()?.ifEmpty { "NONE: connected matches can't start" } ?: "unknown"))
         runCatching { line("setup.json: " + File(user, "Online/setup.json").readText().replace("\n", " ")) }
         runCatching {
             line("game-status.json: " + File(user, "Online/game-status.json").readText().replace("\n", " "))
@@ -187,11 +201,24 @@ object BrawlDiagnostics {
             } else line("(needs Android 11)")
         }.onFailure { line("could not read: $it") }
         line("")
+        // An app may read its own log: Dolphin's native messages, crashes and graphics errors land here.
+        val lines = runCatching {
+            ProcessBuilder("logcat", "-d", "-v", "time", "-t", "20000").redirectErrorStream(true).start()
+                .inputStream.bufferedReader().readLines()
+        }.getOrDefault(emptyList())
+        line("== Online timeline (matchmaking, rollback session, scenes, results; from Android's log) ==")
+        run {
+            val online = Regex("""N\[NETPLAY]|I\[NETPLAY]|E\[NETPLAY]|W\[NETPLAY]|\[Brawlback]|\[BRAWLBACK]|gprb|OSREPORT]: (sc|sq|mu)\w+ -> |Speed check|Rooms:|Ranked:""")
+            val timeline = lines.filter {
+                online.containsMatchIn(it) &&
+                    // The game polls these every second; the state changes are kept.
+                    !it.contains("SEARCH_GAMES 0 ->") && !it.contains("ROOM poll 0 0")
+            }.takeLast(300)
+            if (timeline.isEmpty()) line("(nothing)") else timeline.forEach { line(it.take(300)) }
+        }
+        line("")
         line("== Android log of this app (warnings and errors, Dolphin and Brawl Online lines) ==")
         runCatching {
-            // An app may read its own log: Dolphin's native messages, crashes and graphics errors land here.
-            val proc = ProcessBuilder("logcat", "-d", "-v", "time", "-t", "4000").redirectErrorStream(true).start()
-            val lines = proc.inputStream.bufferedReader().readLines()
             val keep = lines.filter {
                 (it.contains(" W/") || it.contains(" E/") || it.contains(" F/") ||
                     it.contains("olphin") || it.contains("rawl") || it.contains("Emulation")) &&

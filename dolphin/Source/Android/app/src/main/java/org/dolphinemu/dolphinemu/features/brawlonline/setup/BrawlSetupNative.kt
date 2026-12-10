@@ -35,6 +35,10 @@ object BrawlSetupNative {
     @JvmStatic
     external fun keepAlive()
 
+    /** The online session backend connected matches are handed to; "" when none (matches stall). */
+    @JvmStatic
+    external fun sessionBackend(): String
+
     fun describe(code: Int): String = when {
         code == OK -> "ok"
         code == CANNOT_OPEN_IMAGE -> "the SD card image could not be opened"

@@ -59,8 +59,27 @@ object BrawlLaunch {
         runCatching { BrawlSave.ensure(user) }
         // The overlay as last set (Settings > Controllers, the Brawl Online switch or the home menu).
         runCatching { BrawlControls.apply(BooleanSetting.MAIN_SHOW_INPUT_OVERLAY.boolean) }
+        // The desktop's per-game settings for P+'s launchers (dolphin/Data/user/GameSettings, which
+        // the desktop launcher ships in Dolphin's User folder): dual core with the deterministic GPU
+        // thread (GPUDeterminismMode fake-completion). Rollback needs it: without it a rollback can
+        // desync the GPU FIFO and hang the match.
+        runCatching { installGameSettings(context, user) }
         runCatching { BrawlDiagnostics.enableLogging() }
         runCatching { BrawlDiagnostics.noteLaunch(status.launcherPath!!, disc) }
         return status.launcherPath!!
+    }
+
+    private const val GAME_SETTINGS_ASSETS = "brawl-gamesettings"
+
+    /** Copies the bundled launcher game settings into User/GameSettings when they differ. */
+    fun installGameSettings(context: Context, user: File) {
+        val names = context.assets.list(GAME_SETTINGS_ASSETS) ?: return
+        val dir = File(user, "GameSettings").apply { mkdirs() }
+        for (name in names) {
+            val bytes = context.assets.open("$GAME_SETTINGS_ASSETS/$name").use { it.readBytes() }
+            val target = File(dir, name)
+            if (!target.exists() || !target.readBytes().contentEquals(bytes))
+                target.writeBytes(bytes)
+        }
     }
 }

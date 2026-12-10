@@ -118,6 +118,23 @@ android {
     }
 }
 
+// Dolphin's Sys folder (game settings, fonts, and Brawl Online's rollback data in Sys/Rollback)
+// goes into the APK's assets; DirectoryInitialization extracts it on the first start of each
+// build. Upstream copies it from CMake's configure step, which on a clean build runs after Gradle
+// has already merged the assets, so CI APKs shipped without Sys and online matches failed with
+// "cannot read region set .../Sys/Rollback/gp-v29.json". Copied here, before anything is merged.
+val copySysAssets by tasks.registering(Sync::class) {
+    from(file("../../../Data/Sys")) { exclude("Themes/**") }
+    into(file("src/main/assets/Sys"))
+}
+// The desktop launcher's per-game settings for P+'s launcher DOLs (GPUDeterminismMode for
+// rollback); BrawlLaunch copies them into User/GameSettings before each launch.
+val copyBrawlGameSettings by tasks.registering(Sync::class) {
+    from(file("../../../Data/user/GameSettings"))
+    into(file("src/main/assets/brawl-gamesettings"))
+}
+tasks.named("preBuild") { dependsOn(copySysAssets, copyBrawlGameSettings) }
+
 dependencies {
     baselineProfile(project(":benchmark"))
     coreLibraryDesugaring(libs.desugar.jdk.libs)

@@ -6,7 +6,8 @@
         android:id="@+id/menu_brawl_group"
         android:title="@string/grid_menu_brawl_group"
         android:icon="@drawable/ic_brawl_online"
-        app:showAsAction="ifRoom">
+        app:actionLayout="@layout/action_brawl_online"
+        app:showAsAction="always">
         <menu>
             <item
                 android:id="@+id/menu_brawl_online"
