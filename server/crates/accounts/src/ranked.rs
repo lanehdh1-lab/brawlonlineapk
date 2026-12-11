@@ -74,13 +74,17 @@ pub fn game_param(game: Option<&str>) -> ApiResult<String> {
 /// A player's standing in a game's Ranked ([`PPLUS`] or a mod's id), or the default for one who
 /// never played it.
 pub async fn standing(pool: &PgPool, uid: Uuid, game: &str) -> sqlx::Result<Standing> {
-    let row: Option<(f64, i32)> =
-        sqlx::query_as("SELECT rating, sets_played FROM ratings WHERE uid = $1 AND game = $2")
-            .bind(uid)
-            .bind(game)
-            .fetch_optional(pool)
-            .await?;
-    Ok(row.map(|(rating, n)| Standing { rating, sets_played: n.max(0) as u32 }).unwrap_or_default())
+    let row: Option<(f64, i32, f64)> = sqlx::query_as(
+        "SELECT rating, sets_played, COALESCE(settled, sets_played) FROM ratings WHERE uid = $1 AND game = $2",
+    )
+    .bind(uid)
+    .bind(game)
+    .fetch_optional(pool)
+    .await?;
+    // (`last_set` only matters to a settle, which reads it itself.)
+    Ok(row
+        .map(|(rating, n, settled)| Standing { rating, sets_played: n.max(0) as u32, settled, last_set: None })
+        .unwrap_or_default())
 }
 
 /// A player's rank state in a game's Ranked, or a new player's.
@@ -423,9 +427,11 @@ pub async fn settle(
         .execute(&mut *tx)
         .await?;
         #[allow(clippy::type_complexity)]
-        let rows: Vec<(Uuid, f64, i32, Option<i16>, Option<f64>)> = sqlx::query_as(
-            "SELECT uid, rating, sets_played, rank, rd FROM ratings WHERE uid = ANY($1) AND game = $2
-              ORDER BY uid FOR UPDATE",
+        let rows: Vec<(Uuid, f64, i32, f64, Option<DateTime<Utc>>, Option<i16>, Option<f64>)> = sqlx::query_as(
+            "SELECT uid, rating, sets_played, COALESCE(settled, sets_played),
+                    (SELECT max(e.created_at) FROM rating_events e WHERE e.uid = ratings.uid AND e.game = ratings.game),
+                    rank, rd
+               FROM ratings WHERE uid = ANY($1) AND game = $2 ORDER BY uid FOR UPDATE",
         )
         .bind(&sorted[..])
         .bind(game)
@@ -433,22 +439,27 @@ pub async fn settle(
         .await?;
         let before: HashMap<Uuid, (Standing, TierState)> = rows
             .into_iter()
-            .map(|(u, rating, n, rank, rd)| {
-                (u, (Standing { rating, sets_played: n.max(0) as u32 }, stored_tier(rank, rd)))
+            .map(|(u, rating, n, settled, last_set, rank, rd)| {
+                (u, (Standing { rating, sets_played: n.max(0) as u32, settled, last_set }, stored_tier(rank, rd)))
             })
             .collect();
         let st = players.map(|p| before.get(&p).copied().unwrap_or_default());
         for i in 0..2 {
             let Some(score) = scores[i] else { continue };
             let ((me, my_tier), (opp, opp_tier)) = (st[i], st[1 - i]);
-            let k = ranked::k_factor(me.sets_played);
-            let after = ranked::updated(me.rating, me.sets_played, opp.rating, score);
+            // Both players' evidence at this set (`ranked::set_weight` per set, less after time
+            // away): K follows the player's, and the result counts by the opponent's.
+            let (mine, theirs) = (me.settled_at(now), opp.settled_at(now));
+            let k = ranked::k_for(mine);
+            let after = ranked::updated(me.rating, mine, opp.rating, theirs, score);
+            let settled = mine + ranked::set_weight(me.rating, opp.rating, theirs);
             // Both players' rank states move on from the states before the set (the opponent's RD
             // as it was), as `ranked::replay` does.
             let tier = my_tier.after_set(me.sets_played, me.rating, after, (opp.rating, opp_tier.rd));
             sqlx::query(
                 "UPDATE ratings SET rating = $2, sets_played = sets_played + 1,
-                        wins = wins + $3, losses = losses + $4, updated_at = $5, rank = $6, rd = $7
+                        wins = wins + $3, losses = losses + $4, updated_at = $5, rank = $6, rd = $7,
+                        settled = $9
                   WHERE uid = $1 AND game = $8",
             )
             .bind(players[i])
@@ -459,13 +470,14 @@ pub async fn settle(
             .bind(tier.rank.map(Rank::index))
             .bind(tier.rd)
             .bind(game)
+            .bind(settled)
             .execute(&mut *tx)
             .await?;
             sqlx::query(
                 "INSERT INTO rating_events (uid, match_id, opponent, score, rating_before, rating_after,
                                             opponent_rating, k, sets_before, created_at,
-                                            rank_before, rank_after, rd_after, game)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+                                            rank_before, rank_after, rd_after, game, settled_before)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
             )
             .bind(players[i])
             .bind(match_id)
@@ -481,6 +493,7 @@ pub async fn settle(
             .bind(tier.rank.map(Rank::index))
             .bind(tier.rd)
             .bind(game)
+            .bind(mine)
             .execute(&mut *tx)
             .await?;
         }

@@ -16,8 +16,8 @@ use mmclient::{SearchOptions, SearchResult, Status};
 use serde_json::{json, Value};
 
 const COBALT: &str = "Cobalt:ddf5a650825fa98d7a81d83351f091aa";
-/// Cobalt's casual stages (`config/games.json` Unranked): Ranked's five starters and five counterpicks, then the rest of its first page.
-const COBALT_STAGES: [u16; 22] = [25, 33, 1, 46, 4, 9, 35, 12, 2, 30, 42, 6, 67, 71, 73, 29, 13, 28, 31, 5, 45, 3];
+/// Cobalt's casual stages (`config/games.json` Unranked): its own default random stage switch (bug report #583).
+const COBALT_STAGES: [u16; 29] = [42, 25, 71, 73, 19, 21, 70, 24, 7, 23, 82, 35, 2, 12, 30, 76, 41, 37, 9, 33, 1, 46, 74, 31, 51, 22, 34, 79, 80];
 const WAIT: Duration = Duration::from_secs(5);
 
 async fn search(opts: SearchOptions) -> SearchResult {
@@ -153,7 +153,7 @@ async fn a_mods_ranked_set_rates_its_own_leaderboard() {
     let t = ra.ticket_response.as_ref().unwrap();
     let id = t.match_id.clone().unwrap();
     assert!(id.starts_with("mode.ranked-"), "{id}");
-    assert_eq!(t.starters.as_deref(), Some(&[25, 33, 1, 46, 4][..]), "Cobalt's starters");
+    assert_eq!(t.starters.as_deref(), Some(&[25, 33, 1, 46, 74][..]), "Cobalt's starters");
     let mut recorded = false;
     for _ in 0..50 {
         let game: Option<String> = sqlx::query_scalar("SELECT game FROM mm_matches WHERE match_id = $1")
@@ -282,9 +282,9 @@ async fn a_room_takes_only_its_own_build() {
     // (Cobalt's place for the stage select's turn line; a P+ game is told none.)
     assert_eq!(hello["type"], "hello-resp");
     assert_eq!(hello["gameAlive"], true);
-    // Cobalt's own places: the turn line under the legend, Brawl's own cards, the room's ruleset
+    // Cobalt's own places: the turn line in the header strip, Brawl's own cards, the room's ruleset
     // line as a column under the host's lines (its grid covers P+'s place).
-    assert_eq!(hello["layout"]["sssLine"][0], 220.0);
+    assert_eq!(hello["layout"]["sssLine"][0], 276.0);
     assert_eq!(hello["layout"]["cardPlates"].as_array().map(Vec::len), Some(3));
     assert_eq!(hello["layout"]["cssText"][3], 1.0);
     let (mut b, hello) = OnlineClient::connect(stack.mm_addr, &creds(&u[1].1), "0.1.0").unwrap();
@@ -339,6 +339,14 @@ async fn a_room_takes_only_its_own_build() {
     a.send(&RoomRequest::Ruleset { code: Some(own.clone()) });
     let s = a.wait_for(WAIT, |m| m["type"] == "room-state" && m["ruleset"]["code"] == own.as_str()).expect("played");
     assert_eq!(s["ruleset"]["name"], "Cobalt Weekly");
+    // The game's Ruleset line offers only the room's build's rulesets: the Cobalt room lists the
+    // Cobalt one and not the account's own P+ one.
+    let listed = |m: &serde_json::Value| -> Vec<String> {
+        m["rulesets"].as_array().unwrap().iter().map(|r| r["code"].as_str().unwrap().to_string()).collect()
+    };
+    a.send(&RoomRequest::RulesetList);
+    let list = a.wait_for(WAIT, |m| m["type"] == "ruleset-list").expect("ruleset-list");
+    assert_eq!(listed(&list), vec![own.clone()], "{list}");
     // It is now the account's remembered ruleset, for Cobalt's rooms: the same account's P+ game
     // creates a room as its own Create Room does and gets P+'s default, and its Cobalt game the
     // remembered one.
@@ -349,6 +357,10 @@ async fn a_room_takes_only_its_own_build() {
     assert!(s["ruleset"]["code"].is_null(), "{s}");
     assert!(a.wait_for(Duration::from_millis(1500), |m| m["type"] == "room-state" && !m["ruleset"]["code"].is_null())
         .is_err());
+    // ... and its P+ room's Ruleset line the P+ one, not the recent Cobalt one.
+    a.send(&RoomRequest::RulesetList);
+    let list = a.wait_for(WAIT, |m| m["type"] == "ruleset-list").expect("ruleset-list");
+    assert_eq!(listed(&list), vec![pplus.clone()], "{list}");
     a.send(&RoomRequest::Ruleset { code: Some(own.clone()) });
     let err = a.wait_for(WAIT, |m| m["type"] == "room-error").expect("room-error");
     assert_eq!(err["error"], msg::RULESET_OTHER_GAME);

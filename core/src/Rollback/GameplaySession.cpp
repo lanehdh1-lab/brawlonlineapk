@@ -190,7 +190,7 @@ struct MatchSetup
 {
   u32 game = 0;  // 0: none
   u16 stage = NO_STAGE;
-  u8 asl = 0;
+  u16 asl = 0;  // AslWord
   int num_players = 0;
   std::array<LobbyPlayer, MAX_LOBBY_PLAYERS> players{};
   bool teams = false;  // a team battle (players[i].team)
@@ -2353,6 +2353,11 @@ u64 JsonNum(const picojson::object& o, const char* k, u64 max, u64 def)
   return PeerData::JsonUInt(&it->second, max).value_or(def);
 }
 
+// The alternate-stage word (GameplaySession.h): X with L is 0x440, sent as 0x40 and 4; a secret
+// list's entry has nothing above its byte, whatever came with it.
+static_assert(AslWord(0x40, 0x04) == 0x440 && AslLow(0x440) == 0x40 && AslHigh(0x440) == 0x04 &&
+              AslWord(0xC1, 0x04) == 0xC1 && AslHigh(0xC1) == 0 && AslWord(0x10, 0xFF) == 0x1F10);
+
 picojson::value LockJson(const LockIn& l)
 {
   picojson::object o;
@@ -2361,7 +2366,11 @@ picojson::value LockJson(const LockIn& l)
   o["kind"] = picojson::value(static_cast<double>(l.char_kind));
   o["costume"] = picojson::value(static_cast<double>(l.costume));
   o["stage"] = picojson::value(static_cast<double>(l.stage_pick));
-  o["asl"] = picojson::value(static_cast<double>(l.asl));
+  o["asl"] = picojson::value(static_cast<double>(AslLow(l.asl)));
+  // Present (0 too) when this machine plays the buttons above the byte: the host then may set a
+  // game up with them (SetupJson).
+  if (l.asl_high)
+    o["aslh"] = picojson::value(static_cast<double>(AslHigh(l.asl)));
   o["game"] = picojson::value(static_cast<double>(l.game));
   o["pv"] = picojson::value(Hex({l.port_values.begin(), l.port_values.end()}));
   o["team"] = picojson::value(static_cast<double>(l.team));
@@ -2424,7 +2433,11 @@ LockIn LockFromJson(const picojson::object& o)
   l.char_kind = static_cast<u8>(JsonNum(o, "kind", 0xFF, 0xFF));
   l.costume = static_cast<u8>(JsonNum(o, "costume", 0xFF, 0));
   l.stage_pick = static_cast<u16>(JsonNum(o, "stage", 0xFFFF, NO_STAGE));
-  l.asl = static_cast<u8>(JsonNum(o, "asl", 0xFF, 0));
+  const u8 asl_low = static_cast<u8>(JsonNum(o, "asl", 0xFF, 0));
+  const auto aslh = o.find("aslh");
+  const auto asl_high = aslh != o.end() ? PeerData::JsonUInt(&aslh->second, 0xFF) : std::nullopt;
+  l.asl_high = asl_high.has_value();
+  l.asl = AslWord(asl_low, static_cast<u8>(asl_high.value_or(0)));
   l.game = static_cast<u32>(JsonNum(o, "game", 0xFFFFFFFF, 0));
   const auto pv = o.find("pv");
   l.port_values = PortValuesFromHex(pv != o.end() ? &pv->second : nullptr);
@@ -2460,7 +2473,9 @@ picojson::value SetupJson(const MatchSetup& st)
   picojson::object o;
   o["game"] = picojson::value(static_cast<double>(st.game));
   o["stage"] = picojson::value(static_cast<double>(st.stage));
-  o["asl"] = picojson::value(static_cast<double>(st.asl));
+  o["asl"] = picojson::value(static_cast<double>(AslLow(st.asl)));
+  if (AslHigh(st.asl))
+    o["aslh"] = picojson::value(static_cast<double>(AslHigh(st.asl)));
   // Per present player, by port: [char kind, costume, port values] when the players sit on ports
   // 0..n-1 without teams (a 1v1, as before), else [char kind, costume, port values, team, port].
   bool short_form = true;
@@ -2581,7 +2596,8 @@ std::optional<MatchSetup> SetupFromJson(const picojson::object& o)
   MatchSetup st;
   st.game = static_cast<u32>(JsonNum(o, "game", 0xFFFFFFFF, 0));
   st.stage = static_cast<u16>(JsonNum(o, "stage", 0xFFFF, NO_STAGE));
-  st.asl = static_cast<u8>(JsonNum(o, "asl", 0xFF, 0));
+  st.asl = AslWord(static_cast<u8>(JsonNum(o, "asl", 0xFF, 0)),
+                   static_cast<u8>(JsonNum(o, "aslh", 0xFF, 0)));
   const auto it = o.find("players");
   if (st.game == 0 || !PeerData::ValidStageKind(st.stage) || it == o.end() ||
       !it->second.is<picojson::array>() ||
@@ -2680,18 +2696,58 @@ const std::vector<u16>& AllowedStages()
   return s.net_opts.stages.empty() ? DefaultStages() : s.net_opts.stages;
 }
 
+// A room's games are sessions of their own (one match each), so a session's pool alone forgot
+// every earlier game of the room: each drew from the whole list again, and a stage came back right
+// after itself one game in N (bug report #584). The room's pool and last stage carry on here from
+// one of its sessions to the next (ConnectOptions::stage_pool_key, the room's code), while its
+// stage list stays the same. Every machine keeps it, the joiners from the host's setups, so a new
+// room host goes on with the same pool. Under s.mutex.
+struct RoomStagePool
+{
+  std::string key;
+  std::vector<u16> allowed;
+  std::vector<u16> pool;
+  u16 last = NO_STAGE;
+};
+RoomStagePool s_room_pool;
+
 // Slippi's getRandomStage (EXI_DeviceSlippi.cpp): a random stage from the pool, which is refilled
-// from the allowed list when it runs out, and the drawn stage leaves the pool, so a set does not
-// repeat a stage until every allowed stage has been played. Host only, under s.mutex.
+// from the allowed list when it runs out, and a stage played leaves the pool (NoteGameStage), so a
+// set does not repeat a stage until every allowed stage has been played. Unlike Slippi's, the draw
+// is never the last game's stage while the pool has another (else a refill could play the stage
+// the last pool ended on again at once). Host only, under s.mutex.
 u16 DrawRandomStage(u32 game)
 {
   if (s.stage_pool.empty())
     s.stage_pool = AllowedStages();
+  std::vector<u16> candidates;
+  for (const u16 stage : s.stage_pool)
+  {
+    if (stage != s.last_stage)
+      candidates.push_back(stage);
+  }
+  if (candidates.empty())
+    candidates = s.stage_pool;
   std::mt19937 rng(s.session_seed ^ (game * 0x9E3779B9u));
-  const size_t i = std::uniform_int_distribution<size_t>(0, s.stage_pool.size() - 1)(rng);
-  const u16 stage = s.stage_pool[i];
-  s.stage_pool.erase(s.stage_pool.begin() + static_cast<std::ptrdiff_t>(i));
-  return stage;
+  return candidates[std::uniform_int_distribution<size_t>(0, candidates.size() - 1)(rng)];
+}
+
+// A game's stage is set (drawn, picked, decided, received from the host, a runback), on every
+// machine: it is the last stage, and it leaves the pool (refilled first if it ran out), so every
+// machine's pool is the host's (a joiner cannot tell a draw from a pick). In a room's game
+// (stage_pool_key) the room keeps both for its next game. Under s.mutex.
+void NoteGameStage(u16 stage)
+{
+  s.last_stage = stage;
+  if (s.stage_pool.empty())
+    s.stage_pool = AllowedStages();
+  if (const auto it = std::find(s.stage_pool.begin(), s.stage_pool.end(), stage);
+      it != s.stage_pool.end())
+  {
+    s.stage_pool.erase(it);
+  }
+  if (!s.net_opts.stage_pool_key.empty())
+    s_room_pool = {s.net_opts.stage_pool_key, AllowedStages(), s.stage_pool, stage};
 }
 
 std::mutex s_result_callback_mutex;
@@ -2804,7 +2860,7 @@ bool DecideRestart(u32 game, const std::array<const LockIn*, MAX_LOBBY_PLAYERS>&
   if (rec && rec->frame == agreed)
     st.restore = RestoreOf(*rec, st);
   s.setup = st;
-  s.last_stage = st.stage;
+  NoteGameStage(st.stage);
   std::string what;
   for (int port = 0; port < MAX_LOBBY_PLAYERS && st.restore.valid; ++port)
   {
@@ -2976,8 +3032,18 @@ void MaybeDecideSetup()
     st.stage = DrawRandomStage(game);
     st.asl = 0;
   }
+  // The buttons above the asl byte (X, Y, START: the mods' alternates) only when every player's
+  // machine plays them; else the byte, as a machine from before plays it (GameplaySession.h).
+  if (AslHigh(st.asl) &&
+      std::any_of(locks.begin(), locks.end(), [](const LockIn* l) { return l && !l->asl_high; }))
+  {
+    INFO_LOG_FMT(BRAWLBACK, "gprb lobby: game {}: alternate-stage buttons {:#x} played as {:#x} "
+                            "(a player's game or Dolphin takes only the low byte)",
+                 game, st.asl, AslLow(st.asl));
+    st.asl = AslLow(st.asl);
+  }
   s.setup = st;
-  s.last_stage = st.stage;
+  NoteGameStage(st.stage);
   std::string who;
   for (int port = 0; port < MAX_LOBBY_PLAYERS; ++port)
   {
@@ -3750,14 +3816,16 @@ void HandleControl(std::string_view text, const sf::IpAddress& from, u16 from_po
       if (st->game == NextGame() && s.setup.game != st->game)
       {
         if (const StageDecision d = DecideStage(st->game);
-            d.applies && !d.wait && (d.stage != st->stage || d.asl != st->asl))
+            d.applies && !d.wait &&
+            (d.stage != st->stage ||
+             (d.asl != st->asl && !(AslHigh(st->asl) == 0 && AslLow(d.asl) == st->asl))))
         {
           WARN_LOG_FMT(BRAWLBACK, "gprb lobby: game {}: the host set up stage {:#x} (alternate {:#x}), "
                                   "the stage strikes decided {:#x} ({:#x})",
                        st->game, st->stage, st->asl, d.stage, d.asl);
         }
         s.setup = *st;
-        s.last_stage = st->stage;
+        NoteGameStage(st->stage);
         INFO_LOG_FMT(BRAWLBACK, "gprb lobby: game {} setup from the host: stage {:#x}", st->game,
                      st->stage);
         if (st->restore.valid && st->restore.checksum == 0)
@@ -5004,6 +5072,36 @@ void CountWins(const GameResult& r)
 // the loser picks (both after a draw). 3-4 players: Online::GameSetup::DecideOutcome. A player who
 // left the match (its gone flag, or its pause-screen quit: both the same on every peer) is not
 // placed.
+// A match on the clock (time, coin; bug report #599): each port's place by the game's own score,
+// 1 = first, from Brawl's gmResultInfo ([GameGlobal +0x18], players[port] at +0x24 + port *
+// 0x2AC: +0 the character, +0xE the place from 0), which the game keeps up to date during the
+// match (as on its results screen: KOs - falls in time, coins in coin). All 0 in a stock match
+// (gmGlobalModeMelee +0x09, its top 3 bits: 0 time, 1 stock, 2 coin), or for a port whose entry
+// is not that port's fighter (its character is not the setup's). A sudden death after a tie
+// leaves the places tied; its fighters have stocks, which tell them apart.
+static std::array<u8, MAX_LOBBY_PLAYERS> ReadScorePlaces(const Guest& g)
+{
+  std::array<u8, MAX_LOBBY_PLAYERS> place{};
+  const auto gg = g.Ptr32(Addr::GAME_GLOBAL_PTR);
+  const auto mm = gg ? g.Ptr32(*gg + Addr::GG_MODE_MELEE) : std::nullopt;
+  const u8* m = mm ? g.Ptr(*mm, Addr::MODE_MELEE_SIZE) : nullptr;
+  if (!m || (m[0x09] >> 5) == 1)
+    return place;
+  constexpr u32 RESULT_PLAYERS = 0x24, RESULT_PLAYER_SIZE = 0x2AC, RESULT_PLACE = 0x0E;
+  const auto info = g.Ptr32(*gg + 0x18);
+  const u8* r = info ? g.Ptr(*info, RESULT_PLAYERS + 4 * RESULT_PLAYER_SIZE) : nullptr;
+  if (!r)
+    return place;
+  for (int port = 0; port < 4 && port < MAX_LOBBY_PLAYERS; ++port)
+  {
+    const u8* pr = r + RESULT_PLAYERS + port * RESULT_PLAYER_SIZE;
+    const u8 setup_char = m[0x98 + port * 0x5C];
+    if (pr[0] == setup_char && pr[RESULT_PLACE] < 4)
+      place[port] = static_cast<u8>(pr[RESULT_PLACE] + 1);
+  }
+  return place;
+}
+
 GameResult ReadGameResult(Core::System& system)
 {
   const Guest g = GuestOf(system);
@@ -5015,6 +5113,7 @@ GameResult ReadGameResult(Core::System& system)
   r.frames = s.end_game_frame;
   const auto f = ReadFighterFields(g);
   const auto teams = MatchTeams(g);
+  const auto score_place = ReadScorePlaces(g);
   const u32 session = Online::GameBridge::SessionAddress();
   std::array<Online::GameSetup::PortEnd, Online::GameSetup::MAX_PORTS> ends{};
   bool team_battle = false;
@@ -5040,6 +5139,7 @@ GameResult ReadGameResult(Core::System& system)
     e.team = teams[port];
     e.stocks = r.stocks[port];
     e.damage = r.damage[port];
+    e.score_place = score_place[port];
     if (const u8* out = session ? g.Ptr(session + Online::GameBridge::SESSION_PLAYERS_OFF +
                                             port * Online::GameBridge::SESSION_PLAYER_SIZE +
                                             Online::GameBridge::SESSION_PLAYER_OUT,
@@ -5059,9 +5159,13 @@ GameResult ReadGameResult(Core::System& system)
     const int b = 31 - std::countl_zero(s.match_ports);
     const s32 sa = r.stocks[a], sb = r.stocks[b];
     const float da = r.damage[a], db = r.damage[b];
-    // Both out of stocks (a double KO where the game has no sudden death): a draw, whatever the
-    // damage the fighters were left with.
-    r.winner = static_cast<u8>(sa != sb       ? (sa > sb ? a : b) :
+    const u8 pa = score_place[a], pb = score_place[b];
+    // On the clock the score first (bug report #599: the fighters have no stocks, -1, and the
+    // less damaged player won). Both out of stocks (a double KO where the game has no sudden
+    // death; both -1 in a tie on the clock): a draw, whatever the damage the fighters were left
+    // with.
+    r.winner = static_cast<u8>(pa && pb && pa != pb ? (pa < pb ? a : b) :
+                               sa != sb       ? (sa > sb ? a : b) :
                                sa <= 0        ? 0xFE :
                                da != db       ? (da < db ? a : b) :
                                                 0xFE);
@@ -5473,7 +5577,7 @@ void EndRunning(Core::System& system, const std::string& reason)
       runback->game = NextGame();
       runback->restore = {};  // a runback of a restarted game starts from the beginning
       s.setup = *runback;
-      s.last_stage = runback->stage;
+      NoteGameStage(runback->stage);
       INFO_LOG_FMT(BRAWLBACK, "gprb lobby: game {} setup: the last game again (runback), stage {:#x}",
                    runback->game, runback->stage);
     }
@@ -9351,6 +9455,16 @@ std::optional<std::string> Connect(const ConnectOptions& options)
   s.setup_error = 0;
   s.last_stage = NO_STAGE;
   s.stage_pool.clear();
+  if (!options.stage_pool_key.empty() && s_room_pool.key == options.stage_pool_key &&
+      s_room_pool.allowed == AllowedStages())
+  {
+    s.stage_pool = s_room_pool.pool;
+    s.last_stage = s_room_pool.last;
+    INFO_LOG_FMT(BRAWLBACK, "gprb lobby: room {}'s random stages go on: {} of {} not played yet, "
+                            "the last {:#x}",
+                 options.stage_pool_key, s.stage_pool.size(), s_room_pool.allowed.size(),
+                 s.last_stage);
+  }
   // A 2v2 party's pair room's match may still be on the screen (its session was stopped as the 2v2
   // match was found): it is no match of this session's, which waits for the game to leave it.
   s.await_scene_exit = s_pair_scene.load();

@@ -437,6 +437,14 @@ export type EmissaryFeatures = {
    * snapshots again whenever that changes. Absent in records from before it was read.
    */
   saveContent?: boolean;
+  /**
+   * It keeps game switch snapshots on its own platform: BRAWL_ONLINE_SWITCH_SNAPSHOTS is only in a program that names
+   * itself there (EmissaryRecomp's game_switch.cpp ProgramIdentity; Windows from the start, desktop Linux since GitHub
+   * PR #38, macOS since recomp 3424fc8). Off Windows, no snapshot maker runs without it: one booted the game hidden,
+   * kept nothing and ran until it was ended 2 minutes later, every hour, with a Dock icon on macOS (board card,
+   * 2026-12-11). Absent in records from before it was read.
+   */
+  switchSnapshots?: boolean;
 };
 
 const FEATURE_MARKERS: Record<keyof EmissaryFeatures, string> = {
@@ -448,6 +456,7 @@ const FEATURE_MARKERS: Record<keyof EmissaryFeatures, string> = {
   gameSwitch: "game switch: kept a snapshot of",
   snapshotMaker: "AURORA_HIDDEN_WINDOW",
   saveContent: "save content {:016x}",
+  switchSnapshots: "BRAWL_ONLINE_SWITCH_SNAPSHOTS",
 };
 
 /** Whether `file` holds each of `markers` (read in chunks: the program is about 240 MB). */
@@ -484,6 +493,7 @@ export async function releaseFeatures(programDir: string): Promise<EmissaryFeatu
     gameSwitch: false,
     snapshotMaker: false,
     saveContent: false,
+    switchSnapshots: false,
   };
   const names = await fs.promises.readdir(programDir).catch(() => [] as string[]);
   const targets = names.filter((n) =>
@@ -501,6 +511,29 @@ export async function releaseFeatures(programDir: string): Promise<EmissaryFeatu
     });
   }
   return found;
+}
+
+/**
+ * macOS: the app of `exe` (`Emissary.app/Contents/MacOS/Emissary`, the snapshot maker's linked copy) declares itself
+ * a background app (LSUIElement), so the hidden maker never has a Dock icon. The recomp makes a hidden program an
+ * accessory itself, but only once SDL has made its NSApp, and until then (~60 ms) the bundle had made it a regular
+ * app, long enough for the Dock to show it. The Info.plist is a link to the installed app's: it is written anew, never
+ * through the link. The copy's ad-hoc seal no longer matches it; macOS still starts the program the launcher spawns
+ * (checked on macOS 27). A bare program (no app around it) is left alone.
+ */
+export async function backgroundApp(exe: string): Promise<void> {
+  if (path.basename(path.dirname(exe)) !== "MacOS") {
+    return;
+  }
+  const plist = path.join(path.dirname(path.dirname(exe)), "Info.plist");
+  const text = await fs.promises.readFile(plist, "utf8");
+  const at = text.indexOf("<dict>");
+  if (text.includes("<key>LSUIElement</key>") || at < 0) {
+    return;
+  }
+  const end = at + "<dict>".length;
+  await fs.promises.unlink(plist);
+  await fs.promises.writeFile(plist, `${text.slice(0, end)}\n  <key>LSUIElement</key><true/>${text.slice(end)}`);
 }
 
 /** The record plays online with this launcher: the read-only card, the core, and (with a manifest) our protocol. */
@@ -603,10 +636,8 @@ export class EmissaryRecomp {
   private readonly probeRefused = new Set<string>();
   /** Whether a version plays mods of Project+, for records from before current.json said (prepareForPlay). */
   private readonly plusFamilyFeature = new Map<string, boolean>();
-  /** The snapshotMaker feature of releases whose record is from before it was read (by version). */
-  private readonly makerFeature = new Map<string, boolean>();
-  /** The saveContent feature of releases whose record is from before it was read (by version). */
-  private readonly saveContentFeature = new Map<string, boolean>();
+  /** The features of releases whose record is from before some of them were read (by version), read once. */
+  private readonly scannedFeatures = new Map<string, Promise<EmissaryFeatures>>();
   /** A snapshot maker runs from EMISSARY_MAKER_FOLDER: not removed or relinked meanwhile. */
   private makerRunning = false;
   /**
@@ -1108,13 +1139,11 @@ export class EmissaryRecomp {
     if (!playsOnline(current)) {
       return { why: `${current.version} can't play online` };
     }
-    let makes = current.features?.snapshotMaker ?? this.makerFeature.get(current.version);
-    if (makes === undefined) {
-      makes = (await releaseFeatures(path.dirname(exe))).snapshotMaker === true;
-      this.makerFeature.set(current.version, makes);
-    }
-    if (!makes) {
+    if (!(await this.hasFeature(current, exe, "snapshotMaker"))) {
       return { why: `${current.version} can't make game switch snapshots` };
+    }
+    if (this.platform !== "win32" && !(await this.hasFeature(current, exe, "switchSnapshots"))) {
+      return { why: `${current.version} keeps no game switch snapshots on this computer` };
     }
     const versionDir = this.versionDir(current.version);
     const program = path.relative(versionDir, exe);
@@ -1129,7 +1158,13 @@ export class EmissaryRecomp {
     if (!(await this.linkProgram(versionDir, linked, done, this.makerRunning))) {
       return { why: `${current.version} could not be linked for the snapshot maker` };
     }
-    return { exe: path.join(linked, program), version: current.version };
+    const makerExe = path.join(linked, program);
+    if (this.platform === "darwin") {
+      await backgroundApp(makerExe).catch((err: Error) =>
+        this.log(`EmissaryRecomp: the snapshot maker's app keeps its Info.plist (${err.message})`),
+      );
+    }
+    return { exe: makerExe, version: current.version };
   }
 
   /**
@@ -1142,12 +1177,21 @@ export class EmissaryRecomp {
     if (!current || !exe) {
       return false;
     }
-    let by = current.features?.saveContent ?? this.saveContentFeature.get(current.version);
-    if (by === undefined) {
-      by = (await releaseFeatures(path.dirname(exe))).saveContent === true;
-      this.saveContentFeature.set(current.version, by);
+    return this.hasFeature(current, exe, "saveContent");
+  }
+
+  /** Whether the installed release has `feature`: its record's, else its program's (read once per version). */
+  private async hasFeature(current: Current, exe: string, feature: keyof EmissaryFeatures): Promise<boolean> {
+    const recorded = current.features?.[feature];
+    if (recorded !== undefined) {
+      return recorded;
     }
-    return by;
+    let scan = this.scannedFeatures.get(current.version);
+    if (!scan) {
+      scan = releaseFeatures(path.dirname(exe));
+      this.scannedFeatures.set(current.version, scan);
+    }
+    return (await scan)[feature] === true;
   }
 
   /** The playback program's portable root (EMISSARY_PLAYBACK_FOLDER). */

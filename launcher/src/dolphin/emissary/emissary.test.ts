@@ -9,6 +9,7 @@ import { ZipFile } from "yazl";
 import { BRAWL_BANNER_SIZE, brawlSaveDir } from "../install/brawl_save";
 import {
   type ProbeFn,
+  backgroundApp,
   compareTags,
   EMISSARY_API,
   EMISSARY_LATEST_PAGE,
@@ -241,6 +242,20 @@ describe("launch config", () => {
     expect(setTomlValue('[paths]\ndvd_root = "old"\n', "paths", "dvd_root", '"new"')).toBe(
       '[paths]\ndvd_root = "new"\n',
     );
+  });
+
+  it("leaves out NUL bytes a cut-short write left, and keeps the settings after them", () => {
+    // Bug report #592's file: 548 NULs, then what the recomp wrote (CRLF).
+    const text =
+      "\0".repeat(548) +
+      '\r\n\r\n[paths]\r\ndvd_root = "E:\\\\Roms\\\\Brawl.iso"\r\n\r\n[video]\r\n' +
+      "resolution_multiplier = 3\r\n\r\n[audio]\r\nvolume = 0.34\r\n";
+    const out = emissaryConfig(text, "E:\\Roms\\Brawl.iso");
+    expect(out).not.toContain("\0");
+    expect(out.startsWith("[paths]\n")).toBe(true);
+    expect(out).toContain('dvd_root = "E:/Roms/Brawl.iso"');
+    expect(out).toContain("resolution_multiplier = 3");
+    expect(out).toContain("[audio]\nvolume = 0.34");
   });
 
   it("keeps a wide aspect the player chose", () => {
@@ -1243,6 +1258,7 @@ describe("release manifest and features", () => {
         gameSwitch: false,
         snapshotMaker: false,
         saveContent: false,
+        switchSnapshots: false,
       });
       await fs.promises.writeFile(path.join(dir, "WiiCompiled.exe"), "BRAWL_ONLINE_IPC BRAWL_SD_VOLATILE_WRITES");
       expect(await releaseFeatures(dir)).toEqual({
@@ -1254,6 +1270,7 @@ describe("release manifest and features", () => {
         gameSwitch: false,
         snapshotMaker: false,
         saveContent: false,
+        switchSnapshots: false,
       });
       // The switch may be in a DLL (CI's engine_usa.dll has the core).
       await fs.promises.writeFile(
@@ -1269,6 +1286,7 @@ describe("release manifest and features", () => {
         gameSwitch: false,
         snapshotMaker: false,
         saveContent: false,
+        switchSnapshots: false,
       });
       // A core that names a mod's build (BRAWL_ONLINE_BOOT_FILE) plays mods of Project+.
       await fs.promises.writeFile(path.join(dir, "engine_usa.dll"), "BRAWL_ONLINE_CORE BRAWL_ONLINE_BOOT_FILE");
@@ -1281,6 +1299,7 @@ describe("release manifest and features", () => {
         gameSwitch: false,
         snapshotMaker: false,
         saveContent: false,
+        switchSnapshots: false,
       });
       // A recomp whose engine keeps game switch snapshots (its log line) plays a search of several games itself.
       await fs.promises.writeFile(
@@ -1294,6 +1313,9 @@ describe("release manifest and features", () => {
       // One whose core reckons the Brawl save by its bytes (GameSwitchKept SaveStamp's format).
       await fs.promises.writeFile(path.join(dir, "engine_usa.dll"), "BRAWL_ONLINE_CORE save content {:016x}");
       expect((await releaseFeatures(dir)).saveContent).toBe(true);
+      // One that keeps game switch snapshots on its own platform (off Windows, makers run only with it).
+      await fs.promises.writeFile(path.join(dir, "WiiCompiled"), "BRAWL_ONLINE_CORE BRAWL_ONLINE_SWITCH_SNAPSHOTS");
+      expect((await releaseFeatures(dir)).switchSnapshots).toBe(true);
       // macOS: Emissary.app/Contents/MacOS/Emissary.
       const macos = path.join(dir, "MacOS");
       await fs.promises.mkdir(macos);
@@ -1307,6 +1329,7 @@ describe("release manifest and features", () => {
         gameSwitch: false,
         snapshotMaker: false,
         saveContent: false,
+        switchSnapshots: false,
       });
     } finally {
       await fs.promises.rm(dir, { recursive: true, force: true });
@@ -1346,63 +1369,128 @@ describe("local releases (PPO_EMISSARY_RELEASES)", () => {
 describe("a Linux release", () => {
   // EmissaryRecomp's Linux download as its tools/release.py makes it (EmissaryRecomp-<tag>-Linux.tar.gz:
   // one top folder EmissaryRecomp/ with WiiCompiled, Sys/, wii_bootstrap/), unpacked by the system's tar.
+  let dir: string;
+  beforeEach(async () => {
+    dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "emissary-linux-"));
+  });
+  afterEach(async () => {
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  });
+
+  /** EmissaryRecomp `tag` for Linux, its WiiCompiled holding `program`, installed. */
+  const installLinux = async (tag: string, program: string) => {
+    await fs.promises.writeFile(path.join(dir, "brawl.iso"), "disc");
+    const top = path.join(dir, "src", "EmissaryRecomp");
+    const files: Record<string, string> = {
+      WiiCompiled: program,
+      "cacert.pem": "roots",
+      "dsp_coef.bin": "dsp",
+      "Sys/Rollback/gp-v1.json": "{}",
+      "Sys/Resources/OSD_Font.ttf": "font",
+      "wii_bootstrap/shared2/x": "x",
+      "release.json": "{}",
+    };
+    for (const [name, data] of Object.entries(files)) {
+      await fs.promises.mkdir(path.dirname(path.join(top, name)), { recursive: true });
+      await fs.promises.writeFile(path.join(top, name), data);
+    }
+    const releases = path.join(dir, "releases", tag);
+    await fs.promises.mkdir(releases, { recursive: true });
+    const archive = path.join(releases, `EmissaryRecomp-${tag}-Linux.tar.gz`);
+    await new Promise<void>((resolve, reject) =>
+      execFile(systemTar(), ["-czf", archive, "-C", path.join(dir, "src"), "EmissaryRecomp"], (err) =>
+        err ? reject(err) : resolve(),
+      ),
+    );
+    await fs.promises.writeFile(
+      path.join(releases, "manifest.json"),
+      JSON.stringify({ version: tag, brawlOnline: "0.2.8", protocol: EMISSARY_PROTOCOL }),
+    );
+    const em = new EmissaryRecomp({
+      root: path.join(dir, "emissary-recomp"),
+      platform: "linux",
+      isoPath: () => path.join(dir, "brawl.iso"),
+      isoValid: () => true,
+      dolphinTool: () => "dolphin-tool",
+      fetch: localReleasesFetch(path.join(dir, "releases")),
+      unpack: unpackArchive,
+      extract: async (_tool, _iso, out, onPercent) => {
+        await fs.promises.mkdir(path.join(out, "DATA", "sys"), { recursive: true });
+        await fs.promises.writeFile(path.join(out, "DATA", "sys", "main.dol"), "dol");
+        onPercent(100);
+      },
+    });
+    const s = await em.install();
+    return { em, s };
+  };
+
   it("installs and plays EmissaryRecomp/WiiCompiled", async () => {
-    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "emissary-linux-"));
+    const tag = "v0.7.0";
+    const { em, s } = await installLinux(tag, "elf BRAWL_SD_VOLATILE_WRITES BRAWL_ONLINE_CORE");
+    expect(s.installed).toMatchObject({ version: tag, playsOnline: true, brawlOnline: "0.2.8" });
+    const version = path.join(em.root, "versions", tag);
+    const exe = path.join(version, "WiiCompiled");
+    expect(await em.engineForPlay()).toBe(exe);
+    expect(fs.existsSync(path.join(version, "Sys", "Rollback", "gp-v1.json"))).toBe(true);
+    expect(fs.existsSync(path.join(version, "wii_bootstrap", "shared2", "x"))).toBe(true);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(exe).mode & 0o111).toBe(0o111);
+    }
+    // The program's portable root (portable.txt up to 4 folders above it) is ours.
+    expect(fs.existsSync(path.join(em.root, "portable.txt"))).toBe(true);
+  });
+
+  // Off Windows a snapshot maker runs only where the program keeps game switch snapshots on its platform: before,
+  // one booted the game hidden, kept nothing and was ended 2 minutes later, every hour (a Dock icon on macOS).
+  it("makes no game switch snapshots unless the program keeps them on its platform", async () => {
+    const program = "elf BRAWL_SD_VOLATILE_WRITES BRAWL_ONLINE_CORE AURORA_HIDDEN_WINDOW";
+    const { em } = await installLinux("v0.7.18", program);
+    expect(await em.prepareForSnapshotMaker()).toEqual({
+      why: "v0.7.18 keeps no game switch snapshots on this computer",
+    });
+  });
+
+  it("makes game switch snapshots with a program that keeps them on its platform", async () => {
+    const program = "elf BRAWL_SD_VOLATILE_WRITES BRAWL_ONLINE_CORE AURORA_HIDDEN_WINDOW BRAWL_ONLINE_SWITCH_SNAPSHOTS";
+    const { em } = await installLinux("v0.7.19", program);
+    const prepared = await em.prepareForSnapshotMaker();
+    expect(prepared).toMatchObject({ version: "v0.7.19" });
+    expect("exe" in prepared && path.basename(prepared.exe)).toBe("WiiCompiled");
+  });
+});
+
+describe("the snapshot maker's app on macOS", () => {
+  const PLIST = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>Emissary</string>
+</dict>
+</plist>
+`;
+
+  it("declares itself a background app in its own Info.plist, never the installed app's", async () => {
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "emissary-bg-"));
     try {
-      const tag = "v0.7.0";
-      await fs.promises.writeFile(path.join(dir, "brawl.iso"), "disc");
-      const top = path.join(dir, "src", "EmissaryRecomp");
-      const files: Record<string, string> = {
-        WiiCompiled: "elf BRAWL_SD_VOLATILE_WRITES BRAWL_ONLINE_CORE",
-        "cacert.pem": "roots",
-        "dsp_coef.bin": "dsp",
-        "Sys/Rollback/gp-v1.json": "{}",
-        "Sys/Resources/OSD_Font.ttf": "font",
-        "wii_bootstrap/shared2/x": "x",
-        "release.json": "{}",
-      };
-      for (const [name, data] of Object.entries(files)) {
-        await fs.promises.mkdir(path.dirname(path.join(top, name)), { recursive: true });
-        await fs.promises.writeFile(path.join(top, name), data);
+      const installed = path.join(dir, "versions", "v0.7.19", "Emissary.app", "Contents");
+      const maker = path.join(dir, "snapshot-maker", "program", "Emissary.app", "Contents");
+      for (const c of [installed, maker]) {
+        await fs.promises.mkdir(path.join(c, "MacOS"), { recursive: true });
       }
-      const releases = path.join(dir, "releases", tag);
-      await fs.promises.mkdir(releases, { recursive: true });
-      const archive = path.join(releases, `EmissaryRecomp-${tag}-Linux.tar.gz`);
-      await new Promise<void>((resolve, reject) =>
-        execFile(systemTar(), ["-czf", archive, "-C", path.join(dir, "src"), "EmissaryRecomp"], (err) =>
-          err ? reject(err) : resolve(),
-        ),
-      );
-      await fs.promises.writeFile(
-        path.join(releases, "manifest.json"),
-        JSON.stringify({ version: tag, brawlOnline: "0.2.8", protocol: EMISSARY_PROTOCOL }),
-      );
-      const em = new EmissaryRecomp({
-        root: path.join(dir, "emissary-recomp"),
-        platform: "linux",
-        isoPath: () => path.join(dir, "brawl.iso"),
-        isoValid: () => true,
-        dolphinTool: () => "dolphin-tool",
-        fetch: localReleasesFetch(path.join(dir, "releases")),
-        unpack: unpackArchive,
-        extract: async (_tool, _iso, out, onPercent) => {
-          await fs.promises.mkdir(path.join(out, "DATA", "sys"), { recursive: true });
-          await fs.promises.writeFile(path.join(out, "DATA", "sys", "main.dol"), "dol");
-          onPercent(100);
-        },
-      });
-      const s = await em.install();
-      expect(s.installed).toMatchObject({ version: tag, playsOnline: true, brawlOnline: "0.2.8" });
-      const version = path.join(em.root, "versions", tag);
-      const exe = path.join(version, "WiiCompiled");
-      expect(await em.engineForPlay()).toBe(exe);
-      expect(fs.existsSync(path.join(version, "Sys", "Rollback", "gp-v1.json"))).toBe(true);
-      expect(fs.existsSync(path.join(version, "wii_bootstrap", "shared2", "x"))).toBe(true);
-      if (process.platform !== "win32") {
-        expect(fs.statSync(exe).mode & 0o111).toBe(0o111);
-      }
-      // The program's portable root (portable.txt up to 4 folders above it) is ours.
-      expect(fs.existsSync(path.join(em.root, "portable.txt"))).toBe(true);
+      await fs.promises.writeFile(path.join(installed, "Info.plist"), PLIST);
+      await fs.promises.writeFile(path.join(installed, "MacOS", "Emissary"), "program");
+      // The maker's copy is links (linkProgram).
+      await fs.promises.link(path.join(installed, "Info.plist"), path.join(maker, "Info.plist"));
+      await fs.promises.link(path.join(installed, "MacOS", "Emissary"), path.join(maker, "MacOS", "Emissary"));
+
+      await backgroundApp(path.join(maker, "MacOS", "Emissary"));
+      const made = await fs.promises.readFile(path.join(maker, "Info.plist"), "utf8");
+      expect(made).toContain("<dict>\n  <key>LSUIElement</key><true/>\n  <key>CFBundleExecutable</key>");
+      expect(await fs.promises.readFile(path.join(installed, "Info.plist"), "utf8")).toBe(PLIST);
+      // Again (the next maker): unchanged.
+      await backgroundApp(path.join(maker, "MacOS", "Emissary"));
+      expect(await fs.promises.readFile(path.join(maker, "Info.plist"), "utf8")).toBe(made);
+      // A bare program has no app to change.
+      await backgroundApp(path.join(dir, "snapshot-maker", "program", "WiiCompiled"));
     } finally {
       await fs.promises.rm(dir, { recursive: true, force: true });
     }

@@ -214,3 +214,48 @@ def test_ranked_stage_select_portrait_fallbacks(backend, dolphin: Callable[..., 
     assert xb == {"dropRead": 0, "retried": 1, "fallbacks": 1}, xb
     a.inst.wait_for_log(r"sss cards: MenSelchrFaceB\.026 is not in MenSelchrFaceB000\.brres", timeout=10)
     b.inst.wait_for_log(r"sss cards: the portrait MenSelchrFaceB000\.brres did not come: read again", timeout=10)
+
+
+@pytest.mark.slow
+def test_ranked_mirror_keeps_the_costume(backend, dolphin: Callable[..., DolphinInstance],
+                                         gpu_backend: str) -> None:
+    """Both players lock in Marth in his first costume (board card, 2026-12-11: in a Ranked Marth
+    mirror both picked the same brown blind, and the later port was given blue without being
+    told). Both keep the costume they picked, as the stage select's cards show it on both machines,
+    and P2 is drawn with the lighter shade (online_match.cpp, the colour clash); game 1 plays to
+    its end with the same shades on both machines (online_set.play_game checks them)."""
+    from test_special_modes import costume_on_css
+    test = "ranked-mirror-costume"
+    ua, ub = backend.create_user("rmca", "RMCA"), backend.create_user("rmcb", "RMCB")
+    a = _boot(dolphin, "rmc-a", backend, ua, gpu_backend, test, "gameplay")
+    b = _boot(dolphin, "rmc-b", backend, ub, gpu_backend, test, "gameplay")
+    _both(a.to_main_menu, b.to_main_menu)
+    _both(a.to_online_page, b.to_online_page)
+    _both(lambda: a.to_css("ranked"), lambda: b.to_css("ranked"))
+    for g in (a, b):
+        costume_on_css(g, B.CSS_ID["marth"], 0)
+        B.step(g.c, 10)
+    _to_ranked_css(a, b)
+    _search_ranked(a)
+    _search_ranked(b)
+    _peer_shown(a, ub)
+    _peer_shown(b, ua)
+    _paired(a, b)
+
+    _both_on([a, b], SSS, "game 1: both on the stage select")
+    fa, fb = _both_shown(a, 0), _both_shown(b, 0)
+    assert fa["failed"] == 0 and fb["failed"] == 0, (fa, fb)
+    for g in (a, b):
+        lock = online_set.local(g.c)["lock"]
+        assert lock["char_kind"] == B.CHAR_KIND["marth"] and lock["costume"] == 0, lock
+    # Marth's first portrait on both cards, on both machines.
+    assert fa["texNo"][0] == fa["texNo"][1] == fb["texNo"][0] == fb["texNo"][1], (fa, fb)
+
+    online_set.wait(lambda: online_set.scene(a.c) == "scMelee", 300, "game 1")
+    B.step(a.c, 5)
+    setup = B.read_match_setup(a.c.read_mem)
+    assert setup and [setup.players[p].color_no for p in (0, 1)] == [0, 0], setup
+    rep = online_set.play_game([a, b], 1)
+    print("mirror:", rep["setup"], rep.get("shades"))
+    assert rep["checksums"]["mismatches"] == 0, rep
+    assert all(sh["init"][:2] == [0, 3] for sh in rep["shades"]), rep["shades"]

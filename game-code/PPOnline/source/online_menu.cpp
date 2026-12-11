@@ -286,6 +286,42 @@ namespace OnlineMenu {
         return b;
     }
 
+    // The alternate-stage buttons as P+'s ASL Helper (LegacyTE/ASLHelper.asm, its hook at
+    // 0x800B99FC) keeps them offline for the stage loader, from the same pad words (+0x0, the
+    // current buttons): every GameCube port's as they are, and a Wii Remote's as the helper maps
+    // them (ZL / ZR dropped; with none of its own buttons, a Classic Controller's as GameCube ones;
+    // B with Left / Up / Right / Down: L / R / Z / X; C: X; A: R; Classic +: START; -: X, with +: Y).
+    // Without A, the button that makes the pick (no stage file has an alternate on it), and in
+    // PPOM::ASL_HIGH and the byte below 0x80 (ppom.h aslWord).
+    static u16 aslHeld()
+    {
+        u8* ps = padSystem();
+        if (!ps) return 0;
+        u32 out = 0;
+        for (int p = 0; p < PADS; p++) {
+            u32 b = *(volatile u32*)(ps + 0x244 + 0x40 * p);
+            if (p >= 4) {
+                b &= 0xFFFF3FFFu;
+                if (b & 0xFFFF0000u) {
+                    u32 m = 0;
+                    if ((b & 0x400000u) && (b & 0xFu)) {
+                        if (b & 1) m |= 0x40;
+                        if (b & 8) m |= 0x20;
+                        if (b & 2) m |= 0x10;
+                        if (b & 4) m |= 0x400;
+                    }
+                    if (b & 0x40000u) m |= 0x400;
+                    if (b & 0x200000u) m |= 0x20;
+                    if (b & 0x100000u) m |= 0x1000;
+                    if (b & 0x80000u) m |= (b & 0x1000u) ? 0x800 : 0x400;
+                    b = m;
+                }
+            }
+            out |= b;
+        }
+        return (u16)(out & ((PPOM::ASL_HIGH << 8) | 0x7F) & ~0x100u);   // (A: 0x100)
+    }
+
     // The lowest pad whose pressed field (0xC) has `mask` this frame (GameCube ports first, then
     // the Wii Remotes), -1 none.
     static int pressedPort(u32 mask)
@@ -746,7 +782,7 @@ namespace OnlineMenu {
     }
 
     // Slippi's lock-in (MSRB_IS_LOCAL_PLAYER_READY + SET_MATCH_SELECTIONS) into LOCAL.
-    static void lockIn(int game, u16 stagePick, u8 asl)
+    static void lockIn(int game, u16 stagePick, u16 asl)
     {
         int picked = selectedChar();
         int coin = lockChar();
@@ -830,13 +866,16 @@ namespace OnlineMenu {
         return tagRecord(s.lastTag) ? (u8)s.lastTag : 0x78;
     }
 
-    // A replay's own player's tag for P+'s Tag Based Costumes (bug report #398): P+'s fighter
-    // loader names the costume's file after the save record's name (0x90172E20 + index * 0x124),
-    // and the playback Dolphin and the recomp's playback boot a save of their own (P+'s template,
-    // none of the player's tags). So the recorded name's record in this save, else an empty record
-    // given that name until the next match or the CSS is left (only its name: the match reads no
-    // record, its names and controls are SESSION's). NULL: none, and a borrowed record is emptied.
-    static int s_borrowedTag = -1;
+    // The other players' tags for P+'s Tag Based Costumes: P+'s fighter loader names the costume's
+    // file after the save record's name (0x90172E20 + index * 0x124), and a costume on the card
+    // for a tag's name (a mod's card ships some, Cobalt's) is everyone's to see. Another player's
+    // tag is rarely in this save, and a replay's playback (bug report #398) boots a save of its own
+    // (P+'s template, none of the player's tags). So each name's record in this save, else an empty
+    // record given that name (only its name: the match reads no record, its names and controls are
+    // SESSION's). A live match gives them back as soon as it ends (releaseBorrowedTags from
+    // OnlineMatch::afterMatch), before any menu could write the save with them; a replay when the
+    // CSS is left, or when a later game no longer has that name.
+    static s16 s_borrowed[4] = {-1, -1, -1, -1};   // record indexes, -1 none
 
     static u8* tagSlot(int index)
     {
@@ -846,38 +885,57 @@ namespace OnlineMenu {
         return isPtr(rec) ? (u8*)(rec + 0xE0 + index * TAG_SIZE) : NULL;
     }
 
-    static void releaseBorrowedTag()
+    static bool sameName(const u16* t, const u16* name)
     {
-        u8* t = tagSlot(s_borrowedTag);
-        if (t) memset(t, 0, (PPOM::TAG_CHARS + 1) * 2);
-        s_borrowedTag = -1;
+        int k = 0;
+        while (k < PPOM::TAG_CHARS && t[k] == name[k] && name[k]) k++;
+        return k == PPOM::TAG_CHARS || (!t[k] && !name[k]);
     }
 
-    u8 replayTagRecord(const u16* name, bool* renamed)
+    static void releaseBorrowed(int b)
     {
-        *renamed = false;
-        int keep = -1;
-        if (name && name[0] && s_borrowedTag >= 0) {
-            const u16* t = (const u16*)tagSlot(s_borrowedTag);
-            int k = 0;
-            while (t && k < PPOM::TAG_CHARS && t[k] == name[k] && name[k]) k++;
-            if (t && (k == PPOM::TAG_CHARS || (!t[k] && !name[k]))) keep = s_borrowedTag;
+        u8* t = tagSlot(s_borrowed[b]);
+        if (t) memset(t, 0, (PPOM::TAG_CHARS + 1) * 2);
+        s_borrowed[b] = -1;
+    }
+
+    void releaseBorrowedTags()
+    {
+        for (int b = 0; b < 4; b++) releaseBorrowed(b);
+    }
+
+    void tagRecords(const u16* const* names, u8* out, u8* renamed)
+    {
+        *renamed = 0;
+        // A borrowed record no slot wants any more is emptied; one still wanted is found below.
+        for (int b = 0; b < 4; b++) {
+            const u16* t = (const u16*)tagSlot(s_borrowed[b]);
+            bool wanted = false;
+            for (int i = 0; t && i < 4 && !wanted; i++) wanted = names[i] && names[i][0] && sameName(t, names[i]);
+            if (!wanted) releaseBorrowed(b);
         }
-        if (keep < 0) releaseBorrowedTag();
-        if (!name || !name[0]) return 0x78;
-        if (keep >= 0) return (u8)keep;
-        int found = findTag(name);
-        if (found >= 0) return (u8)found;
-        for (int i = TAG_SLOTS - 1; i >= 0; i--) {
-            u16* t = (u16*)tagSlot(i);
-            if (!t || t[0]) continue;
-            for (int k = 0; k < PPOM::TAG_CHARS; k++) t[k] = name[k];
-            t[PPOM::TAG_CHARS] = 0;
-            s_borrowedTag = i;
-            *renamed = true;
-            return (u8)i;
+        for (int i = 0; i < 4; i++) {
+            out[i] = 0x78;
+            const u16* name = names[i];
+            if (!name || !name[0]) continue;
+            int found = findTag(name);
+            if (found >= 0) {
+                out[i] = (u8)found;
+                continue;
+            }
+            int b = 0;
+            while (b < 4 && s_borrowed[b] >= 0) b++;
+            for (int r = TAG_SLOTS - 1; b < 4 && r >= 0; r--) {
+                u16* t = (u16*)tagSlot(r);
+                if (!t || t[0]) continue;
+                for (int k = 0; k < PPOM::TAG_CHARS; k++) t[k] = name[k];
+                t[PPOM::TAG_CHARS] = 0;
+                s_borrowed[b] = (s16)r;
+                out[i] = (u8)r;
+                *renamed |= (u8)(1u << i);
+                break;
+            }
         }
-        return 0x78;
     }
 
     bool playsReplay() { return s.playback; }
@@ -1508,6 +1566,27 @@ namespace OnlineMenu {
     static void readCodeMenuDefaults()
     {
         if (s_codeMenuDefaults <= 0) s_codeMenuDefaults = codeMenuLines(3);
+    }
+
+    // Offline play in this boot starts with the build's auto L-cancel (bug #606, 2026-12-11). The
+    // netplay boot's codeset sets the rules' defaults at boot (P+'s "Default Settings Modifier",
+    // the set rule's first 16 bytes): Cobalt's offline codeset (RSBE01.GCT) has auto L-cancel on
+    // there (+0xB 1), its NETPLAY.GCT off, so Versus and Training after the online modes played it
+    // off, where Cobalt's own offline boot and its matches online play it on. Once, when Dolphin
+    // has written the build's LAYOUT autoLCancel (mm's, from the build's Unranked rules; only a
+    // build that plays it on has it): into the set rule, or into the saved one that comes back
+    // when the online modes are left (restoreRules), as the launcher boots straight into them.
+    // After that the rules menu's value is the player's.
+    static bool s_bootAutoLCancel = false;
+    static void bootAutoLCancel()
+    {
+        if (s_bootAutoLCancel || !(PPOM::g_block.layout.set & PPOM::LAYOUT_AUTO_L_CANCEL)) return;
+        u8* r = setRule();
+        if (!r) return;
+        s_bootAutoLCancel = true;
+        if (!g_autoLCancelDefault) return;
+        if (s.haveSavedRules) s.savedRule[0xB] = 1;
+        else r[0xB] = 1;
     }
 
     static void saveRules()
@@ -2575,7 +2654,7 @@ namespace OnlineMenu {
         s.codePreset = false;
         s.playback = false;
         s.playbackPending = false;
-        releaseBorrowedTag();   // a replay's tag costume name (replayTagRecord)
+        releaseBorrowedTags();   // the other players' tag costume names (tagRecords)
         s.phase = PH_IDLE;
         s.searchSeq = 0;
         s.pollPending = false;
@@ -3546,7 +3625,7 @@ namespace OnlineMenu {
 
     u16 anyoneStage() { return PPOM::g_block.session.stageKind; }
 
-    bool anyonePick(u16 kind, u8 asl)
+    bool anyonePick(u16 kind, u16 asl)
     {
         if (anyoneSss() != ANY_PICKING || s.lockStage != PPOM::STAGE_PENDING) return false;
         PPOM::setLockInStage(kind, asl);
@@ -5231,6 +5310,7 @@ namespace OnlineMenu {
         }
         OnlineMatch::offMatch();
         readCodeMenuDefaults();
+        bootAutoLCancel();
         bool sceneChanged = strcmp(scene, s.lastScene) != 0;
         if (sceneChanged) {
             strncpy(s.lastScene, scene, sizeof(s.lastScene) - 1);
@@ -5293,8 +5373,9 @@ namespace OnlineMenu {
             // The alternate stage: the buttons down on A/START (P+'s ASL Helper does not record
             // them in this sequence), Z included, before Z is taken out. The current buttons
             // (+0x0): the held field (+0x8) is built from the last frame's, from which Z was
-            // taken out, so it never has Z.
-            OnlineMatch::noteSssButtons(padButtons(0x0), padButtons(0xC));
+            // taken out, so it never has Z. X, Y and START too (REX's, Raturdays' and Cobalt's
+            // alternates; aslHeld).
+            OnlineMatch::noteSssButtons(aslHeld(), padButtons(0xC));
             // P+'s secret stages (bug report #338): START with L / R held on a stage that has a
             // list opens it, wherever this player picks (not Ranked), as offline; on the list, B
             // goes back to the stage's page (P+'s), and A takes an entry (stage_legal.cpp).

@@ -1,7 +1,7 @@
 // Starting EmissaryRecomp for Play (docs/design/brawl-recompiled.md §8.2): the same game the
 // netplay Dolphin boots, set up in the recomp's own UserData before each start.
 //
-// - the online SD card (`pponline-sd/sd.raw`: P+ with our plugin) as `UserData/sd.raw`, a hard
+// - the online SD card (the game's one card, our plugin written into it) as `UserData/sd.raw`, a hard
 //   link (never a copy of 2 GB), opened read-only (BRAWL_SD_VOLATILE_WRITES: the game's writes stay
 //   in memory, as Dolphin's WiiSDCardAllowWrites=False);
 // - P+'s netplay codeset from that card (`/Project+/NETPLAY.GCT` + `gc.txt`) as
@@ -86,7 +86,7 @@ export type EmissaryLaunchInput = {
   userData: string;
   /** The game: the extracted disc (`.../game/DATA`), or the disc image the program reads in place. */
   gameFolder: string;
-  /** The online card the netplay Dolphin would boot (`pponline-sd/sd.raw`). */
+  /** The online card the netplay Dolphin would boot (the game's one card, with our plugin). */
   sdCardImage: string;
   /** The Brawl save template folder (`<netplay>/pplus/NetplaySave`), holding `title/...`. */
   netplaySave: string;
@@ -213,7 +213,11 @@ export function configInterpolates(configToml: string): boolean {
 
 /** The Config.toml the recomp starts with: the player's own, with what online play needs set. */
 export function emissaryConfig(existing: string, gameFolder: string): string {
-  let text = setTomlValue(existing, "paths", "dvd_root", tomlString(gameFolder.replace(/\\/g, "/")));
+  // NUL bytes are never TOML. A write cut short (the PC went off mid-save) can leave hundreds at the top, and the
+  // recomp then read none of the file: every start lost the player's settings and asked for the game again, and
+  // so did each hidden snapshot maker seeded from it (bug report #592). Left out, the settings after them count.
+  let text = existing.replace(/\0/g, "").replace(/^\s+/, "");
+  text = setTomlValue(text, "paths", "dvd_root", tomlString(gameFolder.replace(/\\/g, "/")));
   text = setTomlValue(text, "video", "widescreen", "true");
   // 0 is the original 4:3, which turns the game's widescreen mode off; any other shows 16:9 or more.
   if (/^\s*aspect_mode\s*=\s*0\s*$/m.test(text)) {
@@ -324,7 +328,15 @@ export async function prepareEmissaryLaunch(
 
   const config = path.join(userData, "Config.toml");
   const existing = await fs.promises.readFile(config, "utf8").catch(() => "");
-  await fs.promises.writeFile(config, emissaryConfig(existing, input.gameFolder));
+  // Through a temporary file: a write cut short leaves the old file or the new one, never NUL bytes (#592).
+  const text = emissaryConfig(existing, input.gameFolder);
+  await fs.promises
+    .writeFile(`${config}.tmp`, text)
+    .then(() => fs.promises.rename(`${config}.tmp`, config))
+    .catch(async () => {
+      await fs.promises.rm(`${config}.tmp`, { force: true });
+      await fs.promises.writeFile(config, text);
+    });
 
   await linkOrReplace(input.sdCardImage, path.join(userData, "sd.raw"));
 

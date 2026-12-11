@@ -735,6 +735,14 @@ struct State
     s64 frame = 0;
     unsigned int* checksum = nullptr;
   } queued_save;
+  // GekkoNet's first save of a session (the state before its first frame) comes in the update that
+  // starts the session, before this machine runs anything (WaitForFrames' Starting phase); the
+  // first update of the Running phase saves it (Update's initial save). Bug report #594.
+  struct
+  {
+    bool pending = false;
+    unsigned int* checksum = nullptr;
+  } start_save;
   std::array<Input, MAX_PLAYERS> latched{};  // the inputs of the frame running now
   Input local_input{};
   // The local controller played the boot (LatchBootInput): the session starts with it plugged in.
@@ -4139,6 +4147,7 @@ void DestroyGekko()
     gekko_destroy(&s.gekko);
   s.gekko = nullptr;
   s.gekko_started = false;
+  s.start_save = {};
   s.handle_slot.fill(-1);
   s.slot_handle.fill(-1);
   s.local_handle = -1;
@@ -5491,6 +5500,17 @@ void Update(Core::System& system)
       break;
     }
   }
+  // GekkoNet's first save, from the update that started the session (WaitForFrames): nothing ran
+  // since, so the machine is still in the state before the session's first frame.
+  if (s.start_save.pending)
+  {
+    s.start_save.pending = false;
+    if (!initial_save)
+    {
+      initial_save = true;
+      initial_checksum = s.start_save.checksum;
+    }
+  }
 
   if (load_before >= 0)
   {
@@ -6159,6 +6179,30 @@ bool s_image_dostate = false;
 // u16 path length, the path (relative to the NAND root, '/'), and for a file u32 size and bytes.
 constexpr std::array<const char*, 3> NAND_IMAGE_DIRS = {"tmp", "title", "shared2"};
 constexpr size_t MAX_NAND_IMAGE_FILES = 4096;
+// Where UnpackNand keeps a joiner's installed contents while it replaces title/ (not a NAND name).
+constexpr const char* KEPT_CONTENTS_DIR = "kept-contents";
+
+// The running title's installed contents folder (relative to the NAND root): a WAD's game, which
+// every player installed into their session NAND at boot (Boot_WiiWAD) from the same WAD (a room's
+// game is the WAD's contents, launcher mods/wad.ts). A disc's has only its title.tmd.
+std::string InstalledContentsDir()
+{
+  const u64 title = SConfig::GetInstance().GetTitleID();
+  if (title == 0)
+    return {};
+  return fmt::format("title/{:08x}/{:08x}/content", static_cast<u32>(title >> 32),
+                     static_cast<u32>(title));
+}
+
+// One of the running title's installed contents ("<dir>/<id>.app"): left out of the machine image,
+// since every player has it (a Virtual Console WAD's game is tens of MB, and went to every joiner
+// and was read from disk by every player at each join).
+bool IsInstalledContent(const std::string& dir, const std::string& rel)
+{
+  return !dir.empty() && rel.size() > dir.size() + 1 && rel.starts_with(dir) &&
+         rel[dir.size()] == '/' && rel.find('/', dir.size() + 1) == std::string::npos &&
+         rel.ends_with(".app");
+}
 
 std::vector<u8> PackNand(Core::System& system)
 {
@@ -6183,6 +6227,7 @@ std::vector<u8> PackNand(Core::System& system)
   auto* fs = HostFS(system);
   if (fs)
     fs->CloseHostFiles();
+  const std::string contents = InstalledContentsDir();
   std::function<void(const File::FSTEntry&, const std::string&)> walk =
       [&](const File::FSTEntry& e, const std::string& rel) {
         if (e.isDirectory)
@@ -6197,6 +6242,8 @@ std::vector<u8> PackNand(Core::System& system)
             walk(*c, rel + "/" + c->virtualName);
           return;
         }
+        if (IsInstalledContent(contents, rel))
+          return;
         std::string data;
         File::ReadFileToString(e.physicalName, data);
         add(0, rel, &data);
@@ -6293,23 +6340,55 @@ bool UnpackNand(Core::System& system, const u8* data, size_t size, std::string* 
   auto* fs = HostFS(system);
   if (fs)
     fs->CloseHostFiles();
-  for (const char* dir : NAND_IMAGE_DIRS)
-    File::DeleteDirRecursively(root + dir);
+  // This player's own installed contents of the running title stay (the image leaves them out,
+  // IsInstalledContent): aside while title/ is replaced, then back where they were.
+  const std::string contents = InstalledContentsDir();
+  const std::string kept = root + KEPT_CONTENTS_DIR + "/";
+  File::DeleteDirRecursively(kept);
+  std::vector<std::string> kept_names;
   bool ok = true;
-  for (const Entry& e : entries)
+  if (!contents.empty() && File::IsDirectory(root + contents))
   {
-    const std::string host = root + e.path;
-    if (e.kind == 1)
+    for (const File::FSTEntry& c : File::ScanDirectoryTree(root + contents, false).children)
     {
-      ok &= File::CreateFullPath(host + "/");
-    }
-    else
-    {
-      ok &= File::CreateFullPath(host) &&
-            File::WriteStringToFile(
-                host, std::string_view(reinterpret_cast<const char*>(e.bytes), e.size));
+      if (c.isDirectory || !IsInstalledContent(contents, contents + "/" + c.virtualName))
+        continue;
+      if (!File::CreateFullPath(kept) || !File::Rename(c.physicalName, kept + c.virtualName))
+      {
+        ok = false;
+        break;
+      }
+      kept_names.push_back(c.virtualName);
     }
   }
+  if (ok)
+  {
+    for (const char* dir : NAND_IMAGE_DIRS)
+      File::DeleteDirRecursively(root + dir);
+    for (const Entry& e : entries)
+    {
+      const std::string host = root + e.path;
+      if (e.kind == 1)
+      {
+        ok &= File::CreateFullPath(host + "/");
+      }
+      else
+      {
+        ok &= File::CreateFullPath(host) &&
+              File::WriteStringToFile(
+                  host, std::string_view(reinterpret_cast<const char*>(e.bytes), e.size));
+      }
+    }
+  }
+  // Back, also when the image could not be written (the image's own copy wins: an older host's).
+  for (const std::string& name : kept_names)
+  {
+    const std::string host = root + contents + "/" + name;
+    if (File::Exists(host))
+      continue;
+    ok &= File::CreateFullPath(host) && File::Rename(kept + name, host);
+  }
+  File::DeleteDirRecursively(kept);
   if (fs)
   {
     fs->ReloadFst();
@@ -6317,6 +6396,11 @@ bool UnpackNand(Core::System& system, const u8* data, size_t size, std::string* 
   }
   if (!ok)
     return fail("the NAND could not be written");
+  if (!kept_names.empty())
+  {
+    AddLog(fmt::format("machine image: kept this machine's {} installed contents of {}",
+                       kept_names.size(), contents));
+  }
   return true;
 }
 
@@ -9062,7 +9146,30 @@ Wait WaitForFrames(Core::System& system)
       {
         gekko_network_poll(s.gekko);
         int count = 0;
-        gekko_update_session(s.gekko, &count);
+        GekkoGameEvent** events = gekko_update_session(s.gekko, &count);
+        // The update that starts the session also brings GekkoNet's first save: the state before
+        // the session's first frame, the one a rollback of that frame loads. It is kept for the
+        // first update of the Running phase. Dropped (as before), a misprediction of the first
+        // frame's input (a player's controller at rest is not all zero) found no state to go back
+        // to, "cannot load N frame(s) back (ring N)", and this machine ran on from the wrong one:
+        // a desync from frame 0 on, for the rest of the session (bug report #594: Brawl Minus
+        // rooms at 160 ms; #502).
+        for (int i = 0; i < count; ++i)
+        {
+          GekkoGameEvent& e = *events[i];
+          if (e.type == GekkoSaveEvent)
+          {
+            if (e.data.save.state_len)
+              *e.data.save.state_len = sizeof(u32);
+            s.start_save.pending = true;
+            s.start_save.checksum = e.data.save.checksum;
+          }
+          else
+          {
+            ERROR_LOG_FMT(BRAWLBACK, "machine: GekkoNet event {} before the session started",
+                          static_cast<int>(e.type));
+          }
+        }
         ProcessSessionEvents();
       }
       else if (StartBarrier())
