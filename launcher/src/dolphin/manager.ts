@@ -169,11 +169,11 @@ import { keepSearchGameArt, SEARCH_GAME_ART_FOLDER } from "./search_game_art";
 import { createProgressThrottle, runWithProgress } from "./setup_progress";
 import type { SnapshotTarget } from "./snapshot_makers";
 import {
-  contentStamp,
   fileStamp,
   folderStamp,
   orderSnapshotTargets,
   saveStamp,
+  settingsStamp,
   SNAPSHOT_MAKER_TIMEOUT_MS,
   snapshotKeyFile,
   SnapshotMakers,
@@ -577,7 +577,7 @@ export class DolphinManager {
    */
   netplayOpenMessage(): string {
     return this.isEmissaryRunning()
-      ? "EmissaryRecomp is already open. Close it first."
+      ? "Emissary is already open. Close it first."
       : "Dolphin is already open with a game. Close it first.";
   }
 
@@ -2241,8 +2241,10 @@ export class DolphinManager {
       target.engine === "emissary"
         ? await fileStamp(emissaryExe ?? "")
         : await fileStamp(await installation.findDolphinExecutable()),
-      await contentStamp(path.join(config, "Dolphin.ini")),
-      await contentStamp(path.join(config, "GFX.ini")),
+      // Only the settings a snapshot holds (snapshotSettings): not the launcher's [Online] ones, the chat window's place
+      // or how the game draws.
+      await settingsStamp("Dolphin.ini", path.join(config, "Dolphin.ini")),
+      await settingsStamp("GFX.ini", path.join(config, "GFX.ini")),
       byContent ? await saveStamp(save) : await folderStamp(save),
     ];
   }
@@ -2600,7 +2602,7 @@ export class DolphinManager {
       if ("status" in started) {
         if (started.status !== "started") {
           await Promise.resolve(onClose?.()).catch(() => undefined);
-          throw new Error(`Could not start ${card.build.name} in EmissaryRecomp (${started.status}).`);
+          throw new Error(`Could not start ${card.build.name} in Emissary (${started.status}).`);
         }
         log.info(`${card.build.name} (${card.key}) plays in EmissaryRecomp`);
         return { status: "started", id: card.build.id, name: card.build.name };

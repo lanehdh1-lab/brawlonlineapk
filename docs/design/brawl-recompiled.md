@@ -424,6 +424,8 @@ A UI pass on the recomp's in-game options menu: the settings stay; overflowing t
 
 **No overflows.** The layout fits 1000 x 480 units of the window (it was 960 x 470, so at 16:9 the slanted plates and the footer ran off both sides). Row names shrink to the space left of the value column; values to their column; the explanation under the list wraps in two lines and gets smaller rather than losing its end (a third line was dropped); the focus outline follows the plate's slant (it was a blinking rectangle around a slanted plate); the scroll bar no longer touches the rows' arrows. Checked at 800x600, 1280x720 and 2400x1350.
 
+**Taller windows show more rows** (2026-12-12, recomp 76d9e7a). The menu used to be the same 8 rows at any window shape, with empty bands above and below it in a 4:3, 16:10 or otherwise tall window. The list now gains a row for every 40 units of height left over after the 480 the menu needs, up to 16; the banner moves up and the hint and footer move down by half that each, so the menu stays centred (`FitMenuToWindow` in settings_menu.inc). 1277x985 shows 15 rows, 1024x768 14, 1280x720 10 (the 1000-unit width limits the scale at 16:9 too).
+
 **Value kinds.** Each row's value is drawn as what it is: ON / OFF a switch, a slider a track with a knob (brightness, contrast and vibrance fill from the middle), a choice its value between ◀ ▶ arrows, a button (OPEN, a key or button binding) a small plate. The words are the rows' own.
 
 **Sliders with a mouse or keyboard.** A click on a slider's track sets the value there, and it follows the mouse while held; it is saved when let go (before: any click on the row moved it 5% toward the side clicked, and the bar could not be dragged). Enter / A on a slider no longer raises it a step. A click on a choice's ◀ or ▶ steps back or forward; elsewhere on its row it steps forward as before. A held direction (keyboard or controller) repeats, faster after a second (Master volume from 100 to 0 in about two seconds).
@@ -1541,3 +1543,89 @@ the arc came on a 4-frame period at 240 captures a second, the inserted frames. 
 object (`frame_interpolation.cpp` compiled with the build's own command, put into a copy of `libaurora_gx.a`,
 linked from the `WiiCompiled.exe` edge's inputs) logged each draw's reason for not moving: the rejected unit, then
 the ambiguous slots inside it.
+
+## 55. A CRT filter (board card, 2026-12-12)
+
+**Ask:** a CRT mode for EmissaryRecomp, as realistic as the best CRT shaders, an on/off switch unless real CRTs call for more than one mode. Brawl was made for a television, mostly the Wii's own AV cable (composite, 480i) into a consumer set.
+
+**Research** (libretro's shader threads and the shaders themselves): the shaders most often called closest to a real tube are crt-guest-advanced (guest.r; said to have overtaken CRT-Royale), CRT-Royale (TroggleMonkey, physically modelled, heavy), the Sony Megatron Colour Video Monitor (MajorPainTheCactus; full-strength masks that need an HDR screen's brightness) and Lottes' single pass. They share the same steps: the signal's bandwidth, the tube's gamma, a Gaussian beam per scan line whose width follows its brightness, a phosphor mask at the screen's pixels, brightness given back for what the mask takes, then glow and glass. What separates real CRTs for a Wii game is the set and the cable, not the shader: at 480i a consumer TV barely shows scan lines (the two fields interleave; slot-mask sets often show none at 480 lines), while a PVM/BVM studio monitor (or an EDTV/HD tube) on component at 480p shows clear but thin ones and is sharper. Hence two modes, not one: **TV** and **PVM**.
+
+**Options > Graphics > CRT filter** (OFF / TV / PVM), above Sharpening; Sharpening's row hides while it is on (it does nothing under it). `[video] crt = "off" | "tv" | "pvm"`, `aurora_set_crt_filter`, and the `video:` log line names it. Display only. New text for Sarah's review: the row's label "CRT filter". The row has no hint line (removed on Brawl Online's board, 2026-12-12, recomp d99ceae).
+
+**The pass** (aurora `gpu.cpp` `g_CrtPipeline`, in `draw_present_picture`, one draw at the window's pixels; the menus over it are not filtered):
+
+| Step | TV | PVM |
+|---|---|---|
+| Cable bandwidth, gamma space, per line: luma / chroma (YIQ) Gaussian, in game pixels | 0.60 / 1.70 (colour bleed), 7 taps | 0.35 / 0.35, 3 taps |
+| Tube gamma | 2.4 | 2.4 |
+| Beam sigma (lines), dark to bright, energy-normalized | 0.42-0.60 (lines barely show) | 0.18-0.34 |
+| Mask, strength | slot mask, 0.30 | aperture grille, 0.45 |
+| Glass | curved (0.030 x, 0.045 y), rounded corners, darker toward them | flat |
+
+The scan lines are the game's own: 480, fewer when it renders below 480 lines (the 0.25x-0.75x resolutions). Masks are RGB triads 3 pixels wide on a picture 1300 pixels tall or more, magenta/green pairs 2 wide below that (1080p); the slot mask breaks every 4 rows (3 below 1300). Under 3 screen pixels a line (1080p is 2.25) the darkest beam widens toward the brightest so thin lines don't beat against the pixel rows. The mask's lost light is given back by its mean; what then passes white spills a fifth into the other channels (bright phosphors glowing over their neighbours, so whites stay white). Then the screen's gamma (2.2) and the player's brightness, contrast and vibrance. Cost: 28 texture reads a pixel for TV, 12 for PVM, for the game's picture only.
+
+**Checked:** recomp 4c98d30 (`brawlonline/windows-build`) built and run on replay 004 with `AURORA_CAPTURE_PRESENTED=1` shots.txt captures: TV and PVM at 1920x1080 and 2382x1340 on Vulkan, TV on Direct3D 12 (RTX 4070), and OFF for comparison. The parameters were tuned first on a numpy copy of the shader over a 1080p frame. Not run on macOS (Metal; the shader keeps to the dialect both languages take) nor on a weak GPU. Screenshots: `run/artifacts/emissary-crt` (local, ignored). Unreleased at writing.
+
+## 56. Locals Mode (board card, 2026-12-12)
+
+**Ask:** a fourth CRT setting, Locals Mode: the game on the CRT of a room at a local tournament, matched to a POV shot in a tournament video (a silver 14" CRT on a grey table, a cream wall under a window with bare trees), photoreal, with the faintest head sway; a crowd track from a tournament recording behind it, looped from about 5 s to 9:20 with a fade out and back in, and its own Crowd Volume slider shown only in this mode; while it is on, the game at 480p (the player's own settings untouched), curved CRT, the picture exactly on the TV. A follow-up asked for more realism over a 1:1 match: a rounder, bulging glass, a screen less inset, the TV reaching back to the wall, and real photo materials.
+
+**What it is:** Options > Graphics > CRT filter: OFF / TV / PVM / **LOCALS MODE**; under it, while Locals Mode is on, **Crowd Volume** (0-100%, default 100). `[video] crt = "locals"`, `[audio] crowd_volume`. Recomp `e8cf073` (code, the room, `tools/locals_scene`) and `5b07877` (the crowd track alone) on `brawlonline/windows-build`.
+
+- **The room** is a still rendered offline in Blender 4.5 Cycles (`tools/locals_scene/scene.py`). The camera and the TV were solved jointly against the shot (rms 2 px). The solve's wall depth is loose under a long lens, so the wall was brought forward with every wall feature moved along its camera ray, and the TV is 0.44 m deep against it. Materials are CC0 photo maps (Poly Haven's beige wall, ambientCG's plastics, metal and plaster), with dust on top faces and smudged glass. The window shows Poly Haven's gray_pier HDRI (bare trees, overcast). Tone mapping is AgX Medium High Contrast. Three pictures go to `Sys/Resources`: the room with the glass's coverage in alpha, the light a white screen throws on the room, and the glass's UVs (16-bit each, packed).
+- **aurora** draws it in one pass over the whole window (`draw_locals`, crt 3):
+  - window -> still through a homography: a cover fit centred on the TV, a 1.5% margin, and a sway of a few hundredths of a degree;
+  - the room in linear light, plus the screen's light times the picture's mean colour (not on the glass itself);
+  - on the glass, the picture through the glass's UVs: the TV filter's signal and beam, no phosphor mask (the screen is a few hundred pixels tall), overscanned, a little halation;
+  - grain.
+
+  Without the files it shows as TV. Its textures (~40 MB) go when the mode is off.
+- **480p at 4:3:** `DisplaySettings::SetLocalsOverride` renders 480 lines at 4:3 (Brawl Online's core draws any shape live; 16:9 letterboxed where it can't). `Current`/`Latest` and Config.toml keep the player's values.
+- **The crowd:** its own SDL stream, Ogg Vorbis via vendored stb_vorbis 1.25 (MIT), the whole file looping (the fades are baked in), gain = master x not muted x Crowd Volume. It was mixed to -17 LUFS (from -10.7), meant to match the game's own level; that wasn't measured against the game.
+
+**Research on models** (a background agent, 2026-12-12): no free download of a photoreal silver late-90s CRT. Poly Haven's CC0 `television_02` is an 80s box with a flat, inset screen. The best shape matches are on Sketchfab, CC-BY, behind a login: rhcreations' "Small CRT TV" (silver, deep back, flush screen, noisy texture) and sixonetwo's Philips 14" photoscan (black, logo). So the TV stays modelled in the script, under the photo materials.
+
+**For Sarah:**
+- **New text to review:** the value "LOCALS MODE"; the row "Crowd Volume" with the hint "Left and right change it." (the same hint as the other sliders). The CRT row's hint was removed afterwards (recomp d99ceae): the row has none.
+- **Rights:** the crowd track is a third party's YouTube recording, redistributed in public releases. It is on its own commit so it can be dropped or swapped for a licensed or self-recorded ambience. The room is our own render; only its layout follows the video.
+
+**Checked:**
+- Replay 004 with presented-picture captures:
+  - Vulkan at 1920x1080, 2560x1080 and 1280x960;
+  - Direct3D 12 at 1920x1080 (RTX 4070).
+- The log: `display: aspect 0, render 480 lines (1x)` with the saved 2.25x kept; the scene uploaded; the crowd stream open.
+- TV mode unchanged.
+- Not checked: the crowd by ear (test windows are muted), Metal, a weak GPU, switching the mode off from the menu mid-game.
+
+Screenshots: `run/artifacts/emissary-locals` (local, ignored). Unreleased at writing.
+
+### 56.1 The bought TV and smaller files (same day)
+
+**Ask:** use a 3D CRT model Sarah bought (royalty-free), and keep what clients download small; the scene is static under a narrow view, so it shouldn't draw a model's vertices every frame.
+
+**Done** (recomp `0e03e03`):
+- **No vertices at run time, as before:** the model only exists in the offline render. The game draws four pictures in one full-window pass.
+- **The TV** is the model, *Vintage CRT TV 13in* (a Sony Trinitron, charcoal, 4K PBR maps), in place of the one modelled in the script. It is scaled so its screen matches the solved screen's width (x1.16), and its feet land within 0.1 mm of the old table height. Its back is 1.5 cm off the wall, which moves to suit (0.50 m deep). The model is not in the repo; the README says where `scene.py` expects it.
+- **Brand marks:** the camera sees SONY under the screen and TRINITRON on the bezel. Both are inpainted out of every map (`tools/locals_scene/debrand.py`). SONY is also raised geometry sitting in letter-shaped holes, so the letters are pressed flat into the bezel and given the bezel's own texture mapping. The rear labels face the wall. The generic button labels (TV/VIDEO, VOLUME, CHANNEL, POWER) stay.
+- **The glass** is the model's own screen faces, found by their UV island, with the scene's glass material. The uv pass maps the island to the raster with 3.5% overscan. It is flatter than the old bulge: a Trinitron is flat top to bottom.
+- **Size:** the room and the light ship as JPEG (q95 / q92, 4:4:4, decoded by vendored stb_image 2.33, JPEG only), and the glass's coverage as its own grey PNG. That is 820 KB, down from 4.5 MB; the room alone went from 3.9 MB to 0.55 MB, under one level in 255 off on average (the render is denoised). The crowd track (4 MB) is unchanged.
+
+**Checked:** replay 004 on Vulkan at 1920x1080 and 2560x1080, and on D3D12 at 1280x960. The scene loads and the picture sits on the model's glass. Screenshots: `run/artifacts/emissary-locals/model-*` (local, ignored).
+
+
+## 57. Mute found on, and the Controllers row grey for good (board card, 2026-12-12)
+
+**Reports:** Mute was on in a staging profile without anyone choosing it, and prod players had no sound until they found the Mute row on. Separately, after Options > Controls > Controllers (OPEN), the row stayed grey for the rest of the run.
+
+**Mute: nothing turns it on behind the player's back.** Only two things write `[audio] muted`: the menu's Mute row (and the F10 overlay's checkbox), and the Mute shortcut, the backslash key by default. Not the launcher: the only `muted = true` it writes is in the hidden snapshot maker's own Config.toml (`snapshot-maker/UserData`, `manager._makeEmissarySnapshot`). That copy is made from the player's file, never the other way, and the maker's portable root is its own folder. No prod report's Config.toml has the maker's settings (`volume = 0.0`, `texture_replacements = false`). Of ~200 prod reports with an EmissaryRecomp Config.toml (11-26..12-12), two have `muted = true`. In #554 every run in the zip started unmuted, so Mute came on during the last run. On a US keyboard the backslash key sits right above Enter, which is START on a keyboard (and on ISO keyboards SDL reports the key next to Enter as backslash too). A press there mutes silently. Mute is saved, so every start after is silent too, and nothing on screen said so. The staging profile (b) started its 12-08 run unmuted and its next one (12-12) muted, with no run and no agent edit of the file found between, so Mute came on during the 12-08 run, as in #554.
+
+**Fix** (recomp `brawlonline/windows-build` 6e931e7, local, staging not rebuilt):
+- The shortcut is not a shortcut while the same key plays a button, either in the recomp's own keyboard bindings or in Dolphin's Controllers settings (GCPadNew.ini: `BACKSLASH` and the other DirectInput key names). Escape already worked this way; `EscapeIsAGameKey` is now `KeyIsAGameKey(code)`.
+- Pressing it shows the menu's own Audio label for 3 s along the bottom ("Audio: Muted" or "Audio: N%"). No new text.
+- Every change of Mute logs `[audio] Mute on|off (the options menu | \ key)` in console.log, so a report shows when and how.
+
+Checked on a portable copy of the build: two backslash presses posted to the window logged `Mute on (\ key)` then `Mute off (\ key)`, saved `muted = true` then `false`, and showed the notice.
+
+Not done (for Sarah to decide): changing the default shortcut (to none, or to a key far from Enter), and a lasting mark while muted.
+
+**Controllers row:** EmissaryRecomp starts the netplay Dolphin with `--controllers` (`DolphinControllersOpen`) and greys the row while that process lives. `MainWindow::ShowControllersOnly` quits Dolphin on the Settings dialog's `finished`. But `SettingsWindow::closeEvent` (Dolphin's own) saved the config without calling `QDialog::closeEvent`, so the title bar's X (or Alt+F4) only hid the dialog: no reject, no `finished`. Dolphin went on running unseen with the game's job holding it, and the row stayed grey until the game closed. Only the Close button at the bottom (or Escape) ended it. Reproduced with the staging Dolphin: WM_CLOSE on the Settings window left the process running after 10 s; Escape ended it in 0.5 s. The launcher's own "configure controllers" uses the same `--controllers` start, so the same applies there. Fix in Dolphin (`Config/SettingsWindow.cpp`): `closeEvent` calls `QDialog::closeEvent` after saving, so the X rejects as Close does. It ships with the launcher's Dolphin, not with EmissaryRecomp.
