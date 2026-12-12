@@ -1,56 +1,72 @@
-import Button from "@mui/material/Button";
+import FolderOpenOutlinedIcon from "@mui/icons-material/FolderOpenOutlined";
+import VideoLibraryOutlinedIcon from "@mui/icons-material/VideoLibraryOutlined";
+import Tooltip from "@mui/material/Tooltip";
 import React from "react";
-import { useNavigate } from "react-router-dom";
 
-import { MultiPathInput } from "@/components/multi_path_input/multi_path_input";
-import { PathInput } from "@/components/path_input/path_input";
 import { useDolphinStore } from "@/lib/dolphin/use_dolphin_store";
 import { useExtraSlpPaths, useRootSlpPath } from "@/lib/hooks/use_settings";
 
-import { PLAYBACK_DOLPHIN_SETTINGS_PATH } from "../dolphin_settings/paths";
-import { SettingItem } from "../setting_item_section";
+import { SettingsCreateMessages } from "../create.messages";
+import { SettingActions, SettingButton, SettingGroup, SettingPath, SettingRow } from "../settings_kit";
+import { ExtraReplayFolders } from "./extra_replay_folders";
 import { NetplayReplayToggles } from "./netplay_replay_toggle";
 import { ReplaySettingsMessages as Messages } from "./replay_settings.messages";
 
-export const ReplaySettings = React.memo(() => {
-  const [localReplayDir, setLocalReplayDir] = useRootSlpPath();
-  const [replayDirs, setReplayDirs] = useExtraSlpPaths();
-  const netplayDolphinOpen = useDolphinStore((store) => store.netplayOpened);
-  const navigate = useNavigate();
-
+/**
+ * Settings > Replays > Replays: whether online games are saved, and a button that opens the folder they are saved in
+ * (its path on hover). Which folder that is is set under Folders.
+ */
+export const ReplaysGroup = React.memo(() => {
+  const [localReplayDir] = useRootSlpPath();
   return (
-    <div>
+    <SettingGroup title={SettingsCreateMessages.replays()}>
       <NetplayReplayToggles />
-      <SettingItem name={Messages.rootSlpFolder()} description={Messages.rootSlpFolderDescription()}>
-        <PathInput
-          disabled={netplayDolphinOpen}
-          tooltipText={netplayDolphinOpen ? Messages.closeDolphinToChangeSetting() : ""}
-          value={localReplayDir}
-          onSelect={setLocalReplayDir}
-          options={{
-            properties: ["openDirectory"],
-          }}
-          placeholder={Messages.noFolderSet()}
-        />
-      </SettingItem>
-      <SettingItem name={Messages.replayGraphics()} description={Messages.replayGraphicsDescription()}>
-        <Button
-          variant="outlined"
-          color="primary"
-          onClick={() => navigate(PLAYBACK_DOLPHIN_SETTINGS_PATH, { replace: true })}
-        >
-          {Messages.replayGraphicsButton()}
-        </Button>
-      </SettingItem>
-      <SettingItem name={Messages.additionalSlpFolders()} description={Messages.additionalSlpFoldersDescription()}>
-        <MultiPathInput
-          paths={replayDirs}
-          updatePaths={setReplayDirs}
-          options={{
-            properties: ["openDirectory"],
-          }}
-        />
-      </SettingItem>
-    </div>
+      {localReplayDir && (
+        <SettingActions>
+          <Tooltip title={localReplayDir}>
+            <SettingButton
+              startIcon={<FolderOpenOutlinedIcon />}
+              onClick={() => void window.electron.shell.openPath(localReplayDir)}
+            >
+              {Messages.openFolder()}
+            </SettingButton>
+          </Tooltip>
+        </SettingActions>
+      )}
+    </SettingGroup>
   );
 });
+
+/** Settings > App Settings > Folders: the folder replays are saved to. */
+export const ReplayFolderSetting = () => {
+  const [localReplayDir, setLocalReplayDir] = useRootSlpPath();
+  const netplayDolphinOpen = useDolphinStore((store) => store.netplayOpened);
+  return (
+    <SettingRow icon={<VideoLibraryOutlinedIcon />} label={Messages.rootSlpFolder()}>
+      <SettingPath
+        disabled={netplayDolphinOpen}
+        tooltip={netplayDolphinOpen ? Messages.closeDolphinToChangeSetting() : ""}
+        value={localReplayDir}
+        onSelect={setLocalReplayDir}
+        options={{
+          properties: ["openDirectory"],
+        }}
+        placeholder={Messages.noFolderSet()}
+      />
+    </SettingRow>
+  );
+};
+
+/** Settings > App Settings > Folders: the other folders the replay browser lists. */
+export const ExtraReplayFoldersSetting = () => {
+  const [replayDirs, setReplayDirs] = useExtraSlpPaths();
+  return (
+    <ExtraReplayFolders
+      paths={replayDirs}
+      updatePaths={setReplayDirs}
+      options={{
+        properties: ["openDirectory"],
+      }}
+    />
+  );
+};

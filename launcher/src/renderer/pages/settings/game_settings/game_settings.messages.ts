@@ -1,7 +1,6 @@
 export const GameSettingsMessages = {
   meleeIsoFile: () => "Brawl Disc Image",
-  meleeIsoFileDescription: () =>
-    "Your NTSC-U Super Smash Bros. Brawl disc image (revision 1 or 2), as an ISO, RVZ or WBFS.",
+  meleeIsoFileDescription: () => "NTSC-U (USA), revision 1 or 2.",
   closeDolphinToChange: () => "Close Dolphin to change this setting",
   noFileSet: () => "No file set",
   verifying: () => "Verifying...",
@@ -12,20 +11,17 @@ export const GameSettingsMessages = {
   playWithEmissary: () => "EmissaryRecomp",
   beta: () => "BETA",
   emissarySetUp: () => "Set up",
-  playProjectPlusWithDescription: () =>
-    'EmissaryRecomp is a recompiled version of SSBB for native compatibility. Experimental. "Games" still use Dolphin.',
   inputDelay: () => "Input Delay",
   inputDelayDescription: () =>
-    "More input delay = less rollbacks. Increase this if your games are stuttering / teleporting around. " +
-    "Automatic picks it from your ping at the start of each game. Takes effect right away, even in the middle of a game.",
+    "More input delay = fewer rollbacks. Increase this if your games are stuttering / teleporting around.",
   // "How do you want to play?" and its two answers, Sarah's words (her board, 2026-12-05/06; docs/design/every-game.md §4).
   howToPlay: () => "How do you want to play?",
-  howToPlayLowest: () => "Lowest input delay possible",
+  howToPlayLowest: () => "Lowest recommended delay",
   howToPlayOffline: () => "Match offline always",
   howToPlayRecommended: () => "Recommended",
   howToPlayLater: () => "You can change this later in Settings > Game",
   howToPlayOk: () => "Ok",
-  inputDelayLowest: () => "Lowest Input Delay Possible",
+  inputDelayLowest: () => "Lowest Recommended Delay",
   inputDelayMatchOffline: () => "Match Offline",
   inputDelayAutomatic: () => "Automatic",
   inputDelayFixed: () => "Fixed",
@@ -36,22 +32,17 @@ export const GameSettingsMessages = {
   // The offline input delay (card 1295): its switch under Input Delay and the first start's question's box.
   howToPlayOfflineToo: () => "Same delay offline",
   enableMusic: () => "Music",
-  enableMusicDescription: () => "Play the game's music in menus and matches.",
   potatoMode: () => "Potato Mode",
   potatoModeDescription: () => "Disables shadows and backgrounds.",
   geckoCodes: () => "Gecko Codes",
-  geckoCodesClose: () => "Close",
   disableScreenShake: () => "Disable Screen Shake",
   redFlashLCancel: () => "Red Flash on L-Cancel Failure",
   enableStreamGames: () => "Show my games on the Spectate tab",
-  enableStreamGamesDescription: () =>
-    "Streams inputs to the server for others to spectate you. Very minimal network load. Your opponent's setting may still show the match. Ranked games are always sent to the server to check results, and shown only if a player allows it.",
+  enableStreamGamesDescription: () => "Your match still shows if your opponent allows it.",
   netplayNetwork: () => "Network for online games",
-  netplayNetworkDescription: () => "The network interface you connect to peers with.",
   netplayNetworkAuto: () => "Automatic",
   netplayNetworkMissing: (address: string) => "{0} (not connected)",
   closeDolphinAfterSpectating: () => "Close Dolphin after a spectated game ends",
-  closeDolphinAfterSpectatingDescription: () => "Auto play on the Spectate tab keeps it open.",
   inputDisplay: () => "Input Display",
   inputDisplayCustomize: () => "Customize",
   inputDisplayConfirm: () => "Confirm",

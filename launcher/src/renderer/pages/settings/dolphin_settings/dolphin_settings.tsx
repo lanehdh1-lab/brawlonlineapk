@@ -1,23 +1,30 @@
 import { isBrawlOnlineDolphinVersion } from "@dolphin/brawl_online_build";
 import { DolphinLaunchType } from "@dolphin/types";
-import { css } from "@emotion/react";
-import Button from "@mui/material/Button";
-import CircularProgress from "@mui/material/CircularProgress";
-import Typography from "@mui/material/Typography";
+import ExitToAppOutlinedIcon from "@mui/icons-material/ExitToAppOutlined";
+import RestartAltOutlinedIcon from "@mui/icons-material/RestartAltOutlined";
+import SportsEsportsOutlinedIcon from "@mui/icons-material/SportsEsportsOutlined";
+import TerminalOutlinedIcon from "@mui/icons-material/TerminalOutlined";
+import TuneOutlinedIcon from "@mui/icons-material/TuneOutlined";
 import React from "react";
-import { useNavigate } from "react-router-dom";
 
 import { ConfirmationModal } from "@/components/confirmation_modal/confirmation_modal";
-import { PathInput } from "@/components/path_input/path_input";
 import { useDolphinActions } from "@/lib/dolphin/use_dolphin_actions";
 import { DolphinStatus, useDolphinStore } from "@/lib/dolphin/use_dolphin_store";
-import { useDolphinPath } from "@/lib/hooks/use_settings";
+import { useCloseDolphinAfterSpectating, useDolphinPath } from "@/lib/hooks/use_settings";
 import { useServices } from "@/services";
 
-import { SettingItem } from "../setting_item_section";
+import { GameSettingsMessages } from "../game_settings/game_settings.messages";
+import { SETTINGS_GROUP } from "../paths";
+import {
+  SettingBlock,
+  SettingButton,
+  SettingGroup,
+  SettingNote,
+  SettingPath,
+  SettingRow,
+  SettingToggle,
+} from "../settings_kit";
 import { DolphinSettingsMessages as Messages } from "./dolphin_settings.messages";
-import { MainFolder } from "./main_folder";
-import { PLAYBACK_DOLPHIN_SETTINGS_PATH } from "./paths";
 
 enum ResetType {
   SOFT,
@@ -33,16 +40,8 @@ const getDolphinTypeName = (dolphinType: DolphinLaunchType) => {
   }
 };
 
-const getDolphinSettingsName = (dolphinType: DolphinLaunchType) => {
-  switch (dolphinType) {
-    case DolphinLaunchType.NETPLAY:
-      return Messages.netplayDolphinSettings();
-    case DolphinLaunchType.PLAYBACK:
-      return Messages.playbackDolphinSettings();
-  }
-};
-
-export const DolphinSettings = ({ dolphinType }: { dolphinType: DolphinLaunchType }) => {
+/** What a Dolphin's rows share: its state, and whether it can be configured or reset now. */
+const useDolphinRowState = (dolphinType: DolphinLaunchType) => {
   const dolphinStatus = useDolphinStore((store) =>
     dolphinType === DolphinLaunchType.PLAYBACK ? store.playbackStatus : store.netplayStatus,
   );
@@ -52,13 +51,55 @@ export const DolphinSettings = ({ dolphinType }: { dolphinType: DolphinLaunchTyp
   const dolphinVersion = useDolphinStore((store) =>
     dolphinType === DolphinLaunchType.NETPLAY ? store.netplayDolphinVersion : store.playbackDolphinVersion,
   );
+  return { dolphinStatus, dolphinIsOpen, dolphinVersion, dolphinTypeName: getDolphinTypeName(dolphinType) };
+};
+
+/**
+ * A Dolphin's Configure row (its graphics, controllers and hotkeys): Settings > Game's group for the Game Dolphin,
+ * Settings > Replays' Replay Dolphin group for the other.
+ */
+export const DolphinConfigureRow = ({ dolphinType }: { dolphinType: DolphinLaunchType }) => {
+  const { dolphinStatus, dolphinIsOpen, dolphinTypeName } = useDolphinRowState(dolphinType);
+  const { dolphinService } = useServices();
+  const { openConfigureDolphin } = useDolphinActions(dolphinService);
+  const dolphinIsReady = dolphinStatus === DolphinStatus.READY && !dolphinIsOpen;
+  const netplay = dolphinType === DolphinLaunchType.NETPLAY;
+  return (
+    <SettingRow
+      icon={netplay ? <SportsEsportsOutlinedIcon /> : <TuneOutlinedIcon />}
+      label={Messages.configureDolphin(dolphinTypeName)}
+      description={netplay ? Messages.configureNetplayDescription() : Messages.configurePlaybackDescription()}
+    >
+      <SettingButton onClick={() => void dolphinService.openDolphinSettingsFolder(dolphinType)}>
+        {Messages.openSettingsFolderButton()}
+      </SettingButton>
+      <SettingButton kind="main" onClick={() => void openConfigureDolphin(dolphinType)} disabled={!dolphinIsReady}>
+        {Messages.configureDolphinButton()}
+      </SettingButton>
+    </SettingRow>
+  );
+};
+
+/** Settings > Replays' Replay Dolphin group: Configure, and whether it closes after a spectated game. */
+export const PlaybackDolphinGroup = () => (
+  <SettingGroup id={SETTINGS_GROUP.playbackDolphin} title={Messages.playbackDolphin()}>
+    <DolphinConfigureRow dolphinType={DolphinLaunchType.PLAYBACK} />
+    <CloseAfterSpectatingSetting />
+  </SettingGroup>
+);
+
+/**
+ * Settings > App Settings: a Dolphin's group of what few change (its version, which build it launches, and its
+ * resets), away from the Game and Replays sections.
+ */
+export const DolphinAdvancedGroup = ({ dolphinType }: { dolphinType: DolphinLaunchType }) => {
+  const { dolphinStatus, dolphinIsOpen, dolphinVersion, dolphinTypeName } = useDolphinRowState(dolphinType);
   const [dolphinPath, setDolphinPath] = useDolphinPath(dolphinType);
   const [defaultPath, setDefaultPath] = React.useState<string>("");
   const [resetModalOpen, setResetModalOpen] = React.useState(false);
   const [isResetType, setResetType] = React.useState<ResetType | undefined>();
   const { dolphinService } = useServices();
-  const navigate = useNavigate();
-  const { openConfigureDolphin, hardResetDolphin, softResetDolphin } = useDolphinActions(dolphinService);
+  const { hardResetDolphin, softResetDolphin } = useDolphinActions(dolphinService);
   const dolphinIsReady = dolphinStatus === DolphinStatus.READY && !dolphinIsOpen && isResetType == null;
   const versionString: string =
     dolphinStatus === DolphinStatus.UNKNOWN
@@ -75,14 +116,6 @@ export const DolphinSettings = ({ dolphinType }: { dolphinType: DolphinLaunchTyp
     });
   }, [dolphinService, dolphinType, dolphinPath]);
 
-  const openDolphinDirectoryHandler = React.useCallback(async () => {
-    await dolphinService.openDolphinSettingsFolder(dolphinType);
-  }, [dolphinService, dolphinType]);
-
-  const configureDolphinHandler = async () => {
-    void openConfigureDolphin(dolphinType);
-  };
-
   const softResetDolphinHandler = async () => {
     setResetType(ResetType.SOFT);
     await softResetDolphin(dolphinType);
@@ -95,84 +128,49 @@ export const DolphinSettings = ({ dolphinType }: { dolphinType: DolphinLaunchTyp
     setResetType(undefined);
   };
 
-  const dolphinTypeName = getDolphinTypeName(dolphinType);
   return (
-    <div>
-      <Typography variant="h5">{getDolphinSettingsName(dolphinType)}</Typography>
-      <Typography variant="caption">{Messages.version(versionString)}</Typography>
-
-      {dolphinType === DolphinLaunchType.NETPLAY && <MainFolder />}
-      <SettingItem
-        name={Messages.dolphinExecutable(dolphinTypeName)}
-        description={Messages.dolphinExecutableDescription()}
+    <SettingGroup title={dolphinTypeName} hint={Messages.version(versionString)}>
+      <SettingRow
+        icon={<TerminalOutlinedIcon />}
+        label={Messages.dolphinExecutable(dolphinTypeName)}
+        below={
+          !isBrawlOnlineDolphinVersion(dolphinVersion) && (
+            <SettingBlock>
+              <SettingNote error={true}>{Messages.notBrawlOnlineDolphin()}</SettingNote>
+            </SettingBlock>
+          )
+        }
       >
-        <PathInput
-          value={dolphinPath ?? ""}
+        {/* Back to the bundled Dolphin: the box itself cannot be emptied (bug report #158). */}
+        {dolphinPath && (
+          <SettingButton kind="quiet" disabled={dolphinIsOpen} onClick={() => void setDolphinPath(null)}>
+            {Messages.defaultDolphinButton()}
+          </SettingButton>
+        )}
+        <SettingPath
+          value={dolphinPath}
           placeholder={defaultPath}
           onSelect={(p) => void setDolphinPath(p)}
           disabled={dolphinIsOpen}
-          tooltipText={dolphinIsOpen ? Messages.closeDolphinToChange() : ""}
+          tooltip={dolphinIsOpen ? Messages.closeDolphinToChange() : ""}
         />
-        {/* Back to the bundled Dolphin: the field itself cannot be emptied (bug report #158). */}
-        {dolphinPath && (
-          <Button
-            size="small"
-            color="secondary"
-            disabled={dolphinIsOpen}
-            onClick={() => void setDolphinPath(null)}
-            css={css`
-              margin-top: 6px;
-            `}
-          >
-            {Messages.defaultDolphinButton()}
-          </Button>
-        )}
-        {!isBrawlOnlineDolphinVersion(dolphinVersion) && (
-          <Typography
-            variant="body2"
-            css={(theme) => css`
-              margin-top: 6px;
-              color: ${theme.palette.error.main};
-            `}
-          >
-            {Messages.notBrawlOnlineDolphin()}
-          </Typography>
-        )}
-      </SettingItem>
-      <SettingItem
-        name={Messages.configureDolphin(dolphinTypeName)}
-        description={
-          dolphinType === DolphinLaunchType.NETPLAY
-            ? Messages.configureNetplayDescription()
-            : Messages.configurePlaybackDescription()
-        }
-      >
-        <div
-          css={css`
-            display: flex;
-            & > button {
-              margin-right: 10px;
-            }
-          `}
+      </SettingRow>
+      <SettingRow icon={<RestartAltOutlinedIcon />} label={Messages.resetDolphin(dolphinTypeName)}>
+        <SettingButton
+          onClick={() => void softResetDolphinHandler()}
+          disabled={!dolphinIsReady}
+          busy={isResetType === ResetType.SOFT}
         >
-          <Button variant="contained" color="primary" onClick={configureDolphinHandler} disabled={!dolphinIsReady}>
-            {Messages.configureDolphinButton()}
-          </Button>
-          <Button variant="outlined" color="primary" onClick={openDolphinDirectoryHandler}>
-            {Messages.openSettingsFolderButton()}
-          </Button>
-          {dolphinType === DolphinLaunchType.NETPLAY && (
-            <Button
-              variant="outlined"
-              color="primary"
-              onClick={() => navigate(PLAYBACK_DOLPHIN_SETTINGS_PATH, { replace: true })}
-            >
-              {Messages.replayDolphinSettingsLink()}
-            </Button>
-          )}
-        </div>
-      </SettingItem>
-      <SettingItem name={Messages.resetDolphin(dolphinTypeName)}>
+          {Messages.softReset()}
+        </SettingButton>
+        <SettingButton
+          kind="danger"
+          onClick={() => setResetModalOpen(true)}
+          disabled={!dolphinIsReady}
+          busy={isResetType === ResetType.HARD}
+        >
+          {Messages.hardReset()}
+        </SettingButton>
         <ConfirmationModal
           open={resetModalOpen}
           onClose={() => setResetModalOpen(false)}
@@ -181,58 +179,20 @@ export const DolphinSettings = ({ dolphinType }: { dolphinType: DolphinLaunchTyp
         >
           {Messages.thisWillRemoveAllYourDolphinSettings(dolphinTypeName)}
         </ConfirmationModal>
-        <div
-          css={css`
-            display: flex;
-            & > button {
-              margin-right: 10px;
-            }
-          `}
-        >
-          <Button
-            variant="contained"
-            color="secondary"
-            onClick={softResetDolphinHandler}
-            disabled={!dolphinIsReady}
-            css={css`
-              min-width: 145px;
-            `}
-          >
-            {Messages.softReset()}
-            {isResetType === ResetType.SOFT && (
-              <CircularProgress
-                css={css`
-                  margin-left: 10px;
-                `}
-                size={16}
-                thickness={6}
-                color="inherit"
-              />
-            )}
-          </Button>
-          <Button
-            variant="outlined"
-            color="secondary"
-            onClick={() => setResetModalOpen(true)}
-            disabled={!dolphinIsReady}
-            css={css`
-              min-width: 145px;
-            `}
-          >
-            {Messages.hardReset()}
-            {isResetType === ResetType.HARD && (
-              <CircularProgress
-                css={css`
-                  margin-left: 10px;
-                `}
-                size={16}
-                thickness={6}
-                color="inherit"
-              />
-            )}
-          </Button>
-        </div>
-      </SettingItem>
-    </div>
+      </SettingRow>
+    </SettingGroup>
+  );
+};
+
+/** The Replay Dolphin stays open or not after a game watched on the Spectate tab. */
+const CloseAfterSpectatingSetting = () => {
+  const [closeAfterSpectating, setCloseAfterSpectating] = useCloseDolphinAfterSpectating();
+  return (
+    <SettingToggle
+      value={closeAfterSpectating}
+      onChange={(checked) => void setCloseAfterSpectating(checked)}
+      icon={<ExitToAppOutlinedIcon />}
+      label={GameSettingsMessages.closeDolphinAfterSpectating()}
+    />
   );
 };

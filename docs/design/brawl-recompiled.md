@@ -298,7 +298,7 @@ Decided 2026-11-19: Other Games and mods stay on Dolphin, and the recomp closes 
 
 **Idle** for the recomp (`emissary/close.ts`) is its game-status.json (written by the core in it, fresh, with its pid) saying `idle`: the menus, an idle online character select, a room between games. Dolphin answers quit-if-idle from its main window, which the recomp doesn't have; `closeNetplayIfIdle` answers false at once for it, so Project+ clicks go to the running recomp. Closing asks it as its window's close button does (WM_CLOSE through `taskkill` without /F; SIGTERM elsewhere), so the core leaves its room and logs out; it is ended after 15 s.
 
-**Other Games, Project Punch** (`closeNetplayForOtherGame`, used by the mods manager and Project Punch): an idle recomp closes and Dolphin opens the room; one in a game stays and the click is refused as with a Dolphin in a game. This replaces §8.4's dialog. Quitting the launcher in its Launch Project+ mode closes the recomp too.
+**Other Games, Project Punch** (`closeNetplayForOtherGame`, used by the mods manager and Project Punch): an idle recomp closes and Dolphin opens the room; one in a game stays and the click is refused as with a Dolphin in a game. Project Punch then starts where Play plays (bug report #614): in the recomp on its own card, else in Dolphin with the same `emissaryFallback` warning as Play (brawl-online-core.md §12.1's table). This replaces §8.4's dialog. Quitting the launcher in its Launch Project+ mode closes the recomp too.
 
 **Falling back to Dolphin is never silent** (§4.3): Play's result carries why (`emissaryFallback`: its state, a release that can't play online, or the update's error) and Home shows a warning toast. Play refuses a missing or invalid disc before the recomp comes into it (Dolphin couldn't play either), so the add-on's "needs your disc" only means its disc check hasn't come back yet: Play waits for that check instead of falling back. Its text reuses the card's strings (`noOnline`, `statusText`) with one new one, `usingDolphin`: "EmissaryRecomp: {why} Using Dolphin."
 
@@ -315,6 +315,8 @@ After the UX pass of the whole flow: the Add-ons card's own description, a switc
 **Add-ons card** (`emissary_setting_view.tsx`): the description ("Play P+ as a native PC program instead of Dolphin. Uses Brawl Online's netcode, you can cross-play with Dolphin players. "Other Games" rooms still use Dolphin. Made by kalomaze"), a switch labelled **Emissary** (on) / **Dolphin** (off) that is Settings > Game's "Play Project+ with" (disabled while the game is open, as the radio is), Installed and Latest (no Status row: a line only for needs disc / needs files / unavailable / a release without online play), no Program or Game files rows, the download button with both sizes, and "Keep up to date automatically" without its description. "Play with it in Settings > Game" is gone. Remove still sets Play back to Dolphin (setup.ts). Card 797 (2026-11-25): the Emissary/Dolphin switch and the auto-update switch, now "Update automatically", sit on one line under Installed/Latest, above the buttons (Open folder, Remove). Card 2026-11-26 (a first-time player could not tell which side of the Dolphin/Emissary switch enables the recomp): the bar is labelled "Play Project+ with" (Settings > Game's words), its sides are **Dolphin** | **EmissaryRecomp**, and it shows only once a release is installed. The first Download on the card turns it on: when that install finishes and the release can play online, Play Project+ with becomes EmissaryRecomp (not while the game is open; an update or Prepare game files leaves the choice alone).
 
 **Settings > Game**: "EmissaryRecomp is a recompiled version of SSBB for native compatibility. Experimental. "Other Games" still use Dolphin." ("Until it is set up, Play uses Dolphin" and the replays exclusion are gone.)
+
+Settings review (2026-12-11): Settings > Game's "Play Project+ with" row shows the Add-ons card's description, and both say "Smash" where they said "P+", as it plays every game now: "Play Smash as a native PC program instead of Dolphin. Uses Brawl Online's netcode, you can cross-play with Dolphin players. "Games" rooms still use Dolphin." (`AddonsSettingsMessages.emissaryDescription`).
 
 **Play before it is set up** (`use_play.ts`, `emissaryNeedsSetUp`): with Play Project+ with = EmissaryRecomp and nothing installed (or its game files missing or being extracted), Play (and a room, Direct or queue hand-off, which go through it) opens EmissaryRecomp's popup (`emissary_dialog.tsx`): Project Punch's popup, the same layout and words ("You do not have it downloaded.", Download, the progress with Cancel, then Play vN). An installed release downloading its update is not this: main waits for it as before (§12). Other fallbacks (a release without online play, an update that failed) keep the toast.
 
@@ -1421,3 +1423,121 @@ Config.toml through a temporary file too, so the launcher alone heals the file a
 version. Tests: recomp `runtime_config_tests` (the report's layout; the unfixed header fails it) and the launcher's
 `emissary.test.ts` "leaves out NUL bytes"; the report's own file through the fixed runtime reads `dvd_root` and
 resolution 3 and is written back clean.
+
+## 51. Smashville's clock face stood at midnight against a Dolphin (board card, 2026-12-11)
+
+**Symptom:** a Dolphin player could tell every time that a Smashville opponent played on EmissaryRecomp.
+
+**Cause:** `OSGetTime` (0x801E1B34) is a native override (`OS__GetTime_HLE`, `hle/os/os_time.cpp`), and a native has
+no patch guard, so our P+ plugin's replacement of it (`stage_clock.cpp`: a stage module's call in an online match gets
+a fixed 12:30 on every machine) never ran, as with `PADControlMotor` (§35). A stage read the recomp's own time base,
+which counts from 2000-01-01 00:00 at the program's start. Smashville's clock face (`st_village` `fn_70_CFAC`, drawn
+only) showed about midnight on the recomp and 12:30 on the Dolphin; REX Raturdays' Fancy Ruins, built by day from 6:00
+to 18:59, would build its night version against a Dolphin's day version, a desync from the first frame.
+
+**Fix:** recomp 3ee0294 (`brawlonline/windows-build`): while `OSGetTime`'s first word is not the game's own `mftbu r3`,
+the native hands the call to `GuestCodePatch::RunPatched`, as a translated function's guard does. Translated callers
+set lr before the call (the plugin tells a stage's call by it). Checked in a crossplay Direct game on Smashville: the
+two hand angles (-15 and -180 = 12:30) are the same on both with the fix; v0.7.18 read -0.5 and -6 (00:01) on the
+recomp. Both games were in sync either way.
+
+**Not changed:** outside a stage module's calls, the recomp's clock still starts at 2000-01-01 00:00 (a Saturday)
+when the program starts, where Dolphin's is the PC's local time. The stage select picks Smashville's time of day
+from it, and the joiner takes the host's, so a recomp host's Smashville is the night version for the first hours of
+a run.
+
+## 52. Green Hill Zone's grass flickered dark (bug reports #609 and #615, 2026-12-11)
+
+**Symptom:** on EmissaryRecomp, the grass on the front face of Green Hill Zone's stage, and a patch of grass in the
+background, flashed dark for a frame or two at a time, from about ten seconds into a match, in P+ and REX. The top of
+the stage did not change, and Dolphin's grass stays at one shade. Both reports came on launcher 0.2.44, the first
+release in which our plugin no longer bypassed the recomp's native model draws (3dbb0a4d2), so those draws ran again
+for every model.
+
+**Cause:** a native nw4r model draw (`hle/g3d_native.cpp`) is recorded on the game thread and replayed later by the
+draw worker (`G3D_NATIVE_ASYNC=2`). The light-load event (`kRecLoadLightObj`) held only the `GXLightObj`'s guest
+address, so the replay read the object when the worker reached it. nw4r rewrites G3DState's light objects in place
+with the next model's view-space lights, and by then the game thread often had: the grass's lit faces took another
+model's light. Matrices and fog were already recorded by value; the lights were not.
+
+**Fix:** recomp 34a0a72 (`brawlonline/windows-build`): the event carries the object's 13 XF words (from +0x0C), read
+at recording, on the native path (`RecLightObj`) and the translated one (`GX__LoadLightObjImm_HLE`), and the replay
+loads them (`GX_HLE_LoadLightObjWords`). In a recorded offline P+ Green Hill match (Interpolate 120, MSAA 4x), the
+grass face's brightness flipped between two levels in 348-627 of 6000 captured frames on v0.7.19, every run, and in
+none with the fix (two runs). `AURORA_GX_THREAD=0`, `AURORA_GX_SYNC_EVERY=1` and `G3D_NATIVE=0` each hid it as well;
+`G3D_NATIVE=2` logs the same menu-model mismatches with and without the fix, none on a light event.
+
+**How it was found:** Windows' window capture (ffmpeg `gfxcapture`) does record it; a whole-frame brightness check
+missed it, and measuring only the grass face's rectangle showed the two levels. `BRAWL_PAD_SCRIPT` SHOTs at fixed game
+frames gave which frames were dark (they differ from run to run), and `AURORA_DRAW_DUMP` showed no pipeline, texture
+or draw-count difference between dark and light frames. The A/B switches above then narrowed it to the draw worker.
+
+## 53. The older CPUs' engine desynced every online game (bug report #617, 2026-12-11)
+
+**Symptom:** a player on an i7-3770 (Ivy Bridge: AVX, no AVX2 or FMA, so the loader starts `engine_usa_v2.dll`) played
+EmissaryRecomp v0.7.19 for the first time and desynced two Ranked sets in a row against two different opponents, each
+game within 10-50 seconds, until both sets were cancelled and the 12-hour Ranked cooldown came. The same PC's Dolphin
+sessions that day had none. Every desync log looked the same: the random-number parts equal, the fighters' part
+different, and the fighter lines off in the last float bit (`x 0.59` against `0.5899999`, `y -9.64217` against
+`-9.642168`). That is a float result, not a random draw (unlike §41's "6 draws ahead").
+
+**Cause:** in the v2 build (`-march=x86-64-v2`) there is no FMA instruction, so every fused multiply-add (the
+translated code's `std::fma`, the paired ops' per-lane `std::fmaf`, the JIT's helpers, `__builtin_elementwise_fma` in
+the natives) is a call to `fma`/`fmaf`, which `engine_usa_v2.dll` imported from the UCRT (`api-ms-win-crt-math`);
+`engine_usa.dll` imports neither. ucrtbase's `fma` and `fmaf` test a flag (ucrtbase+0x1007D0 on Windows 11 22631) and
+run `vfmadd213sd/ss` when the processor has FMA3; without it they run a software path that is not fused. With the flag
+cleared on this PC, 2.6 M of 50 M random `fmaf` and 3.1 M of 50 M `fma` results were 1 ulp off the instruction's. So
+the v2 engine matched everyone on any PC with FMA (every test PC, and the replay corpus passed on it), and drifted
+from everyone on the PCs it exists for. `_set_FMA3_enable(0)` does not reach that path; the flag does.
+
+**Proof:** v0.7.19's release with the OldCPU zip's engine (`BRAWL_ENGINE_V2=1`): corpus replays 001-004 pass on
+both engines as shipped; with ucrtbase's flag cleared in the running v2 process (WriteProcessMemory after start),
+001 desynced at frame 420 and 004 at frame 882.
+
+**Fix:** recomp cbb9bcd (`brawlonline/windows-build`) `runtime/src/host_fma.cpp`: the engine defines `fma` and `fmaf` itself
+when built for x86-64 without FMA, so its calls never reach the UCRT. Both give the instruction's bits: one rounding
+of the exact sum in MXCSR's rounding mode, DAZ flushing subnormal inputs and FTZ flushing a result that is tiny after
+rounding (as the instruction does: one that rounds up to the smallest normal stays). `fmaf`: the float product is
+exact in double, the double sum rounded to odd (2Sum) then converted; in a directed mode the double sum converts
+directly. `fma`: when the factors' significant bits fit 53 (and the product is normal) `x*y + z`; else the exact
+106-bit product and z added in 128-bit integers and rounded once. 480 M cases (four rounding modes, with and without
+FTZ/DAZ; random bits, game-like values, subnormals, specials, cancellations, sums at the rounding point, float ties)
+equal `vfmadd` bit for bit; `mkw_host_fma_tests` keeps a smaller run (skipped on a CPU without FMA). It is also
+faster than the UCRT's software path: `fmaf` 5.4 against 44.9 ns, `fma` 5.5-12.3 against 17.9-51.6 ns a call. A v2 engine built with it imports no
+`fma`/`fmaf` and played 001-004 in sync to the end with ucrtbase's flag cleared. Unreleased at writing: players on
+such CPUs keep desyncing until the next EmissaryRecomp release.
+
+**How to test an older CPU's engine on a PC with FMA:** `BRAWL_ENGINE_V2=1` starts `engine_usa_v2.dll`, but on such a
+PC its C-library calls still reach the instruction; clear ucrtbase's FMA3 flag in the process too (find its offset by
+disassembling ucrtbase's `fma` export: the `cmp` against a dword before the `vfmadd213sd`).
+
+## 54. A hole in Lucas's face flickered as he moved (bug report #618, 2026-12-11)
+
+**Symptom:** on EmissaryRecomp with frame interpolation (the reporter: Interpolate, 120 FPS), Lucas's face showed a
+small hole that flickered while he moved, in REX and in P+ Training. Close up it is the lines of his brow and eye,
+and the edges around them, showing through his face for one presented frame at a time; it is never there with
+interpolation off, and it does not depend on the native model draws (`G3D_NATIVE=0`) or on coplanar depth
+(`SPM_NO_ZFREEZE=1`).
+
+**Cause:** aurora's frame interpolation (`lib/gx/frame_interpolation.cpp`) pairs a palette draw's matrices with
+last frame's by content: a mesh split across draws repeats its bones' matrices byte for byte, so a slot with no
+partner of its own can borrow a sibling's, and draws that share a matrix are one coupled unit that moves as a whole
+(§18, #358). When the draws holding a matrix had different matrices at that slot last frame, the lookup was
+ambiguous and the slot unresolved, and an unresolved slot makes its whole unit keep the frame's own pose in the
+inserted frames. One of Lucas's draws has two slots that are equal in one frame and not in the frame before, so a
+unit of 34 of his draws stayed put while his other units moved half way, and the parts of his face slid apart.
+
+**Fix:** recomp 95c8da0 (`brawlonline/windows-build`): in an ambiguous run, each slot of a draw that matched takes
+its own partner's matrix at the same slot (the palette address the pairing already trusts); a draw with no partner
+of its own still makes its unit keep its pose. A per-draw trace in a recorded offline match (Final Destination,
+Lucas walking, Interpolate 120) had 11-45 draws in such units in most traced frames on v0.7.19, none with the fix,
+and the arc that showed in most inserted frames is gone. Predict showed it rarely either way (0 and 1 of 48 captured
+frames in the same window). `tests/frame_interpolation_test.cpp` builds the file on its own (`gx_fifo_tests` has not
+built since the SDL_GPU renderer); its #618 cases fail before the fix. Unreleased at writing.
+
+**How it was found:** the harness recording at 1920x1080 (`video.window_width`/`window_height` through
+`PPHARNESS_RECOMP_TOML`, Lucas dashing next to Kirby so the camera comes close) with crops that follow his hair;
+the arc came on a 4-frame period at 240 captures a second, the inserted frames. A private exe with one rebuilt
+object (`frame_interpolation.cpp` compiled with the build's own command, put into a copy of `libaurora_gx.a`,
+linked from the `WiiCompiled.exe` edge's inputs) logged each draw's reason for not moving: the rejected unit, then
+the ambiguous slots inside it.
