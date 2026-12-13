@@ -24,6 +24,7 @@
 
 #include "build.h"
 #include "labels.h"
+#include "layout.h"
 #include "online.h"
 #include "ppom.h"
 #include "page_hints.h"
@@ -463,6 +464,9 @@ namespace RulesPages {
         s.footLine = line;
         if (s.view == V_SETUP) return rowHelp(cursor());
         if (s.view == V_SPECIAL) return SpecialBox::footer();
+        // The DAMAGE GAUGE line as the MK stage clause (vBrawl, layout.h g_mkClauseLine).
+        if (g_mkClauseLine && Online::msbinLineContains(msbin, (int)line, "damage percentages"))
+            return "Give a non-MK player full stage choice against MK.";
         return NULL;
     }
 
@@ -604,9 +608,13 @@ namespace RulesPages {
             moreRulesShown(true);
         }
         if (v == V_SETUP && !makeCopies()) {
-            // Without the copies MATCH SETUP cannot be drawn: SPECIAL then.
-            s.view = V_SPECIAL;
-            v = V_SPECIAL;
+            // Without the copies MATCH SETUP cannot be drawn (vBrawl's MORE RULES has none of
+            // P+'s row textures): the page past it, the way the turn goes (L from SPECIAL went
+            // back to SPECIAL, for good).
+            v = old == V_SPECIAL ? V_PPLUS : V_SPECIAL;
+            s.view = v;
+            g_rulesPages.view = v;
+            s.slideDir = v > old ? 1 : -1;
         }
         if (v == V_SPECIAL) {
             moreRulesShown(false);

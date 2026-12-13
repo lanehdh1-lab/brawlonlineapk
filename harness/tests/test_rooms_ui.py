@@ -801,6 +801,40 @@ def test_rules_button_at_4_3(rules_game_4_3: Game) -> None:
     g.shot("4x3-long-ruleset")
 
 
+def test_rules_menu_shows_the_rooms_stocks(rules_game: Game) -> None:
+    """Bug report #634 (2026-12-12): a room whose ruleset has 3 stocks showed 4 on RULES, and the
+    host's B sent 4 as the room's rules. openRules copies the character select's own rule bar
+    (muSelCharTask+0x5DC / +0x5D8, taken from the set rule when the CSS was made, before the room's
+    rules came) into the set rule; RoomRules::open puts the room's values there first. Rules that
+    come after the CSS is up (7, then 3 stocks, then a time match) each show on RULES, and B
+    without a change sends nothing."""
+    g = rules_game
+    c = g.c
+    c.game_bridge_config(enabled=False)
+    create_room(g)
+    sim = g.sim
+    rb = RulesButton(g)
+    rule_at = g.u32(g.u32(0x805A00E0) + 0x1C)   # gmSetRule (g_GameGlobal +0x1C)
+    for style, stocks in ((1, 7), (1, 3), (0, 2)):
+        r = bytearray(sim.room.rules)
+        # (hazards on everywhere: a stage of their own may be one the build's stage switch lacks)
+        r[1], r[2], r[0x10], r[0x18:0x20] = style, stocks, 1, bytes(8)
+        sim.room.rules = bytes(r)
+        g.wait(30)
+        g.hand_to(*rb.centre(), tol=0.4)
+        g.wait(10)
+        sent = len(sim.room_ops("rules"))
+        g.tap("A")
+        g.wait(60)
+        rule = c.read_mem(rule_at, 0x10)
+        g.shot(f"10-rules-{stocks}-stocks-style-{style}")
+        assert menu_open(g) and (rule[2] & 7, rule[4]) == (style, stocks), rule.hex()
+        g.tap("B")
+        g.wait(40)
+        assert not menu_open(g)
+        assert sim.room_ops("rules")[sent:] == [], [p[:0x14].hex() for p in sim.room_ops("rules")[sent:]]
+
+
 # ---- the room's ruleset and set (room_play.cpp; docs/game-code.md §14 "The Ruleset line and the set")
 PLAY_ART = ROOT / "run" / "artifacts" / "game-code" / "rooms" / "ruleset-set"
 RULESETS = [("NQRBTW", "NorCal Weekly v3"), ("KDFGHJ", "Big House Bo5")]
@@ -1758,3 +1792,112 @@ def test_colour_in_a_team_room_leaves_the_partners_card(game: Game) -> None:
     lines, shown = press("R", "42-ffa-colour-R")
     assert lines[0] != lines0[0], lines
     assert shown[:3] == ["red", "blue", "yellow"] and shown[3] != "green", shown
+
+
+# ---- Cards where the build has them (Combo Mode, board card 2026-12-12) ----
+
+def card_places(g: Game) -> list[tuple[float, float, float]]:
+    """Each area's card: its panel model's (+0xB0) world place and scale (its ScnMdl's world
+    matrix, +0x3C: x at [3], y at [7], scale at [0]), and the offset the plugin gave it."""
+    out = []
+    for i in range(4):
+        obj = g.u32(g.area(i) + 0xB0)
+        m = struct.unpack(">12f", g.c.read_mem(g.u32(obj + 0xC) + 0x3C, 48))
+        out.append((m[3], m[7], m[0]))
+    return out
+
+
+def own_card_rects(g: Game) -> list[list[float]] | None:
+    """The build's entry's `cardRects` (games.json), written into the plugin's LAYOUT as Dolphin
+    writes it (the scripted Dolphin here sends no hello-resp); None where it has none."""
+    import mod_adapt
+    layout = ppom.layout_of(mod_adapt.MOD_FOLDER or "Project+")
+    if "cardRects" not in layout:
+        return None
+    assert ppom.write_layout(g.c, g.sim.b, {"cardRects": layout["cardRects"]})
+    return layout["cardRects"]
+
+
+def test_cards_go_to_their_slots_across_and_down(game: Game) -> None:
+    """A joiner at P4 of a four-player room sees each player on their slot's card on any build:
+    the local card (area 0) where P4's is and P4's area where P1's is, across and down on a build
+    whose cards are not in P+'s row (Combo Mode: two each side of the grid), the state boxes
+    with them. There the host's A on a closed slot's card opens it, by the build's `cardRects`
+    (room_css.cpp own places)."""
+    g = game
+    c = g.c
+    c.game_bridge_config(enabled=False)
+    g.steps("until muMenuMain 3000", "wait 60")
+    g.sim = sim = roomsim.RoomSim(c)
+    g.wait(60)
+    rects = own_card_rects(g)
+    g.tap("A")
+    g.wait(60)
+    friends_to(g, 2)
+    g.tap("A")
+    sim.service(600, until=lambda: g.scene() == "scSelctCharacter")
+    g.wait(60)
+    home = card_places(g)
+    own = any(abs(home[i][1] - home[0][1]) > 0.5 or abs(home[i][0] - home[0][0] - 16 * i) > 0.5 for i in range(4))
+    g.hand_to(*FOX, tol=0.6)
+    g.tap("A")
+    g.wait(20)
+    sim.joinable["KFQB"] = roomsim.Room(code="KFQB", host=1, open=[True, True, True, True],
+                                        members=[roomsim.Member("carol", ready=True, char=GMKIND_MARIO),
+                                                 roomsim.Member("bob"), roomsim.Member("dave"), None])
+    g.tap("START")
+    g.wait(40)
+    keypad_type(g, "KFQB")
+    g.tap("START")
+    g.wait(120)
+    assert sim.room is not None and sim.me() == 3
+    now = card_places(g)
+    near = lambda p, q: abs(p[0] - q[0]) < 0.1 and abs(p[1] - q[1]) < 0.1
+    assert near(now[0], home[3]) and near(now[3], home[0]), (home, now)
+    assert near(now[1], home[1]) and near(now[2], home[2]), (home, now)
+    g.shot("50-cards-joined-at-p4")
+    # the state boxes go with their cards (their model's offset is the card's)
+    for a in (0, 3):
+        box = g.u32(g.u32(g.area(a) + 0x41C) + 0xC)
+        card = g.u32(g.area(a) + 0xB0)
+        assert c.read_mem(box + 0x3C, 8) == c.read_mem(card + 0x3C, 8), a
+    assert not own or rects is not None, "a build with its own card places has its cardRects"
+
+
+def test_host_opens_a_slot_on_a_card_of_its_own_place(game: Game) -> None:
+    """The host's A on a closed slot's card opens it where the cards are the build's own (Combo
+    Mode's P3 card, below P1's left of the grid), by the build's `cardRects`: the card's rect
+    from where the plugin found the card. (P+'s row: test_room_ui_with_a_scripted_dolphin.)"""
+    g = game
+    c = g.c
+    c.game_bridge_config(enabled=False)
+    g.steps("until muMenuMain 3000", "wait 60")
+    g.sim = sim = roomsim.RoomSim(c)
+    g.wait(60)
+    rects = own_card_rects(g)
+    if rects is None:
+        pytest.skip("the build's cards are P+'s row")
+    g.tap("A")
+    g.wait(60)
+    g.tap("DLEFT", 4)
+    g.wait(20)
+    g.tap("A")
+    sim.service(400, until=lambda: g.scene() == "scSelctCharacter" and sim.room is not None)
+    g.wait(60)
+    sim.add_player(1, "alice")
+    g.wait(60)
+    assert not sim.room.open[2], sim.room.open
+    x, y, s = card_places(g)[2]
+    r = rects[0]
+    g.hand_to(x + s * (r[0] + r[1]) / 2, y + s * (r[2] + r[3]) / 2, tol=0.8)
+    g.shot("51-hand-on-p3s-card")
+    g.tap("A")
+    g.wait(30)
+    assert sim.room.open[2], sim.room.open
+    g.shot("52-slot-3-opened")
+    # an A on the grid between the cards opens or closes nothing
+    opened = list(sim.room.open)
+    g.hand_to(0.0, 0.0, tol=0.8)
+    g.tap("A")
+    g.wait(30)
+    assert sim.room.open == opened, (opened, sim.room.open)

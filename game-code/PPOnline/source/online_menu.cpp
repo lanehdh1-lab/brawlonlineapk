@@ -487,6 +487,9 @@ namespace OnlineMenu {
         if (css < 0) return css;
         int form = Build::subSlotCss(css, *(const int*)(area + 0x1F0));
         if (form != css && Build::playableCharKind(Build::charKindOf(form))) return form;
+        // Combo Mode's extra fighters on RANDOM (Olimar, Ven, Greninja: Build::randomExtraForm).
+        form = Build::randomExtraForm(area, css);
+        if (form != css) return form;
         return Build::cardForm(area, css);
     }
 
@@ -790,6 +793,16 @@ namespace OnlineMenu {
         // character select does it as it is left, which the online one never is; bug report #556).
         // Cobalt's L-loads likewise: L held on that START (its exit's table; bug report #631).
         if (picked >= 0 && coin == picked) coin = picked = Build::shieldForm(playerArea(), picked);
+        // A banned L-load (Giga Bowser, Wario-Man) locks in as its slot (placedForm); its panel
+        // goes back to the slot's own entry too (and the CSS's record of it), or the build's own
+        // conversions on the way out of the CSS play the sub-slot: Combo Mode's waiting room
+        // loaded Giga Bowser, and Wario-Man's slot, which has no fighter there (Build::subSlotBanned).
+        if (u8* area = picked >= 0 ? playerArea() : NULL) {
+            if (Build::subSlotBanned(picked, *(const int*)(area + 0x1F0))) {
+                *(int*)(area + 0x1F0) = 0;
+                Build::sendPanelChar(area);
+            }
+        }
         int css = resolveCss(coin);
         if (css < 0) return;
         // A costume number of the character's list (bug report #575): an opponent's Charizard came
@@ -1452,6 +1465,11 @@ namespace OnlineMenu {
         if (pick.css != Build::CSS_RANDOM && !Build::rosterHas(task, icon) && Build::formSlot(icon) >= 0) {
             icon = Build::formSlot(icon);
         }
+        // Combo Mode's extra fighters are on RANDOM's icon: its initCharKind puts the coin back as
+        // RANDOM with the fighter's index.
+        if (pick.css != Build::CSS_RANDOM && !Build::rosterHas(task, icon) && Build::randomExtra(icon)) {
+            icon = Build::CSS_RANDOM;
+        }
         if (pick.css != Build::CSS_RANDOM && !Build::rosterHas(task, icon)) {
             coin = Build::CSS_NONE;
             return;
@@ -1713,8 +1731,15 @@ namespace OnlineMenu {
             r[8] = ru.timeMinutes;                         // time limit, every style (P+)
             r[9] = ru.teamAttack ? 1 : 0;
             r[0xA] = ru.pause ? 1 : 0;                     // 1 normal, 0 hold START
-            r[0xB] = ru.autoLCancel ? 1 : 0;
-            r[0xC] = ru.inputAssist ? 1 : 0;
+            const PPOM::Special& sp = PPOM::g_block.session.special;
+            if (Build::lCancelRules()) {
+                r[0xB] = ru.autoLCancel ? 1 : 0;
+                r[0xC] = ru.inputAssist ? 1 : 0;
+            } else {
+                // Brawl's SCORE DISPLAY and DAMAGE GAUGE there (vBrawl, Combo Mode): the rules'
+                r[0xB] = sp.scoreDisplay ? 1 : 0;
+                r[0xC] = sp.hideDamage ? 0 : 1;
+            }
             // P+'s STOCK CONTROL (+5, `m_handicap`: 2 on), stock matches only as its menu has it
             // (with regen its FRAME CONTROL, any style); each player's count is their match
             // player's +0x26 (OnlineMatch::setupMatch).
@@ -1722,7 +1747,6 @@ namespace OnlineMenu {
             // P+'s Special Versus box (v9, docs/design/special-rules.md): the set rule's
             // +0x18..+0x1F, which Brawl's Special setup (OnlineMatch::setupMatch) and P+'s
             // special codes read; with stamina, P+'s STAMINA TYPE in the stage choice byte (+7).
-            const PPOM::Special& sp = PPOM::g_block.session.special;
             for (int i = 0; i < PPOM::SPECIAL_ROWS; i++) r[SPECIAL_ROWS_AT + i] = sp.rows[i] <= 2 ? sp.rows[i] : 0;
             if (sp.rows[PPOM::SR_STAMINA] == 2 && sp.staminaType >= 1 && sp.staminaType <= 5 && Build::pplusSpecial())
                 r[7] = sp.staminaType - 1;
@@ -1735,7 +1759,10 @@ namespace OnlineMenu {
             r[0xA] = (s.mode == PPOM::MODE_DIRECT) ? 1 : 0;   // m_allowPause
             // Auto L-cancel: the build's (layout.h; Cobalt's on), which its matches play too. This
             // is what the waiting room plays: it is set up from here, before any ticket's rules.
-            r[0xB] = g_autoLCancelDefault ? 1 : 0;
+            r[0xB] = g_autoLCancelDefault && Build::lCancelRules() ? 1 : 0;
+            // Where +0xC is Brawl's DAMAGE GAUGE (vBrawl, Combo Mode), PPLUS_RULE's 0 hid every
+            // player's damage (bug report #528): ON, Brawl's default.
+            if (!Build::lCancelRules()) r[0xC] = 1;
             m[0] = 0;                                          // item frequency: none
             memcpy(m + ITEM_SWITCH, PPLUS_ITEM_SWITCH, sizeof(PPLUS_ITEM_SWITCH));
             if (st) st[HAZARD] = 1;                            // hazards off
@@ -1745,9 +1772,6 @@ namespace OnlineMenu {
             r[4] = stocks;
             r[8] = stockTime;
         }
-        // Where +0xC is still Brawl's DAMAGE GAUGE (vBrawl), the rules' input assist is not a rule
-        // of the build and 0 hid every player's damage (bug report #528): the gauge is ON.
-        if (!Build::damageAlwaysShown()) r[0xC] = 1;
         // (On the CSS, as when a room's rules menu opens, P1's line has the player's colour.)
         if (strcmp(Online::currentSceneName(), "scSelctCharacter") == 0) noteOwnSlotColour();
         int lines = codeMenuLines(1);                      // every Code Menu line at its default
@@ -4402,12 +4426,14 @@ namespace OnlineMenu {
             // Nor does L on a build whose L steps the panel's character to its L-loads (REX,
             // Raturdays: placedForm) while the panel's character has some: a host stepping Mario
             // to Metal Mario would make the room private too. Nor where L held on START plays
-            // the slot's L-load (Cobalt: Build::shieldForm). ITEM with A still switches it.
+            // the slot's L-load (Cobalt: Build::shieldForm), nor on RANDOM where L+X / L+Y step it
+            // to its extra fighters (Combo Mode: Build::randomExtraForm). ITEM with A still switches it.
             bool teamsSwitch = false;
             const bool colourBox = RoomCss::handOnMyPlayerBox();
             u8* area = playerArea();
             const int areaCss = area ? *(const int*)(area + 0x1B8) : -1;
-            const bool lLoad = area && (Build::hasSubSlots(areaCss) || Build::hasShieldForm(areaCss));
+            const bool lLoad = area && (Build::hasSubSlots(areaCss) || Build::hasShieldForm(areaCss) ||
+                                        (areaCss == Build::CSS_RANDOM && Build::hasRandomExtras()));
             bool publicSwitch = (pressed & BTN_L) && !colourBox && !lLoad;
             if ((pressed & BTN_R) && host && waiting && !colourBox) s.roomRHeld = true;
             if (s.roomRHeld && (pressed & BTN_START)) s.roomRHeld = false;
@@ -5313,6 +5339,10 @@ namespace OnlineMenu {
             return;
         }
         OnlineMatch::offMatch();
+        // Combo Mode's RANDOM steps to no extra fighter that does not play online (Olimar and
+        // Greninja: mm's bannedCharacters), also after a match, where the CSS's initCharKind
+        // looks its coin's fighter up in the same table.
+        Build::filterRandomExtras(g_onlineCss && s.mode >= 0);
         readCodeMenuDefaults();
         bootAutoLCancel();
         bool sceneChanged = strcmp(scene, s.lastScene) != 0;
@@ -5649,6 +5679,8 @@ namespace Text {
         // ONLINE page (button art stays WITH FRIENDS / WITH ANYONE)
         {"muMenuMain", "registered as Friends", "Play a specific person."},
         {"muMenuMain", "Play against random people", "Compete against online opponents."},
+        // (Combo Mode's: "Play anonymously with people you don't know!")
+        {"muMenuMain", "anonymously with people", "Compete against online opponents."},
         // WITH FRIENDS page (Brawl's WITH ANYONE page): Create Room (its SPECTATOR button),
         // Direct 1v1 (BASIC VERSUS), Join Room (TEAM BATTLE); labels drawn by netmenu.cpp.
         // Vanilla Brawl's lines (vBrawl): "Enjoy watching someone else fight!", "...quick brawl
@@ -5679,7 +5711,7 @@ namespace Text {
             if (strcmp(scene, r.scene) != 0) continue;
             if (!Online::msbinLineContains(msbin, (int)line, r.match)) continue;
             // The ONLINE page's two buttons on a build that cannot play (Build::conforms): why.
-            if ((i == 1 || i == 2) && !Build::conforms()) return Build::NOT_ONLINE;
+            if (i >= 1 && i <= 3 && !Build::conforms()) return Build::NOT_ONLINE;
             return r.text;
         }
         return NULL;

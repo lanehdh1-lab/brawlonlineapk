@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include "build.h"
+#include "layout.h"
 #include "online_menu.h"
 #include "ppom.h"
 #include "room_play.h"
@@ -180,6 +181,26 @@ namespace RoomRules {
     // codeset replaces it, or whose character select has no rules menu: rules_rebuild.h.)
     static bool vanillaOpenRules() { return *(const u32*)(OPEN_RULES + 0xC) == 0x39610020; }   // addi r11,r1,0x20
 
+    // Before it makes the menu, openRules (Brawl's, P+'s and ours, rebuild_rules.cpp) calls sel_char
+    // text+0x27E0 (0x806850A4) with the CSS task, which writes the character select's own rule-bar
+    // value into the set rule: with stock, +4 = task+0x5DC; with time or coin, +3 = task+0x5D8. The
+    // CSS took those from the set rule when it was made, before the room's rules came (P+'s 4
+    // stocks), so every RULES opened showed 4 stocks and the host's B sent them as the room's: a
+    // ruleset of 3 stocks became 4 (bug report #634, 2026-12-12, vBrawl; P+ the same). They are
+    // the room's here first. (Only where that function reads these words: lwz r0,0x5DC(r3) and
+    // lwz r0,0x5D8(r3).)
+    static const u32 CSS_RULE_BAR_FN = 0x806850A4;
+    static const u32 TASK_BAR_STOCKS = 0x5DC, TASK_BAR_TIME = 0x5D8;   // muSelCharTask, words
+    static void cssRuleBarFromSetRule(u8* task)
+    {
+        u8* rule = setRule();
+        if (!rule || *(const u32*)(CSS_RULE_BAR_FN + 0x3C) != 0x800305DC ||
+            *(const u32*)(CSS_RULE_BAR_FN + 0x48) != 0x800305D8)
+            return;
+        *(u32*)(task + TASK_BAR_STOCKS) = rule[4];
+        *(u32*)(task + TASK_BAR_TIME) = rule[3];
+    }
+
     void open(bool setOnly)
     {
         u8* task = cssTask();
@@ -213,6 +234,11 @@ namespace RoomRules {
         // The menu shows what is in the set rule and the menu record: the room's rules; its stage
         // switch the room's stages.
         OnlineMenu::applyRules();
+        // vBrawl's DAMAGE GAUGE line is the MK stage clause (layout.h g_mkClauseLine): the menu
+        // shows and edits it in the set rule's +0xC, which the match never sees (applyRules writes
+        // the gauge there again before every match, and putGaugeBack when the menu closes).
+        if (g_mkClauseLine && setRule()) setRule()[0xC] = se.special.mkClause ? 1 : 0;
+        cssRuleBarFromSetRule(task);
         StageSwitch::open(!s.readOnly);
         RulesPages::open(!s.readOnly);
         // The menu is made with no STAMINA or REGEN in the set rule (Sarah's board, 2026-10-29):
@@ -264,20 +290,34 @@ namespace RoomRules {
         ru.timeMinutes = r[8];
         ru.teamAttack = r[9] ? 1 : 0;
         ru.pause = r[0xA] ? 1 : 0;
-        ru.autoLCancel = r[0xB] ? 1 : 0;
-        // (Brawl's damage gauge where the build has no input assist, which applyRules keeps ON)
-        if (Build::damageAlwaysShown()) ru.inputAssist = r[0xC] ? 1 : 0;
+        // (Brawl's score display and damage gauge where the build has no auto L-cancel nor input
+        // assist, vBrawl and Combo Mode: rules of their own, Special's bytes)
+        const PPOM::Special& sp = PPOM::g_block.session.special;
+        req.mkClause = sp.mkClause ? 1 : 0;
+        if (Build::lCancelRules()) {
+            ru.autoLCancel = r[0xB] ? 1 : 0;
+            ru.inputAssist = r[0xC] ? 1 : 0;
+        } else if (g_mkClauseLine) {
+            // (vBrawl: the line is the MK stage clause; the gauge stays the rules')
+            req.scoreDisplay = r[0xB] ? 1 : 0;
+            req.hideDamage = sp.hideDamage ? 1 : 0;
+            req.mkClause = r[0xC] ? 1 : 0;
+        } else {
+            req.scoreDisplay = r[0xB] ? 1 : 0;
+            req.hideDamage = r[0xC] ? 0 : 1;
+        }
         ru.itemFrequency = m[0];
         memcpy(ru.itemSwitch, m + 8, sizeof(ru.itemSwitch));
         StageSwitch::hazards(ru);   // the STAGE SWITCH's Z (every stage, or one)
         // The MATCH SETUP page's stock control and the SPECIAL page's rows (rules_pages.cpp).
-        const PPOM::Special& sp = PPOM::g_block.session.special;
         memcpy(req.special, sp.rows, sizeof(req.special));
         req.staminaType = sp.staminaType ? sp.staminaType : 1;
         RulesPages::rulesEdits(ru, req.special, &req.staminaType);
         if (req.special[PPOM::SR_STAMINA] != 2) req.staminaType = 1;
         bool specialSame = same(req.special, sp.rows, sizeof(req.special)) &&
-                           req.staminaType == (sp.staminaType ? sp.staminaType : 1);
+                           req.staminaType == (sp.staminaType ? sp.staminaType : 1) &&
+                           req.scoreDisplay == (sp.scoreDisplay ? 1 : 0) && req.hideDamage == (sp.hideDamage ? 1 : 0) &&
+                           req.mkClause == (sp.mkClause ? 1 : 0);
         if (same(&ru, &cur, sizeof(ru)) && specialSame) return;
         if (ru.style != PPOM::STYLE_STOCK && ru.timeMinutes == 0) {
             say("A time match needs a time limit.", true);
@@ -290,6 +330,14 @@ namespace RoomRules {
             return;
         }
         PPOM::post(PPOM::CMD_ROOM, &req, sizeof(req));
+    }
+
+    // vBrawl's DAMAGE GAUGE line held the MK stage clause while the menu was open (open): the
+    // set rule's +0xC is the rules' damage gauge again, as applyRules writes it.
+    static void putGaugeBack()
+    {
+        u8* r = setRule();
+        if (g_mkClauseLine && r) r[0xC] = PPOM::g_block.session.special.hideDamage ? 0 : 1;
     }
 
     bool tick(bool inRoom, bool host, bool waiting, bool setBetween)
@@ -333,6 +381,7 @@ namespace RoomRules {
             if (edits) sendEdits();                  // (with the STAGE SWITCH's hazards)
             RulesPages::close(edits);                // (ROOM_FORMAT: the MATCH SETUP page)
             bool stages = StageSwitch::close();
+            putGaugeBack();
             s.opened = false;
             s.readOnly = false;
             s.setOnly = false;
@@ -352,7 +401,8 @@ namespace RoomRules {
     //     3 damage ratio, 4 stage choice, 5 ITEM SWITCH, 6 MORE RULES (the bottom row, left / right
     //     between the two). Left / right change a value line; so does A (A on style cycled it).
     //   MORE RULES (+0x26C): 0 time limit, 1 team attack, 2 pause, 3 auto L-cancel, 4 input assist,
-    //     5 RANDOM STAGE SWITCH.
+    //     5 RANDOM STAGE SWITCH. (3 and 4 are Brawl's SCORE DISPLAY and DAMAGE GAUGE on a build
+    //     without P+'s auto L-cancel, vBrawl and Combo Mode, Build::lCancelRules: rules too.)
     //   The item switch (+0x270) and the random stage switch (+0x274): A toggles, L / R presets.
     // A viewer only moves, opens the pages and goes back. The host edits every line that is a room
     // rule; the others (stock control: handicap is left out, decision 19; stage choice: the session

@@ -1,4 +1,4 @@
-import { pplusSpecial } from "@common/game_special";
+import { lCancelRules, mkStageClause, pplusSpecial } from "@common/game_special";
 import { gameHazards, HAZARDS_PER_STAGE } from "@common/game_stages";
 import type { MatchRules, Ruleset, StageChoice } from "@common/rulesets";
 import {
@@ -241,12 +241,41 @@ export const RulesetEditor = ({ value, onChange }: { value: Ruleset; onChange: (
             ]}
           />
         </Row>
-        <Row label={Messages.autoLCancel()}>
-          <Switch checked={r.rules.autoLCancel} onChange={(e) => setRules({ autoLCancel: e.target.checked })} />
-        </Row>
-        <Row label={Messages.inputAssist()}>
-          <Switch checked={r.rules.inputAssist} onChange={(e) => setRules({ inputAssist: e.target.checked })} />
-        </Row>
+        {lCancelRules(r.game) && (
+          <>
+            <Row label={Messages.autoLCancel()}>
+              <Switch checked={r.rules.autoLCancel} onChange={(e) => setRules({ autoLCancel: e.target.checked })} />
+            </Row>
+            <Row label={Messages.inputAssist()}>
+              <Switch checked={r.rules.inputAssist} onChange={(e) => setRules({ inputAssist: e.target.checked })} />
+            </Row>
+          </>
+        )}
+        {!lCancelRules(r.game) && (
+          <>
+            <Row label={Messages.scoreDisplay()}>
+              <Switch
+                checked={r.rules.scoreDisplay ?? false}
+                onChange={(e) => setRules({ scoreDisplay: e.target.checked })}
+              />
+            </Row>
+            {mkStageClause(r.game) ? (
+              <Row label={Messages.mkStageClause()} help={Messages.mkStageClauseHelp()}>
+                <Switch
+                  checked={r.rules.mkStageClause ?? false}
+                  onChange={(e) => setRules({ mkStageClause: e.target.checked })}
+                />
+              </Row>
+            ) : (
+              <Row label={Messages.damageGauge()}>
+                <Switch
+                  checked={r.rules.damageGauge ?? true}
+                  onChange={(e) => setRules({ damageGauge: e.target.checked })}
+                />
+              </Row>
+            )}
+          </>
+        )}
       </Section>
 
       <section className={styles.section}>

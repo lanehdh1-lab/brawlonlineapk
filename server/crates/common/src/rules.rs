@@ -63,6 +63,23 @@ pub struct MatchRules {
     pub auto_l_cancel: bool,
     /// MORE RULES' INPUT ASSIST (P+'s 3-frame input buffer, for every player).
     pub input_assist: bool,
+    /// MORE RULES' SCORE DISPLAY, Brawl's, where a build has it in place of P+'s auto L-cancel
+    /// (vBrawl, Combo Mode; on every other build `auto_l_cancel` is that line). Not written when
+    /// off, so the hash of every ruleset from before it (2026-12-13) stays the same and an older
+    /// client still reads them.
+    #[serde(skip_serializing_if = "is_false")]
+    pub score_display: bool,
+    /// MORE RULES' DAMAGE GAUGE, Brawl's, where a build has it in place of P+'s input assist (as
+    /// `score_display`): false hides every player's damage. Not written when on (Brawl's default).
+    #[serde(skip_serializing_if = "is_true")]
+    pub damage_gauge: bool,
+    /// The MK stage clause (vBrawl's, its rules menu's DAMAGE GAUGE line; board card 2026-12-13):
+    /// in a game of a set (or a struck game) where one side plays Meta Knight and the other has
+    /// none, the other side picks the stage from all of the set's stages, with no strikes, bans or
+    /// DSR; a team with one or two Meta Knights is a Meta Knight side. Not written when off, so the
+    /// hash of every ruleset from before it stays the same (an older client refuses rules with it).
+    #[serde(skip_serializing_if = "is_false")]
+    pub mk_stage_clause: bool,
     /// RULES' STOCK CONTROL (P+'s rename of Brawl's handicap): each player picks their own stock
     /// count on their panel's STOCKS box; a player who picks none plays `stocks`. Stock matches
     /// only, as P+'s menu (the box is hidden in time and coin). Not written when off, so that the
@@ -84,6 +101,10 @@ pub struct MatchRules {
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 fn is_one(n: &u8) -> bool {
@@ -250,6 +271,9 @@ impl Default for MatchRules {
             hazard_stages: Vec::new(),
             auto_l_cancel: false,
             input_assist: false,
+            score_display: false,
+            damage_gauge: true,
+            mk_stage_clause: false,
             stock_control: false,
             special: SpecialRules::default(),
             stamina_type: 1,
@@ -741,6 +765,15 @@ mod tests {
         assert_eq!(serde_json::to_value(&hz).unwrap()["hazardStages"], serde_json::json!([31]));
         let back: MatchRules = serde_json::from_value(serde_json::to_value(&hz).unwrap()).unwrap();
         assert_eq!(back, hz);
+        // Brawl's score display and damage gauge, the same: written only when not Brawl's default.
+        let mk = serde_json::to_value(MatchRules { mk_stage_clause: true, ..Default::default() }).unwrap();
+        assert_eq!(mk["mkStageClause"], serde_json::json!(true));
+        assert!(serde_json::to_value(MatchRules::default()).unwrap().get("mkStageClause").is_none());
+        let brawl = MatchRules { score_display: true, damage_gauge: false, ..Default::default() };
+        let v = serde_json::to_value(&brawl).unwrap();
+        assert_eq!((&v["scoreDisplay"], &v["damageGauge"]), (&serde_json::json!(true), &serde_json::json!(false)));
+        let back: MatchRules = serde_json::from_value(v).unwrap();
+        assert_eq!(back, brawl);
         // Missing fields take the defaults; unknown ones are refused.
         let partial: MatchRules = serde_json::from_str(r#"{"stocks": 3, "style": "time"}"#).unwrap();
         assert_eq!((partial.stocks, partial.style, partial.time_minutes), (3, Style::Time, 8));

@@ -447,6 +447,10 @@ mod tests {
         assert!(bad(r#"{"cssText": [300, 0, 0, 1, 0]}"#) && !bad(r#"{"cssText": [0, 0, 0, 1, 0.5]}"#));
         assert!(bad(r#"{"hazards": [2]}"#) && bad(r#"{"hazards": [0.5]}"#) && !bad(r#"{"hazards": [1]}"#));
         assert!(!bad(r#"{"cardPlates": [1, 2, 3]}"#));
+        // the hand's rects on own-placed cards (Combo Mode): three rows of four, each a real rect
+        assert!(bad(r#"{"cardRects": [-8, 6.5, -9.5, 8.5]}"#) && bad(r#"{"cardRects": [[1, 0, 0, 1], [0, 1, 0, 1], [0, 1, 0, 1]]}"#));
+        assert!(!bad(r#"{"cardRects": [[-8, 6.5, -9.5, 8.5], [-5, 7, -9.3, -6], [-8, -4.3, 4.5, 8]]}"#));
+        assert!(g.get("combo-1.2.1").layout.as_ref().and_then(|l| l.card_rects).is_some());
         assert_eq!(g.get("").id, "pplus");
         assert_eq!(g.get("gone-9.9").id, "pplus");
     }
@@ -637,6 +641,62 @@ mod tests {
             let r = g.rules(vb, mode, &shared);
             assert!(r.rules.hazard_stages.is_empty(), "{mode:?}");
             assert!(!r.stages.contains(&0x09), "{mode:?}: Pirate Ship");
+        }
+        // The MK stage clause (board card, 2026-12-13): Ranked plays it, and its rules menu's DAMAGE
+        // GAUGE line is it; no other game has it.
+        assert!(ranked.rules.mk_stage_clause);
+        for mode in [Mode::Unranked, Mode::Direct, Mode::Twos] {
+            assert!(!g.rules(vb, mode, &shared).rules.mk_stage_clause, "{mode:?}");
+        }
+        assert_eq!(vb.layout.as_ref().and_then(|l| l.mk_clause), Some([1.0]));
+        for other in g.all().iter().filter(|o| o.id != vb.id) {
+            assert!(other.layout.as_ref().and_then(|l| l.mk_clause).is_none(), "{}", other.id);
+            assert!(!g.rules(other, Mode::Ranked, &shared).rules.mk_stage_clause, "{}", other.id);
+        }
+    }
+
+    /// Combo Mode 1.2.1: its files are in "ComboMode+/rsbe" and its codesets one folder up, in
+    /// "ComboMode+" (core's GameBuild CodeFolders), so the key is the file folder and the codesets
+    /// read there. Its stage select is the 49 stages of its three pages (14/14/21). Its legal
+    /// stages are its first page but The Pit 0x45 (a smaller Final Destination, banned): Unranked
+    /// and Direct play those 13. Ranked (and 2v2, a room's default) the first ten, five each
+    /// (the user's list, 2026-12-13: Final Destination a counterpick, the rest as P+'s): starters
+    /// Battlefield 0x01, Pokémon Stadium 3 0x14, Smashville 0x21, Yoshi's Island 0x0D, Wario Land
+    /// 0x41; counterpicks Final Destination (Melee) 0x02, Snowman's Land 0x40 (Dream Land's
+    /// layout, a P+ counterpick), Green Hill Zone 0x43, Delfino Plaza 0x03, Frigate Husk 0x42. Olimar 0x1A and Greninja 0x44 (RANDOM's extra
+    /// fighters, unfinished: they crash) do not play online. Every mode is 4 stocks, 8 minutes.
+    #[test]
+    fn combo_mode_reads_its_codesets_a_folder_up() {
+        let g = Games::default();
+        let shared = Rulesets::parse(crate::ruleset::DEFAULT_RULESETS).unwrap();
+        assert_eq!(g.resolve("ComboMode+/rsbe:1176eda1848df7dc6ecdc40b9e3abb03").unwrap().id, "combo-1.2.1");
+        assert_eq!(g.resolve("ComboMode+/rsbe:8ba7f4796a8ea25e189bae6bf45a381c").unwrap().id, "combo-1.2.1");
+        assert!(g.resolve("ComboMode+/rsbe:00000000000000000000000000000000").is_err());
+        let combo = g.get("combo-1.2.1");
+        assert!(combo.own_launcher);
+        assert_eq!(combo.stage_select.len(), 49);
+        assert_eq!(combo.starters.len(), 5);
+        for mode in [Mode::Ranked, Mode::Unranked, Mode::Direct, Mode::Twos] {
+            let r = g.rules(combo, mode, &shared);
+            assert!(r.stages.iter().all(|s| combo.stage_select.contains(s)), "{mode:?}");
+            assert!(r.rules.hazard_stages.is_empty(), "{mode:?}");
+        }
+        let ranked = g.rules(combo, Mode::Ranked, &shared);
+        let counterpicks: Vec<u16> = ranked.stages.iter().copied().filter(|s| !combo.starters.contains(s)).collect();
+        assert_eq!(combo.counterpicks, counterpicks);
+        assert_eq!(combo.starters, [0x01, 0x14, 0x21, 0x0D, 0x41]);
+        assert_eq!(counterpicks, [0x02, 0x40, 0x43, 0x03, 0x42]);
+        assert_eq!(g.rules(combo, Mode::Twos, &shared).stages, ranked.stages);
+        let casual = [0x01, 0x02, 0x14, 0x21, 0x0D, 0x40, 0x41, 0x43, 0x03, 0x42, 0x44, 0x46, 0x47];
+        for mode in [Mode::Unranked, Mode::Direct] {
+            assert_eq!(g.rules(combo, mode, &shared).stages, casual, "{mode:?}");
+        }
+        assert!(combo.stage_select.contains(&0x45) && !combo.starters.contains(&0x45), "The Pit");
+        assert_eq!(combo.banned_characters, vec![0x1A, 0x44]);
+        // 4 stocks, 8 minutes, as Project M plays (the user's, 2026-12-13).
+        for mode in [Mode::Ranked, Mode::Unranked, Mode::Direct, Mode::Twos] {
+            let r = g.rules(combo, mode, &shared).rules;
+            assert_eq!((r.stocks, r.time_minutes), (4, 8), "{mode:?}");
         }
     }
 

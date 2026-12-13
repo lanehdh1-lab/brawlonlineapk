@@ -114,6 +114,13 @@ online core Dolphin and EmissaryRecomp share):
   launcher for P+ and its v3.2 mods, REX's own `REX Netplay Launcher.elf` or Offline one for REX) and
   `<NAME>=<sha256>\n` for each of `NETPLAY.GCT`, `NETBOOST.GCT`, `RSBE01.GCT`, `BOOST.GCT` in that
   folder (`-` for a file that is not there).
+- **The codesets' folder (2026-12-12, Combo Mode).** The codesets are read from the first of the
+  folder and the folders above it that has any (`GameBuild CodeFolders`). Every build before kept
+  them in its file folder; Combo Mode 1.2.1 loads its files from `/ComboMode+/rsbe/` and keeps its
+  codesets (and `Source/`, its Code Menu add-ons) in `/ComboMode+/`. Its key is
+  `ComboMode+/rsbe:<hash of /ComboMode+/'s codesets>`. The launcher (`plus_family.ts codeFolders`,
+  EmissaryRecomp's `readNetplayCodeset`, the netplay Code Menu fix), `game_key.py`,
+  `mod_template.py` and the harness's recomp instances follow the same rule.
 
 `tools/gamecode/game_key.py CARD FOLDER BOOT_FILE` computes it from a card image; the launcher has
 the same function (`mods/plus_family.ts gameKey`); the three agree on a test vector.
@@ -301,6 +308,26 @@ launcher never starts a mod in one (section 4).
     SESSION rules), whose auto L-cancel was P+'s, off: Cobalt's matches had it on and its waiting
     room off. That set now takes the build's (`g_autoLCancelDefault`). LAYOUT grew from 0x108 to
     0x10C bytes; with an older Dolphin (or the recomp's core until its bump) the room stays off.
+  - `cardRects` (3 x [x0, x1, y0, y1]; 2026-12-12, Combo Mode): the hand's rects on a room's card
+    where the build's cards are not in P+'s row: the card (the host's A on another's opens,
+    closes or, held, kicks), its name plate (A sits out) and its team flag (A picks the next
+    team), each from the card's own place in the card's own units (hand units over its scale).
+    The plugin finds where each card is: its panel model's world matrix, less the offset the
+    plugin gave it (`room_css.cpp` `learnPlaces`), and moves the four areas to their slots across
+    and down from those places. Only where the places are not P+'s row (one height, 16 apart: every
+    build before Combo Mode) do the hit tests use these rects; P+'s card's are the plugin's
+    default. Combo Mode's two cards each side of its grid, at 0.861 of P+'s size, with its own
+    card art: [[-7.9, 6.4, -9.4, 8.6], [-5.1, 7.0, -9.35, -6.05], [-8.1, -4.3, 4.5, 8.0]] (the
+    harness's hand over its local card: Brawl's buttons there, and the card's art in screenshots).
+    LAYOUT grew from 0x10C to 0x13C bytes; with an older Dolphin the rects stay P+'s, scaled.
+  - `mkClause` ([1] on; 2026-12-13, vBrawl): the rules menu's DAMAGE GAUGE line (MORE RULES, set
+    rule +0xC) is the MK stage clause instead (`stage_switch.cpp` relabels the row "MK STAGE
+    CLAUSE", `rules_pages.cpp` its footer, `room_rules.cpp` edits and sends it as
+    `RoomRulesRequest.mkClause` +0x2F; SESSION `Special.mkClause` +0x28). The match itself plays
+    the gauge from `damageGauge` as before: the menu's line holds the clause only while the menu
+    is open, and its closing puts the gauge back. See "The MK stage clause" in
+    `docs/design/room-rules.md` §5. LAYOUT grew from 0x13C to 0x140 bytes; with an older Dolphin
+    the line stays DAMAGE GAUGE.
 - **Records.** `mm_matches.game` (`migrations/0054`; `0055` lets mm's own database role read it
   back with its recent matches after a restart) is the id, empty for P+. The match history
   carries it (`game`), the room list carries a mod room's id and name (`game`, `gameName`), and
@@ -360,6 +387,82 @@ Stage kinds as Cobalt's stage slots number them (launcher `common/game_stages.ts
   Luigi's Mansion, Final Destination / High Entia Tomb, Green Hill Zone / Dead Line, and Frigate
   Husk / Sectonia's Gem (Fountain of Dreams' slot `0x1F` with L held, which a list of kinds can't
   name).
+
+### Combo Mode 1.2.1 (board card, 2026-12-12)
+
+A combo mod of vanilla Brawl by djpvstv (vBrawl's maker) and OurBoyFoxy, built on P+ v3.2's code
+framework (P+Ex's SlotEx and BrawlEx, Code Menu add-ons, AsyncRSP, P+'s stage select): mm's
+`combo-1.2.1`, catalog `combo-mode`. Its files are in `ComboMode+/rsbe`, its codesets in
+`ComboMode+` (section 2), and it boots its own launchers ("Combo Mode Netplay Launcher.elf",
+"Combo Mode Offline Launcher.elf": `ownLauncher`; the netplay one loads `NETPLAY.GCT`, its D-pad
+choices at boot other folders' codesets). Its releases are on GitHub
+(ComboModeDevelopment/Combo-Mode-Releases), the files on MediaFire, which a launcher cannot fetch
+(Cloudflare): the store's copy is its source.
+
+- **Stages.** P+ v3.2's stage select with its own `SwitchFF.rss` (and `Switch00`-`02`, the same
+  pages): 49 kinds on three pages of 14/14/21, its default random switch the first page. Names are
+  from its stage name images (`game_stages.ts COMBO`). Its legal stages are its first page (rows of
+  4, 4, 4 and 2) but The Pit `0x45`, a smaller Final Destination, which no list has (the user's
+  list, 2026-12-13). Unranked and Direct (and a room's default's random draws, the netplay random
+  switch) play those 13. Ranked, 2v2 and a room's default play the first ten, leaving out Metal
+  Cavern `0x44` and the bottom row's Edo Town `0x46` and Bugaria Outskirts `0x47` (players asked for
+  that), five each, Final Destination a counterpick and the rest as P+'s are: starters
+  Battlefield `0x01`, Pokémon Stadium 3 `0x14` (P+'s Pokémon Stadium 2), Smashville `0x21`, Yoshi's
+  Island `0x0D` and Wario Land `0x41` (a walled stage, as P+'s Luigi's Mansion and Temple of Time);
+  counterpicks Final Destination (Melee) `0x02`, Snowman's Land `0x40` (Dream Land's layout, which
+  is its R alternate; a P+ counterpick), Green Hill Zone (P+) `0x43`, Delfino Plaza `0x03`, Frigate
+  Husk `0x42`. A room's default plays the casual 13 in its single games' random draws and the
+  Ranked ten in its sets (strikes, counterpicks) and when the loser picks from the list. Every mode
+  is 4 stocks, 8 minutes, as Project M (the user's, 2026-12-13).
+- **No auto L-cancel.** Its rules menu's MORE RULES has Brawl's SCORE DISPLAY and DAMAGE GAUGE where
+  P+'s has AUTO L-CANCEL and INPUT ASSIST (it has no P+ L-Cancel.asm), as vBrawl's
+  (`Build::lCancelRules`). Those two are rules of their own (the user's, 2026-12-13): `MatchRules`
+  `scoreDisplay` (default off) and `damageGauge` (default on), each written only when not Brawl's
+  default. A room's host switches them on the menu's lines; SESSION carries them in Special's
+  +0x26 / +0x27 (`hideDamage`: 1 hides the gauge; 0 from a core without them), ROOM_RULES' request
+  at its +0x2D, and `applyRules` puts them into set rule +0xB / +0xC. No auto L-cancel or input
+  assist is played or sent there. The launcher's ruleset editor and details show Score display
+  and Damage gauge instead of Auto L-cancel and Input assist for Combo and vBrawl
+  (`game_special.ts lCancelRules`; the website's ruleset page the same). An older Dolphin or
+  EmissaryRecomp core refuses rules that use either ("Update to play with these rules.").
+- **The LEGAL button** at the bottom right of its stage select is P+'s page button with Combo's
+  art: "LEGAL" with a tick on the first page, "NOT LEGAL" with a cross on the others. Anyone picks
+  shares the page as on P+ (`sss_cursors.cpp`: a turn turns the other players' pages, two turns at
+  once end on one; `test_room_anyone_picks.py::test_room_anyone_picks` passes on Combo).
+- **Hazards.** P+'s per-stage switch (no `layout.hazards`). Yoshi's Island, Green Hill Zone (P+) and
+  Dream Land (Snowman's Land's R alternate) load P+'s own hazard-switch modules
+  (`st_crayon_noshyguy_ht`, `st_greenhill_ht`, `st_dreamland64_ht`, the same files as P+'s); its
+  other stages are the disc's modules (or its own `st_stadium`, `st_starfox`, ...) and keep their
+  hazards whatever the switch says, as vBrawl's do.
+- **Its stage select** has its own "(X) STRIKE (Y) MUSIC ALT" legend (CornerInfo), so the plugin
+  draws no strike hint (a Ranked set played on it, 0 mismatches). Its icons take P+'s turn line's
+  place (the first row of its 14-stage pages covers it) and P+'s right card's (the right card
+  stood over the fourth icon of the middle row): the line is right of its title, above the icons
+  and left of its legend (`sssLine` [470, -418, 900, -458, 0.7]), and both cards are in the empty
+  left third, side by side at full size, as on vBrawl (`sssCards` [-31.6, 0, -16.4, 0, 0.92]).
+- **Its character select** has a tall grid in the middle and the four cards two each side of it
+  (P1 / P2 above P3 / P4), smaller than P+'s: a room moved every card along P+'s row, so a
+  joiner at P4 saw their own card over P2's and P1's player's over P3's, each state box with its
+  card. The plugin now finds the cards' places and moves them across and down; the host's A on a
+  card, A on a plate and the team flag are hit-tested by Combo's `cardRects` (section 3). A
+  choosing player's coin rests on their name plate there (Combo's own card art), so most of a
+  choosing player's name is under it until they are ready.
+- **Special Versus** is Brawl's own (`game_special.ts BRAWL_SPECIAL`, as vBrawl).
+- **Characters.** Its grid has 54 slots (Daisy, Geno, King K. Rool, Dark Samus, Kumatora, Mewtwo,
+  Incineroar, Lucina, Roy, Isabelle, Little Mac, PAC-MAN, Sub-Zero, Cloud, Sephiroth, Knuckles,
+  Shadow past P+'s). L held with X or Y steps a slot through its L-loads (SlotEx's table, its
+  `DLC.asm`): Dr. Mario, Fox (Melee), Ganon, Mage Ganondorf, King Dedede (Ultimate), Lucario
+  (Brawl) and (P+), Wolf (Ultimate), Snake (P+), Roy (Melee), Sheik and ZSS; Bowser's and Wario's
+  are Giga Bowser and Wario-Man, which play their slot online (banned as on every build, though its
+  web documentation lists Giga Bowser as a character of the mod). RANDOM with L+X / L+Y is Olimar,
+  Ven or Greninja, on no slot of the grid; Olimar (kind `0x1A`) and Greninja (`0x44`) are
+  unfinished and crash, so its entry bans them (`bannedCharacters` [26, 68]) and online RANDOM
+  steps to Ven alone (`docs/game-code.md`, "Combo Mode's characters"). A later Combo release whose
+  Olimar and Greninja work drops them from its own entry's list.
+- **The waiting room** is the disc's Online Training (its stage slot `0x37` names
+  `Training_Room.param`, `st_otrain.rel`), as vBrawl's: the room makes no second Sandbag.
+- **The Code Menu**: its `dnet.cmnu` has every line where `data.cmnu` has it, so its add-ons
+  (MECH_HUB and the rest) need no fix.
 
 ## 4. The launcher (main process)
 

@@ -156,7 +156,8 @@ constexpr u32 L_POTATO = 0xF0;
 // (the first four groups); 0xE4 with Ranked's stage select cards (2026-12-07), 0xF8 with the
 // room's lines' colour and column (2026-12-08), 0xFC with the build's hazards (2026-12-08), 0x108
 // with the stage select's "(X) STRIKE" place (2026-12-09), 0x10C with the build's auto L-cancel
-// before a match's rules (2026-12-10). A group is written only into a LAYOUT that holds it.
+// before a match's rules (2026-12-10), 0x13C with the hand's rects on a room's own-placed cards
+// (2026-12-12). A group is written only into a LAYOUT that holds it.
 constexpr u32 H_LAYOUT_OFF = 0x1C, H_LAYOUT_SIZE = 0x1E;
 constexpr u32 LAYOUT_SEQ = 0x00, LAYOUT_SET = 0x04, LAYOUT_VALUES = 0x08;
 constexpr u32 LAYOUT_MIN_SIZE = LAYOUT_VALUES + 4 * static_cast<u32>(GameBuild::Layout::SSS_CARDS_AT);
@@ -247,13 +248,16 @@ constexpr u32 S_SPECIAL = 0x2C0, SPX_ROWS = 0, SPX_BANS = 0x09, SPX_DSR = 0x0A,
 // v15 (Special's first reserved byte): SESSION asl's buttons above its byte (ppom.h
 // Special.aslHigh; Gprb::Session::AslWord). Not by the byte: SESSION has no room there.
 constexpr u32 SPX_ASL_HIGH = 0x25, S_ASL_HIGH = S_SPECIAL + SPX_ASL_HIGH;
+// Special's next reserved bytes (0 from a core without them): Brawl's score display and damage
+// gauge (MatchRules BrawlRulesBytes; ppom.h Special.scoreDisplay, hideDamage).
+constexpr u32 SPX_BRAWL_RULES = 0x26;
 // v9: ppom.h PortExtra per in-game port (Gprb::Session::PortExtra's first PX_V9 bytes).
 constexpr u32 S_EXTRA = 0x300;
 // v13: ppom.h RosterMore per in-game port (the rest of Gprb::Session::PortExtra).
 constexpr u32 S_MORE = 0x420;
 static_assert(SPX_ROWS + SPECIAL_RULES_SIZE <= SPX_BANS && SPX_STRIKES + SPX_MAX_STRIKES == SPX_ROOM_HP &&
               SPX_ROOM_HP + 8 <= SPX_ALTERNATES && SPX_ALTERNATES < SPX_ASL_HIGH &&
-              SPX_ASL_HIGH < SPECIAL_SIZE);
+              SPX_ASL_HIGH < SPX_BRAWL_RULES && SPX_BRAWL_RULES + BRAWL_RULES_SIZE <= SPECIAL_SIZE);
 static_assert(S_SPECIAL == SESSION_SIZE_V7 && S_SPECIAL + SPECIAL_SIZE == S_EXTRA &&
               S_EXTRA + 4 * PX_V9 == SESSION_SIZE_V9 && S_MORE == SESSION_SIZE_V9 &&
               S_MORE + 4 * PX_MORE == SESSION_SIZE);
@@ -1278,7 +1282,13 @@ Response RoomResponse(const Core::CPUThreadGuard& guard, u32 payload, u16 versio
     std::array<u8, SPECIAL_RULES_SIZE> sp{};
     for (u32 i = 0; i < SPECIAL_RULES_SIZE; ++i)
       sp[i] = R8(guard, payload + RR_RULES + RULES_SIZE + i);
-    r.rules = FromSessionBytes(b, version >= 9 ? &sp : nullptr);
+    // Then Brawl's score display and damage gauge, and the MK stage clause (BrawlRulesBytes'
+    // layout; 0 from a plugin without them, which zeroed the request's unused bytes: Brawl's
+    // defaults, no clause).
+    std::array<u8, BRAWL_RULES_SIZE> brawl{};
+    for (u32 i = 0; i < BRAWL_RULES_SIZE; ++i)
+      brawl[i] = R8(guard, payload + RR_RULES + RULES_SIZE + SPECIAL_RULES_SIZE + i);
+    r.rules = FromSessionBytes(b, version >= 9 ? &sp : nullptr, version >= 9 ? &brawl : nullptr);
     ok = r.rules.has_value();
     break;
   }
@@ -2048,7 +2058,8 @@ void PutLayout(const Core::CPUThreadGuard& guard, const Located& loc)
        {std::tuple<u32, size_t, size_t>{L::SSS_LINE, L::SSS_LINE_AT, 5}, {L::CARD_PLATES, L::CARD_PLATES_AT, 3},
         {L::CSS_BAR, L::CSS_BAR_AT, 14}, {L::CSS_BUTTONS, L::CSS_BUTTONS_AT, 28},
         {L::SSS_CARDS, L::SSS_CARDS_AT, 5}, {L::CSS_TEXT, L::CSS_TEXT_AT, 5}, {L::HAZARDS, L::HAZARDS_AT, 1},
-        {L::SSS_HINT, L::SSS_HINT_AT, 3}, {L::AUTO_L_CANCEL, L::AUTO_L_CANCEL_AT, 1}})
+        {L::SSS_HINT, L::SSS_HINT_AT, 3}, {L::AUTO_L_CANCEL, L::AUTO_L_CANCEL_AT, 1},
+        {L::CARD_RECTS, L::CARD_RECTS_AT, 12}, {L::MK_CLAUSE, L::MK_CLAUSE_AT, 1}})
   {
     if (!(layout.set & bit) || LAYOUT_VALUES + 4 * (at + count) > loc.layout_size)
       continue;
@@ -2289,6 +2300,8 @@ std::vector<u8> PlaybackSession(const std::vector<u8>& rec, u16 version)
       out[S_SPECIAL + SPX_ROWS + k] = rec[S_SPECIAL + SPX_ROWS + k] <= 2 ? rec[S_SPECIAL + SPX_ROWS + k] : 0;
     const u8 type = rec[S_SPECIAL + SPX_ROWS + 8];
     out[S_SPECIAL + SPX_ROWS + 8] = type >= 1 && type <= STAMINA_TYPES ? type : 1;
+    for (u32 k = 0; k < BRAWL_RULES_SIZE; ++k)
+      out[S_SPECIAL + SPX_BRAWL_RULES + k] = rec[S_SPECIAL + SPX_BRAWL_RULES + k] == 1 ? 1 : 0;
     for (int i = 0; i < SESSION_PLAYERS; ++i)
     {
       if (!out[S_PLAYERS + i * SP_SIZE + SP_PRESENT])
@@ -2915,6 +2928,8 @@ void SyncSession(const Core::CPUThreadGuard& guard, const Located& loc)
   {
     const auto special = SpecialBytes(rules);
     std::copy(special.begin(), special.end(), session.begin() + S_SPECIAL + SPX_ROWS);
+    const auto brawl = BrawlRulesBytes(rules);
+    std::copy(brawl.begin(), brawl.end(), session.begin() + S_SPECIAL + SPX_BRAWL_RULES);
     if (in_room && !party_session)
       PutRoomSpecial(session, room, lobby);
   }

@@ -78,6 +78,15 @@ pub fn parse_room_code(input: &str) -> Option<String> {
         .then_some(normalized)
 }
 
+/// [`parse_room_code`] of a code a player typed to join: an O or a 0 is the Q it was read as (bug
+/// report #643: SKQN typed as SKON was "Room not found" on every try), as codes have no vowels or
+/// digits. Not for input that may also be a player's name (pp-admin's targets): BOBS is no code.
+pub fn parse_typed_room_code(input: &str) -> Option<String> {
+    let fixed: String =
+        input.chars().map(|c| if matches!(c, 'O' | 'o' | '0' | 'Ｏ' | 'ｏ' | '０') { 'Q' } else { c }).collect();
+    parse_room_code(&fixed)
+}
+
 /// Decodes the room code a room game ticket carries in `search.connectCode`: the game's
 /// Shift-JIS keypad buffer (usually full width) or plain ASCII, trailing NULs stripped.
 pub fn decode_room_search_code(bytes: &[u8]) -> Option<String> {
@@ -90,7 +99,7 @@ pub fn decode_room_search_code(bytes: &[u8]) -> Option<String> {
     if had_errors {
         return None;
     }
-    parse_room_code(&decoded)
+    parse_typed_room_code(&decoded)
 }
 
 /// A random room code (the caller retries while it is taken).
@@ -1006,6 +1015,17 @@ pub struct Layout {
     /// matches' setting there too; without it the game code plays P+'s, off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_l_cancel: Option<[f32; 1]>,
+    /// The hand's rects on a room's card, where the build's cards are not in P+'s row (Combo
+    /// Mode's two beside each side of its grid; the game code finds where the cards are): the
+    /// card (an A on another's opens, closes or kicks), its name plate (sits out) and its team
+    /// flag, each x0, x1, y0, y1 from the card's place, in the card's own units. Without it,
+    /// P+'s card's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_rects: Option<[[f32; 4]; 3]>,
+    /// Whether the rules menu's DAMAGE GAUGE line is the MK stage clause (1; vBrawl's, the rules'
+    /// `mkStageClause`) or Brawl's damage gauge (0, or without it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mk_clause: Option<[f32; 1]>,
 }
 
 /// [`Layout::hazards`]: P+'s per-stage hazards (its stage select's Z on a stage).
@@ -1041,6 +1061,8 @@ impl Layout {
             && self.hazards.map_or(true, |[k]| k == 0.0 || k == 1.0)
             && self.sss_hint.as_ref().map_or(true, |v| ok(v) && v[2] > 0.0)
             && self.auto_l_cancel.map_or(true, |[k]| k == 0.0 || k == 1.0)
+            && self.card_rects.as_ref().map_or(true, |rows| rows.iter().all(|r| ok(r) && r[0] < r[1] && r[2] < r[3]))
+            && self.mk_clause.map_or(true, |[k]| k == 0.0 || k == 1.0)
     }
 }
 
@@ -1422,6 +1444,13 @@ mod tests {
         assert_eq!(parse_room_code("kfqb").as_deref(), Some("KFQB"));
         assert_eq!(parse_room_code(" KFQB ").as_deref(), Some("KFQB"));
         assert_eq!(parse_room_code("ＫＦＱＢ").as_deref(), Some("KFQB"));
+        // Typed to join, an O or a 0 is a Q (bug report #643); a name like BOBS is still no code.
+        assert_eq!(parse_room_code("SKON"), None);
+        assert_eq!(parse_typed_room_code("SKON").as_deref(), Some("SKQN"));
+        assert_eq!(parse_typed_room_code("sk0n").as_deref(), Some("SKQN"));
+        assert_eq!(parse_typed_room_code("ＳＫＯＮ").as_deref(), Some("SKQN"));
+        assert_eq!(parse_typed_room_code("SKAN"), None);
+        assert_eq!(decode_room_search_code(b"SKON\0\0").as_deref(), Some("SKQN"));
         for bad in ["", "KFQ", "KFQBB", "KAQB", "KYQB", "KF#B", "KF B", "1234"] {
             assert_eq!(parse_room_code(bad), None, "{bad:?}");
         }

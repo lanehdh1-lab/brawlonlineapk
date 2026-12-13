@@ -251,7 +251,8 @@
         "sssLine": [240, -408, 700, -448, 0.7],
         "cssBar": [-318, 330, 158, 378, -640, -395, 0, -905, -690, 95, -905, -720, 170, 1.0],
         "sssCards": [-31.6, 0, -16.4, 0, 0.92],
-        "cssText": [0, 0, 0, 1, 0.5]
+        "cssText": [0, 0, 0, 1, 0.5],
+        "mkClause": [1]
       },
       "modes": ["ranked", "direct", "unranked", "teams", "twos"],
       "stageSelect": [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 19, 20, 21, 22, 23, 24, 25, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51],
@@ -262,7 +263,7 @@
           "stages": [19, 25, 3, 14, 12, 1, 2, 33, 13, 46],
           "starters": [1, 2, 33, 13, 46],
           "items": 0,
-          "rules": {"style": "stock", "stocks": 3, "timeMinutes": 8, "pause": "hold", "hazards": true}
+          "rules": {"style": "stock", "stocks": 3, "timeMinutes": 8, "pause": "hold", "hazards": true, "mkStageClause": true}
         },
         "direct": {
           "stages": [1, 2, 33, 13, 46, 19, 25, 3, 14, 12, 20],
@@ -278,6 +279,49 @@
           "stages": [1, 2, 33, 13, 46, 19, 25, 3, 14, 12],
           "items": 0,
           "rules": {"style": "stock", "stocks": 3, "timeMinutes": 8, "pause": "hold", "hazards": true}
+        }
+      }
+    },
+    {
+      "id": "combo-1.2.1",
+      "name": "Combo Mode 1.2.1",
+      "onlineName": "Combo Mode Online",
+      "themeColor": "#00b471",
+      "catalogId": "combo-mode",
+      "folder": "ComboMode+/rsbe",
+      "codes": ["1176eda1848df7dc6ecdc40b9e3abb03", "8ba7f4796a8ea25e189bae6bf45a381c"],
+      "ownLauncher": true,
+      "bannedCharacters": [26, 68],
+      "layout": {
+        "sssLine": [470, -418, 900, -458, 0.7],
+        "sssCards": [-31.6, 0, -16.4, 0, 0.92],
+        "cardRects": [[-7.9, 6.4, -9.4, 8.6], [-5.1, 7.0, -9.35, -6.05], [-8.1, -4.3, 4.5, 8.0]]
+      },
+      "modes": ["ranked", "direct", "unranked", "teams", "twos"],
+      "stageSelect": [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 19, 20, 21, 22, 23, 24, 25, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 64, 65, 66, 67, 68, 69, 70, 71],
+      "starters": [1, 20, 33, 13, 65],
+      "counterpicks": [2, 64, 67, 3, 66],
+      "rulesets": {
+        "ranked": {
+          "stages": [2, 64, 67, 3, 66, 1, 20, 33, 13, 65],
+          "starters": [1, 20, 33, 13, 65],
+          "items": 0,
+          "rules": {"style": "stock", "stocks": 4, "timeMinutes": 8, "pause": "hold", "hazards": false}
+        },
+        "direct": {
+          "stages": [1, 2, 20, 33, 13, 64, 65, 67, 3, 66, 68, 70, 71],
+          "items": 0,
+          "rules": {"style": "stock", "stocks": 4, "timeMinutes": 8, "pause": "normal", "hazards": false}
+        },
+        "unranked": {
+          "stages": [1, 2, 20, 33, 13, 64, 65, 67, 3, 66, 68, 70, 71],
+          "items": 0,
+          "rules": {"style": "stock", "stocks": 4, "timeMinutes": 8, "pause": "hold", "hazards": false}
+        },
+        "twos": {
+          "stages": [2, 64, 67, 3, 66, 1, 20, 33, 13, 65],
+          "items": 0,
+          "rules": {"style": "stock", "stocks": 4, "timeMinutes": 8, "pause": "hold", "hazards": false}
         }
       }
     }

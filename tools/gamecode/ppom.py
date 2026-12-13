@@ -390,8 +390,8 @@ def read_build(c: HarnessClient, b: Block) -> dict | None:
 H_LAYOUT_OFF = 0x1C
 LAYOUT_GROUPS = (("sssLine", 1, 0, 5), ("cardPlates", 2, 5, 3), ("cssBar", 4, 8, 14), ("cssButtons", 8, 22, 28),
                  ("sssCards", 16, 50, 5), ("cssText", 32, 55, 5), ("hazards", 64, 60, 1), ("sssHint", 128, 61, 3),
-                 ("autoLCancel", 256, 64, 1))
-LAYOUT_VALUES = 65
+                 ("autoLCancel", 256, 64, 1), ("cardRects", 512, 65, 12), ("mkClause", 1024, 77, 1))
+LAYOUT_VALUES = 78
 LAYOUT_MIN_VALUES = 50   # (a plugin before sssCards; each group after it is there when the LAYOUT is big enough)
 
 
@@ -433,7 +433,7 @@ def write_layout(c: HarnessClient, b: Block, layout: dict, seq: int = 1) -> bool
         group = layout.get(name)
         if group is None or first + count > have:
             continue
-        flat = [x for row in group for x in row] if name == "cssButtons" else list(group)
+        flat = [x for row in group for x in row] if name in ("cssButtons", "cardRects") else list(group)
         assert len(flat) == count, (name, len(flat))
         c.write_mem(at + 8 + 4 * first, struct.pack(f">{count}f", *flat))
         bits |= bit
@@ -557,7 +557,11 @@ def read_special(d: bytes) -> dict:
     rows = {k: vals[d[i] - 1] for i, (k, vals) in enumerate(SPECIAL_ROWS) if d[i] in (1, 2)}
     return {"rows": list(d[0:8]), "special": rows, "stamina_type": d[8], "bans": d[9], "dsr": bool(d[0xA]),
             "strikes": list(d[0xC:0xC + d[0xB]]),
-            "room_hp": list(struct.unpack_from(">4H", d, 0x1C)), "alternates": bool(d[0x24])}
+            "room_hp": list(struct.unpack_from(">4H", d, 0x1C)), "alternates": bool(d[0x24]),
+            # Brawl's score display and damage gauge (vBrawl, Combo Mode: +0x26 1 on, +0x27 1 OFF)
+            "score_display": bool(d[0x26]), "damage_gauge": not d[0x27],
+            # the MK stage clause (vBrawl's DAMAGE GAUGE line: +0x28 1 on)
+            "mk_clause": bool(d[0x28])}
 
 
 def read_port_extra(d: bytes, more: bytes = b"") -> dict:

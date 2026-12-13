@@ -50,6 +50,9 @@ describe("rulesets", () => {
       hazardStages: [],
       autoLCancel: false,
       inputAssist: false,
+      scoreDisplay: false,
+      damageGauge: true,
+      mkStageClause: false,
       stockControl: false,
       special: {},
       staminaType: 1,
@@ -171,6 +174,22 @@ describe("rulesets", () => {
     expect(JSON.parse(rulesetToJson(sc)).rules.stockControl).toBe(true);
     expect(rulesetFromJson(rulesetToJson(sc))).toEqual(sc);
     expect(() => rulesetFromJson(`{"rules": {"stockControl": 1}}`)).toThrow("bad value");
+    // Brawl's score display and damage gauge (vBrawl, Combo Mode): written only when not Brawl's default, read back.
+    expect("scoreDisplay" in JSON.parse(text).rules || "damageGauge" in JSON.parse(text).rules).toBe(false);
+    const brawl = weekly({ rules: { ...defaultRuleset().rules, scoreDisplay: true, damageGauge: false } });
+    expect(JSON.parse(rulesetToJson(brawl)).rules).toMatchObject({ scoreDisplay: true, damageGauge: false });
+    expect(rulesetForServer(brawl).rules).toMatchObject({ scoreDisplay: true, damageGauge: false });
+    expect(rulesetFromJson(rulesetToJson(brawl))).toEqual(brawl);
+    expect("damageGauge" in rulesetForServer(weekly()).rules).toBe(false);
+    expect(() => rulesetFromJson(`{"rules": {"damageGauge": "off"}}`)).toThrow("bad value");
+    // The MK stage clause (vBrawl): written only when on, read back; a new vBrawl ruleset starts with it on.
+    expect("mkStageClause" in rulesetForServer(weekly()).rules).toBe(false);
+    const mk = weekly({ rules: { ...defaultRuleset().rules, mkStageClause: true } });
+    expect(rulesetForServer(mk).rules.mkStageClause).toBe(true);
+    expect(rulesetFromJson(rulesetToJson(mk))).toEqual(mk);
+    expect(() => rulesetFromJson(`{"rules": {"mkStageClause": 1}}`)).toThrow("bad value");
+    expect(newRuleset("vbrawl-v4").rules.mkStageClause).toBe(true);
+    expect(newRuleset("combo-1.2.1").rules.mkStageClause).toBe(false);
     // Alternate stages too: written only when on, read back.
     expect("alternateStages" in JSON.parse(text)).toBe(false);
     const alts = weekly({ alternateStages: true });

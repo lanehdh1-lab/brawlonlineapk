@@ -46,10 +46,10 @@ namespace PPOM {
     static_assert(sizeof(Build) == 0x6C && __builtin_offsetof(Build, charKinds) == 4 &&
                   __builtin_offsetof(Build, stageKinds) == 0x28 && __builtin_offsetof(Build, profile) == 0x48 &&
                   __builtin_offsetof(Header, buildOff) == 0x18 && sizeof(Header) == 0x24, "build");
-    static_assert(sizeof(Layout) == 0x10C && __builtin_offsetof(Layout, cssButtons) == 0x60 &&
+    static_assert(sizeof(Layout) == 0x140 && __builtin_offsetof(Layout, mkClause) == 0x13C && __builtin_offsetof(Layout, cssButtons) == 0x60 &&
                   __builtin_offsetof(Layout, sssCards) == 0xD0 && __builtin_offsetof(Layout, cssText) == 0xE4 &&
                   __builtin_offsetof(Layout, hazards) == 0xF8 && __builtin_offsetof(Layout, sssHint) == 0xFC &&
-                  __builtin_offsetof(Layout, autoLCancel) == 0x108 &&
+                  __builtin_offsetof(Layout, autoLCancel) == 0x108 && __builtin_offsetof(Layout, cardRects) == 0x10C &&
                   __builtin_offsetof(Header, layoutOff) == 0x1C, "layout");
     static_assert(sizeof(LockIn) == 0x0C, "lock-in");
     static_assert(sizeof(PortValues) == 0x3C, "port values");
@@ -68,9 +68,13 @@ namespace PPOM {
                   sizeof(RosterMore) == 0x88 && __builtin_offsetof(Session, more) == 0x420, "port extra");
     static_assert(sizeof(Special) == 0x40 && __builtin_offsetof(Special, bans) == 9 &&
                   __builtin_offsetof(Special, strikes) == 0x0C && __builtin_offsetof(Special, roomHp) == 0x1C &&
-                  __builtin_offsetof(Special, alternates) == 0x24 && __builtin_offsetof(Special, aslHigh) == 0x25, "special");
+                  __builtin_offsetof(Special, alternates) == 0x24 && __builtin_offsetof(Special, aslHigh) == 0x25 &&
+                  __builtin_offsetof(Special, scoreDisplay) == 0x26 && __builtin_offsetof(Special, hideDamage) == 0x27 &&
+                  __builtin_offsetof(Special, mkClause) == 0x28, "special");
     static_assert(__builtin_offsetof(Session, special) == 0x2C0 && __builtin_offsetof(Session, extra) == 0x300, "session special");
-    static_assert(sizeof(RoomFormatRequest) == 0x18 && __builtin_offsetof(RoomRulesRequest, special) == 0x24, "room format");
+    static_assert(sizeof(RoomFormatRequest) == 0x18 && __builtin_offsetof(RoomRulesRequest, special) == 0x24 &&
+                  __builtin_offsetof(RoomRulesRequest, scoreDisplay) == 0x2D &&
+                  __builtin_offsetof(RoomRulesRequest, mkClause) == 0x2F, "room format");
     static_assert(__builtin_offsetof(Local, lockPad) == 0x35, "lock pad");
     static_assert(sizeof(SessionPlayer) == 0x80, "session player");
     static_assert(sizeof(Session) == 0x640, "session");
