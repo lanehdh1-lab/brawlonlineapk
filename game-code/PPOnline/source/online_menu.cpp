@@ -4887,6 +4887,15 @@ namespace OnlineMenu {
             s.paired = queue >= 0 && launcherPaired();
             pairedChime();
             s_switchKind = queue >= 0 ? launcherKind() : -1;
+            // A paired Play on the menus is most often a game switch's, whose game came up from a
+            // snapshot (bug report #678: the name tag was gone after every switch). This plugin's
+            // state is then the snapshot maker's: signed out, its User folder's last tag (none),
+            // never on a CSS. Ask again, so the CSS (prepareCss, frames from now) starts with the
+            // tag of the last lock-in, the game before the switch's, where this save has it.
+            if (s.paired) {
+                s.tagChosen = false;
+                PPOM::post(PPOM::CMD_GET_ONLINE_STATUS, NULL, 0);
+            }
             s_directSeen = j;
             s_jumpPage = NULL;
             PPOM::g_block.debug.scratch[9] += 0x1000000;   // tests: launcher Direct invites / Plays taken
@@ -5240,9 +5249,22 @@ namespace OnlineMenu {
     // past STICK_SIDE (a fresh tilt: a stick that rests tilted takes nothing), on another
     // controller while the panel's is still makes that one the panel's, and the menus' (the next
     // CSS, after a match, is built for it). Only with the hand free (mode 0: not the tag list 7,
-    // the stock picker 5 or the keypad 8, which hold a pad of their own).
+    // the stock picker 5 or the keypad 8).
+    //
+    // The panel has a second copy of its pad (bug report #665, VERA#19 on EmissaryRecomp: in a
+    // room the tag list would not scroll until they unplugged their controller and plugged it in
+    // again; their GameCube controller was P3, P1 an XInput pad). area+4 is the panel's key
+    // repeat (fn_800B96E8 makes it with the pad, fn_800B9984 updates it each frame), and the tag
+    // list takes its buttons from it (at sel_char text+0x782C, 0x8068A0F0, the list's frame,
+    // text+0x18AC0, gets the sys pad of area+0x1DC with +4, +0xC and +0x14 replaced by the
+    // repeat's area+0xC..+0x14: its moves and its A). Brawl's own pad change (text+0x148E8,
+    // 0x806971AC) gives it the new pad with fn_800B9804(area+4, pad); writing area+0x1DC
+    // alone left it on the CSS's first pad, so the hand followed the GameCube controller and the
+    // tag list still read P1's. (Replugging made the GameCube controller P1.)
     static const u32 CSS_PAD_BUTTONS = 0x1F7F;   // D-pad, Z, R, L, A, B, X, Y, START
     static const u32 HAND_MODE = 0xA4;           // muSelCharHand::m_mode, 0 = the hand is free
+    typedef void (*KeyRepeatPadFn)(u8* repeat, u8 pad);
+    static const KeyRepeatPadFn keyRepeatPad = (KeyRepeatPadFn)0x800B9804;
     static u8 s_padTilted;                       // bit p: pad p's stick was tilted last frame
     static bool s_padTiltKnown;                  // s_padTilted is the last frame's (on this CSS)
 
@@ -5275,6 +5297,7 @@ namespace OnlineMenu {
             if (p == pad || *(volatile const s8*)(st + 0x38) == -1) continue;
             if (!(*(volatile const u32*)(st + 0xC) & CSS_PAD_BUTTONS) && !(fresh & (1 << p))) continue;
             *(int*)(area + 0x1DC) = p;
+            keyRepeatPad(area + 4, (u8)p);
             u8* rule = setRule();
             if (rule) *(s32*)(rule + 0x24) = p;
             return;
@@ -5689,6 +5712,9 @@ namespace Text {
         {"muMenuMain", "quick fight with someone", "Play a specific person."},
         {"muMenuMain", "quick brawl with someone", "Play a specific person."},
         {"muMenuMain", "Form a team with someone", "Join a room with its code."},
+        // main menu PLAY ONLINE where the line is Brawl's own (Combo Mode: "Play different
+        // modes while connected to Nintendo WFC.")
+        {"muMenuMain", "Play different modes while connected", "Compete against online opponents."},
     };
 
     const char* overrideFor(MuMsg* msg, u32 window, u32 line, const void* msbin, u32 caller)

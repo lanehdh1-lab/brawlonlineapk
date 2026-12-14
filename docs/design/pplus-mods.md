@@ -403,7 +403,15 @@ choices at boot other folders' codesets). Its releases are on GitHub
   pages): 49 kinds on three pages of 14/14/21, its default random switch the first page. Names are
   from its stage name images (`game_stages.ts COMBO`). Its legal stages are its first page (rows of
   4, 4, 4 and 2) but The Pit `0x45`, a smaller Final Destination, which no list has (the user's
-  list, 2026-12-13). Unranked and Direct (and a room's default's random draws, the netplay random
+  list, 2026-12-13). The Pit is not played online at all (board card, 2026-12-13): our copy of the
+  card takes it off the first page of `SwitchFF.rss` and of its presets `Switch00`-`02` (the game
+  loads a preset's page table with its switch; `game_stages.ts HIDDEN`, `netplay_stages.ts
+  withoutStages`: the page table without its slot, the stages after it one place on with their
+  random switch bits), so the netplay boot's stage select (online, and offline play there) shows 13
+  on page 1, which Combo's own `MenSelmapPos_TopN` lays out as rows of 3, 4, 4 and 2. mm's
+  `stageSelect` leaves it out (no ruleset of Combo may name it) and the Rulesets page does not offer
+  it; its name and icon stay for a recording. A host whose launcher is older still has it, and a
+  machine whose stage select lacks it refuses a session on it (`StageLegal::selectableKind`). Unranked and Direct (and a room's default's random draws, the netplay random
   switch) play those 13. Ranked, 2v2 and a room's default play the first ten, leaving out Metal
   Cavern `0x44` and the bottom row's Edo Town `0x46` and Bugaria Outskirts `0x47` (players asked for
   that), five each, Final Destination a counterpick and the rest as P+'s are: starters
@@ -447,6 +455,10 @@ choices at boot other folders' codesets). Its releases are on GitHub
   card, A on a plate and the team flag are hit-tested by Combo's `cardRects` (section 3). A
   choosing player's coin rests on their name plate there (Combo's own card art), so most of a
   choosing player's name is under it until they are ready.
+- **Its main menu took PLAY ONLINE off** (shrunk to a speck under the frame's corner, no cursor
+  link to it), so once a player backed out of the ONLINE page there was no way back in but a new
+  boot. The plugin puts it back at the bottom right, right of DATA, with Brawl's own art and the
+  cursor's links to it (`docs/game-code.md`, "The main menu's PLAY ONLINE on Combo Mode").
 - **Special Versus** is Brawl's own (`game_special.ts BRAWL_SPECIAL`, as vBrawl).
 - **Characters.** Its grid has 54 slots (Daisy, Geno, King K. Rool, Dark Samus, Kumatora, Mewtwo,
   Incineroar, Lucina, Roy, Isabelle, Little Mac, PAC-MAN, Sub-Zero, Cloud, Sephiroth, Knuckles,
@@ -459,6 +471,16 @@ choices at boot other folders' codesets). Its releases are on GitHub
   unfinished and crash, so its entry bans them (`bannedCharacters` [26, 68]) and online RANDOM
   steps to Ven alone (`docs/game-code.md`, "Combo Mode's characters"). A later Combo release whose
   Olimar and Greninja work drops them from its own entry's list.
+- **Its solo Pokémon shared one module** (bug report #679, 2026-12-13). Combo has P+'s "Solo
+  Pokemon Trainer Pokemon" and P+'s three Pokémon modules on its card, but not P+'s module names
+  (its `PokeTrainer.asm` lacks them) and no BrawlEx FighterConfig for kinds `0x1D`-`0x1F` (REX
+  and Cobalt name the files there), so Charizard, Squirtle and Ivysaur all loaded `ft_poke.rel`.
+  Two of them in a match shared it in the overlay heap of the slot that loaded first; when that
+  player picked another fighter while the other Pokémon stayed loaded, the new module did not fit
+  ("gfModule::create Error : Can't Alloc Heap Buffer", PPCHalt: EmissaryRecomp closed, Dolphin
+  froze; offline and online alike). The plugin gives each Pokémon P+'s name for its own module
+  in the table the fighter loader reads (`Build::soloPokemonModules`, `docs/game-code.md`,
+  "Combo Mode's solo Pokémon modules"); `test_solo_pokemon_modules.py` on P+ and Combo.
 - **The waiting room** is the disc's Online Training (its stage slot `0x37` names
   `Training_Room.param`, `st_otrain.rel`), as vBrawl's: the room makes no second Sandbag.
 - **The Code Menu**: its `dnet.cmnu` has every line where `data.cmnu` has it, so its add-ons
