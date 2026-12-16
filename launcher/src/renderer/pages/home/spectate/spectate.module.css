@@ -5,6 +5,9 @@
   padding: 20px;
   box-sizing: border-box;
   overflow: hidden auto;
+
+  /* The list keeps its rows in view itself (KeepRowsInView): Chromium's own anchoring would move them twice. */
+  overflow-anchor: none;
 }
 
 /* Wider than 1200px the columns would drift apart: the list stays 1200px wide, centered. Clipped 10px out from its
@@ -93,6 +96,19 @@
   flex-direction: column;
   gap: 4px;
   align-self: start;
+}
+
+/* A row out of the page's view is neither laid out nor painted (a ~58px placeholder, its last size once it has been
+   shown). With every row painted, a new game's pulse (.fresh, about one a second at ~250 live games) painted the whole
+   list each frame. */
+.list > li:not(.more) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 58px;
+}
+
+/* After the rows shown, while more are left out (useRowsShown): scrolled near, it adds the next ones. */
+.more {
+  height: 1px;
 }
 
 .row {

@@ -1771,6 +1771,29 @@ player's and where the first came from, and whether our packets were marked. Tes
 each other 3.04 s in; one drops: it hears the other but gets no pongs, so it unmarks; nothing
 arrives: the new 20 s line). Whole-machine sessions (Other Games) are unchanged.
 
+**A player whose datagrams come is not dropped for silence; the barrier's burst goes unmarked
+(bug report #731, 2026-12-15).** The same two players as #336 and #574 (Linux host on a 4G router in
+Australia, Windows joiner on a UK mobile network, 360-380 ms, both on the recomp with both fixes):
+game 1 of a room played, then 10 of the next 13 games ended at the barrier "nothing from P2 for 7191 ms" with
+nothing at all from the joiner, which had dropped the host 7.2 s after the host's (or its own)
+barrier. In the 4 that started, the joiner took 2.6-4.7 s to get the host's barrier message (13
+pieces) whole, where one round trip would do. Two changes:
+- The session's silence check drops a player only when nothing at all came from it for the timeout,
+  not when no message came whole: its pieces and pings show it is there. It logs once "no whole
+  message from P<n> for <ms> ms, but <k> datagrams from it ...: still waiting on it", and "P<n>'s
+  messages come whole again". The barrier and the joiner's wait for the host's setup still give up
+  after 60 s.
+- A state message over four small pieces (`BULK_STATE_SIZE`, in practice the host's at the
+  barrier, over 1 Mbit/s) goes unmarked (`SetStateBulk`), as a whole-machine session's machine image
+  does; the mark comes back when it is small again (not after `CheckMarking`). Likely, not proven:
+  2-player matches that never started a game went from 7.4 % to 11.0 % for Linux hosts (DSCP 46)
+  after the mark shipped (2026-11-19), 6.3 % to 5.8 % for Windows hosts, 10.8 % to 10.4 % for macOS.
+Tested: netsim spikes take `min_size` (only datagrams that large are hit);
+`test_a_player_whose_messages_come_whole_late_is_not_dropped` drops every datagram of 500 bytes or
+more for 12 s from game 1's stage pick. Before: the joiner logs "nothing from P1 ... 138 of them
+pieces ... unfinished: 1 of 13 pieces" and the host then the report's line; after: both wait and the
+match runs.
+
 ## Display lists are preprocessed once (2026-11-17)
 
 **Why.** With the deterministic GPU thread (gameplay sessions, replays and spectating, whole-machine sessions) the CPU thread preprocesses every command before the GPU thread runs it, so that what the game can see of the GPU (PE tokens, draw done, the GPU's time) happens at the same emulated time on every machine. For a display list that is two jobs: copy the list into the aux FIFO (the GPU thread runs the copy, since guest memory can change before it gets there) and parse every command in it. A P+ pass that draws calls 611 display lists, 320 KiB (Final Destination, Mario and Marth), nearly all the same models and materials as the pass before; hidden re-run passes (above) call none. Before this change (main at 83fc6b35) this preprocessing was ~12% of the CPU thread at rollback distance 2 (perf, FD replay), about 170 us of every pass that draws, and every frame's shown pass draws.
@@ -1858,6 +1881,24 @@ What is left is the test's own edge: the counter steps at the frames' rate, so w
 **Verification** (scratch DolphinNoGUI `run/bin/b486`: HEAD's objects from `dolphin/build/lobby` with this `GameplaySession.cpp`; base `run/bin/b486-base`):
 - `harness/tests/test_online_start_hotkeys.py`, now parametrized by the holder's port (the holder is picked by port after connecting, not by who searched first): P1 holding, 0 mismatches on 376 confirmed frames, replay played with no checksum mismatch (740 frames); P2 holding, 0 mismatches on 379, replay 752 frames. P2's smash is ice and P1's fire on both screens and in the replay (`run/artifacts/game-bridge/start-hotkeys-p2/`, `run/artifacts/replays/start-hotkeys-p2/`).
 - Mixed builds, P2 holding: base build as either player, no `kept until` on either machine (P2 fire, as before), 0 mismatches on 378 and 390 confirmed frames.
+
+## Entrance hotkeys pressed during the countdown (bug report #696, 2026-12-14)
+
+**Report.** ZAH#200, launcher 0.2.48, Windows 10: Samus never started in ice mode at the start of Unranked games. Their four Unranked Samus games (all as P2) logged `at the barrier (P2 ..., holding 0x0000`; their one Ranked Samus game that evening, a set's game 2 entered from the character select, logged `holding 0x0002` and `countdown buttons 0x0000 0x0002 0x0000 0x0000, kept until game frame 140`.
+
+**Cause.** Online, the countdown took only the buttons held when the match appeared (Phase 27). In Unranked that moment comes without warning: game 1 loads straight from the waiting room when the search finds someone (the match was on screen 1.6 s later), and later games load the moment the opponent locks in (they had waited 8 s on the character select, where the D-pad is quick chat's). Offline the entrance reads the hotkey well after the match appears. Measured offline (P+ v3.2.1, Samus on Final Destination, harness frame stepping from a savestate, D-pad right held on one game frame only, her ice colour read from her fighter's memory): each entrance reads it on exactly one game frame, 28 after it enters: 30, 60, 90 and 120 for P1-P4 of a 4-player game, 30 and 120 for a 1v1's P1 and P2. The countdown's "3" shows from about frame 40, "2" from about 95, "1" from about 155, GO at 214. So offline a 1v1's P2 can press the side taunt as late as the "2" and still get ice mode; online nothing pressed after the match appeared counted, for any port. `start_frame` cannot move below the loads (the 4-player reads at 60 and 90 are before them, Phase 21), so the countdown has to take the input itself.
+
+**Change** (`GameplaySession.cpp`, "Countdown input"):
+- Every machine samples its player's digital buttons (as `SampleHold`) at each countdown frame for the frame `cd_ahead` later and sends its samples to everyone (`"t":"cd"` control messages, runs of equal values from `cd_from`, each message carrying all of them so a lost one is replaced). `cd_ahead` is the slowest round trip at the barrier in frames plus 2 (3-30; 150 ms when unknown); `cd_from` is `cd_ahead` + 3.
+- The host fixes every port's buttons of a frame once it has every player's (a player who left: what it sent, then none) and sends that list in its own messages. Every machine runs a countdown frame only with the host's buttons for it, waiting on the host when they are late (`CountdownWait`, logged when it takes 50 ms or more; 10 s without them ends the game; an emulation pause or stop skips the pass and waits again on the next, as at the barriers). A port's countdown buttons are its barrier hold ORed with these, so holding through the load works as before.
+- The last countdown frame's buttons are kept into the match up to game frame 140 with the holds (`CountdownInputAfter`, applied to each pass's input before it runs and is recorded): a 1v1's P2 reads at frame 120, the session's first, whose input is the input delay's.
+- Mixed builds: each player's state says `cdl`, and the host turns this on (`cd_ahead` with the holds) only when every player's does and keeps the holds after the countdown. Otherwise the countdown is as before; the setup hash and `NETCODE_VERSION` do not change.
+- Replays: `BeginReplay` moved from the barrier to the start barrier, where the countdown's buttons are all known; `SETP` has them as `cd` (`from`, and runs per port). `SIM_VERSION` 5 for a game where any was pressed (older builds refuse it, with "Play anyway"); a game where nobody pressed any is still written as 4. Playback runs the countdown with them.
+- Log lines: `countdown buttons ..., kept until game frame 140, live from game frame N (M frames ahead)`, and at the start barrier `countdown input: P1 0x0002@40 0x0000@152, P2 none (waited ...)`.
+
+**For players.** The side taunt now counts from the stage select (held through the load) or pressed once the match is on screen, as offline, up to a few frames (the round trip) before the entrance reads it: in a 1v1, P1's entrance reads it about half a second in, before the "3" shows (so P1 still has to be holding by then, offline too), P2's during the "2".
+
+**Verification.** `harness/tests/test_online_start_hotkeys.py::test_samus_starts_in_ice_mode_online`: a Direct 1v1, Samus against Samus, the side taunt held by P1 or P2 either from the stage select through the load (`load`) or only during the countdown (`countdown`: pressed once the session is in its countdown, at game frame 10 for P1 and 60 for P2, let go at 150). Each case checks the countdown input logged on both machines, the holder's Samus in her ice colour and the other in fire on both machines, a forward smash each, 0 confirmed-checksum mismatches, and the replay played back without a desync. All four cases passed with `run/bin/b696` (a private NoGUI build of this tree): P1 countdown (pressed at game frame 18, `P1 0x0002@24`, 511 frames compared), P2 countdown (pressed at 63, `P2 0x0002@68`), P1 load and P2 load (`0x0002@6`). The first build of this ended a session when the harness paused the emulation to read memory mid-countdown (`waited 4.9 ms and never came`); a pause now skips the pass. Not tested: 3-4 players, a real network's round trip, a game with an older build on one side (the fallback), EmissaryRecomp (it gets this with its next core build).
 
 ## The last-stock song no longer goes silent (bug report #505, 2026-12-08)
 
