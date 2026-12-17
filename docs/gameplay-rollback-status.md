@@ -835,7 +835,7 @@ Dolphin `rollback-fixes`, `bd9ba09eb6`. Build used: `run/bin/gpudet-fix` (`bd9ba
 
 **Symptom.** Client 0.1.28, Unranked over the internet, dual core, D3D11: two games in a row froze within seconds of the start (2026-10-08). The host's log: `session running (host; dual core true, deterministic GPU thread false)`, then `GFX FIFO: Unknown Opcode (0xcc)`; the CPU thread kept running JIT code while the video thread waited for work. The peer's side ended with the peer gone.
 
-**Cause.** The dual-core design (this document's definitions, `docs/rollback-fixes-status.md` round 3) needs `GPUDeterminismMode = fake-completion`. It came only from P+'s `GameSettings/ID-Project+ Netplay Launcher.ini`, which the harness template has and installs do not: the launcher takes only the SD card, the launcher DOLs and `Sys/NetplaySave` from P+'s release (`launcher/src/dolphin/install/pplus_release.ts`), and the Dolphin bundle ships `Sys/` only. The netplay layer's override (`NetPlayConfigLoader`) does not apply to gameplay sessions, which start in-game long after boot chose the mode. So every install ran "auto", i.e. off.
+**Cause.** The dual-core design (this document's definitions, `docs/rollback-fixes-status.md` round 3) needs `GPUDeterminismMode = fake-completion`. It came only from P+'s `GameSettings/ID-Project+ Netplay Launcher.ini`, which the harness template has and installs do not: the launcher takes only the SD card, the launcher DOLs and `Sys/NetplaySave` from P+'s release (`launcher/src-tauri/crates/dolphin_install/src/pplus_release.rs`), and the Dolphin bundle ships `Sys/` only. The netplay layer's override (`NetPlayConfigLoader`) does not apply to gameplay sessions, which start in-game long after boot chose the mode. So every install ran "auto", i.e. off.
 
 **Fix (`bd9ba09eb6`).** The fork's default is `fake-completion`. A session that still runs dual core without the deterministic GPU thread (an explicit `none`/`auto`) logs an error. `gprb_session.py` takes `--gpu <mode>|unset` (`unset` removes the key from the template's INIs, as on an install) and `--video`.
 
@@ -1793,6 +1793,26 @@ Tested: netsim spikes take `min_size` (only datagrams that large are hit);
 more for 12 s from game 1's stage pick. Before: the joiner logs "nothing from P1 ... 138 of them
 pieces ... unfinished: 1 of 13 pieces" and the host then the report's line; after: both wait and the
 match runs.
+
+**The mark also goes off after a long wait for the other player (bug report #770, 2026-12-16).**
+LG#954 (Windows 10, wired, AT&T, a new account) never finished a game: every Unranked game, against
+opponents on Dolphin and on the recomp who played everyone else, crawled through the countdown at a
+few frames a second (waits of 0.3-5.6 s for the host's countdown buttons, GekkoNet's handshake 2 s
+and 13 s where it takes about 0.3) until the player closed the window; a later try on the recomp also
+ended within half a minute. The lobby's messages and pings came at once (the peer heard 40-80 ms into the session),
+so `CheckMarking` kept the mark; the round trip went from about 100 ms at the connect to 1.4 s by the
+barrier once the session's traffic grew. Other peer-to-peer games played fine on that line. A queue or
+policer for CS7 that passes a trickle and holds back or drops the rest fits; it is not proven. Now a
+wait of 0.5 s (`UNMARK_WAIT_MS`) for the countdown's buttons (`CountdownWait`) or for the match's
+inputs (`RunFrame`'s wait on the peer) unmarks the session's packets for the rest of the session,
+logged "waited 500 ms for the countdown's buttons for game frame N: our packets go unmarked ...".
+Each side unmarks on its own wait, so both directions lose the mark. In 261 countdowns of 15 other
+players' logs (bug reports #738-#768), 2 waits reached 0.5 s. A countdown wait of 0.5 s or more now
+also logs the frames the agreed list and our own reach, and per player its own list's frame, its
+longest silence, the datagrams both ways in the wait and the round trip, so the next report shows
+which way the buttons stalled. Test knob `PPR_GPRB_TEST_DROP_MARKED=2`: marked packets are dropped
+only from the countdown on. Tested: `test_direct_on_a_network_that_drops_marked_packets_from_the_countdown`
+(both games pass the 3 s check, unmark on their first long countdown wait, and the match runs).
 
 ## Display lists are preprocessed once (2026-11-17)
 

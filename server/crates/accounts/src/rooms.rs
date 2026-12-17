@@ -66,6 +66,20 @@ impl MmStatusSource {
         Ok(tokio::time::timeout(FETCH_TIMEOUT, self.live_http.get(url).send()).await??)
     }
 
+    /// Tells mm that `uid` accepted a launcher invite to the P+ room `code` (`POST /room-invite`
+    /// on its status listener): they may join it while it is invite only (`docs/design/rooms.md`
+    /// §1.5).
+    pub async fn allow_invited(&self, code: &str, uid: uuid::Uuid) -> anyhow::Result<()> {
+        let base = self.url.strip_suffix("/status").unwrap_or(&self.url);
+        self.http
+            .post(format!("{base}/room-invite"))
+            .json(&serde_json::json!({"code": code, "uid": uid}))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
     pub async fn get(&self) -> anyhow::Result<MmStatus> {
         let mut cache = self.cache.lock().await;
         if let Some((at, s)) = cache.as_ref() {
@@ -269,8 +283,10 @@ pub async fn feed(state: &AppState) -> anyhow::Result<()> {
 
 /// `GET /v1/mod-rooms/{code}`: the Brawl Mods room with this exact code, private ones too
 /// (`{code, build: {hash, name}, hostName, players, open}`), so a launcher joining by code starts
-/// the room's game; 404 `unknown_room`. Session auth, the same limit as `GET /v1/rooms`. Only a
-/// player who has the code learns the room's game.
+/// the room's game; 404 `unknown_room`, or 404 `pplus_room` when the code is a P+ room's (bug report #767:
+/// P+ room codes typed in Other Games' room code box were "Room not found."; a launcher that knows the
+/// error joins it as a P+ room, an older one shows the same message as before). Session auth, the same
+/// limit as `GET /v1/rooms`. Only a player who has the code learns the room's game.
 pub async fn mod_room(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -291,12 +307,20 @@ pub async fn mod_room(
             "The matchmaking server is not answering. Try again later.",
         )
     })?;
+    if is_pplus_room(&status, &code) {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "pplus_room", "Room not found."));
+    }
     status
         .mod_room_index
         .into_iter()
         .find(|r| r.code == code)
         .map(Json)
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "unknown_room", "Room not found."))
+}
+
+/// A live P+ room has this code (private ones too: mm's member lists; a 2v2 party is no room).
+fn is_pplus_room(s: &MmStatus, code: &str) -> bool {
+    s.members.iter().any(|m| !m.twos && m.code == code) || s.rooms.iter().any(|r| r.code == code)
 }
 
 /// The room `uid` is in, from mm's internal member lists.
@@ -368,4 +392,28 @@ pub async fn set_room_name(
         slur_filter::recheck_room_name(&state, user.uid, req.kind, n.clone());
     }
     Ok(Json(RoomNameView { kind: req.kind, name }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bug report #767: a P+ room's code (private too) is told apart from a code no room has; a 2v2
+    /// party's code is no P+ room.
+    #[test]
+    fn a_pplus_rooms_code_is_known_as_one() {
+        let member = |code: &str, twos: bool| {
+            serde_json::json!({"uid": "u", "code": code, "players": 1, "openSlots": 2, "mode": "1v1",
+                "status": "waiting", "joinable": true, "twos": twos})
+        };
+        let status: MmStatus = serde_json::from_value(serde_json::json!({
+            "online": 3, "updatedAt": "2026-12-16T23:56:00Z",
+            "rooms": [],
+            "members": [member("ZCCS", false), member("TWQS", true)],
+        }))
+        .unwrap();
+        assert!(is_pplus_room(&status, "ZCCS"));
+        assert!(!is_pplus_room(&status, "TWQS"));
+        assert!(!is_pplus_room(&status, "JDJN"));
+    }
 }

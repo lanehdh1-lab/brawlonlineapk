@@ -2162,12 +2162,22 @@ namespace OnlineMenu {
     {
         return queueCss() && s.gamesCount > 1 && !searchMatched() && !CodeEntry::active();
     }
+    static int roomVisibility(const PPOM::Session& se);
+    // In an invite-only room (rooms.md §1.5): the top window shows nothing.
+    static bool inInviteOnlyRoom()
+    {
+        const PPOM::Session& se = PPOM::g_block.session;
+        return roomCss() && (se.roomFlags & PPOM::RF_IN) && PPOM::g_block.local.room == PPOM::RP_IN &&
+               roomVisibility(se) == 3;
+    }
     static const char* ownText()
     {
         if (roomCss()) {
             // The room's code where Direct shows the player's own: "KFQB Public" / "KFQB Private"
-            // (rooms.md #5, #17). Not in a room: the player's own connect code, as Direct.
+            // (rooms.md #5, #17). An invite-only room (rooms.md §1.5): nothing, its code lets nobody
+            // in. Not in a room: the player's own connect code, as Direct.
             const PPOM::Session& se = PPOM::g_block.session;
+            if (inInviteOnlyRoom()) return "";
             if ((se.roomFlags & PPOM::RF_IN) && PPOM::g_block.local.room == PPOM::RP_IN) {
                 int n = 0;
                 for (int i = 0; i < 4; i++) {
@@ -2244,7 +2254,15 @@ namespace OnlineMenu {
             printCssStatus();
         }
         const char* text = ownText();
-        if (!s.cssMsg || !text[0]) return;
+        if (!s.cssMsg) return;
+        if (!text[0]) {
+            // The room became invite only: its code goes (other empty texts keep what is shown).
+            if (s.ownShown && s.ownPrinted[0] && inInviteOnlyRoom()) {
+                s.cssMsg->printf(OWN_WINDOW, "%s", " ");
+                s.ownPrinted[0] = 0;
+            }
+            return;
+        }
         if (s.ownShown) {
             if (ownLook(ownWindow(), text) || strcmp(text, s.ownPrinted) != 0) {
                 s.cssMsg->printf(OWN_WINDOW, "%s", text);
@@ -3958,12 +3976,15 @@ namespace OnlineMenu {
     // "team set"): which of the character's costumes of the team's colour (tickRoom).
     static int s_teamShade = 0;
 
-    // The room's PUBLIC / FRIENDS / PRIVATE as ROOM_PUBLIC takes it: 1 public, 2 friends only (listed
-    // to the friends of its players, docs/design/friends.md), 0 private.
+    // The room's PUBLIC / FRIENDS / INVITE / PRIVATE as ROOM_PUBLIC takes it: 1 public, 2 friends
+    // only (listed to the friends of its players, docs/design/friends.md), 3 invite only (joinable
+    // only through a launcher invite, rooms.md §1.5: RF_PUBLIC and RF_FRIENDS together), 0 private.
     static int roomVisibility(const PPOM::Session& se)
     {
-        if (se.roomFlags & PPOM::RF_PUBLIC) return 1;
-        return (se.roomFlags & PPOM::RF_FRIENDS) ? 2 : 0;
+        const bool pub = (se.roomFlags & PPOM::RF_PUBLIC) != 0, friends = (se.roomFlags & PPOM::RF_FRIENDS) != 0;
+        if (pub && friends) return 3;
+        if (pub) return 1;
+        return friends ? 2 : 0;
     }
 
     static int roomTeamsKind(const PPOM::Session& se)
@@ -4448,8 +4469,9 @@ namespace OnlineMenu {
             }
             if (RulesButton::pressed()) RoomRules::open(!waiting);   // host edits, others view; End set
             if (publicSwitch && host) {
-                // PUBLIC, then FRIENDS, then PRIVATE, then PUBLIC again (Sarah's board, 2026-11-14).
-                static const u8 NEXT[3] = {1, 2, 0};   // by roomVisibility: private, public, friends
+                // PUBLIC, then FRIENDS, then INVITE, then PRIVATE, then PUBLIC again (Sarah's board,
+                // 2026-11-14; INVITE 2026-12-17).
+                static const u8 NEXT[4] = {1, 2, 3, 0};   // by roomVisibility: private, public, friends, invite
                 postRoom(PPOM::ROOM_PUBLIC, NEXT[roomVisibility(se)], 0, NULL);
                 playSE(1);
             }

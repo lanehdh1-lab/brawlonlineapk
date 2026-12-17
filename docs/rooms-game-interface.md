@@ -84,7 +84,8 @@ enum RoomOp {
     ROOM_LEAVE = 3,    // leave the room (hold B: to the menus)
     ROOM_SLOT = 4,     // host: arg = in-game port 0-3, arg2 = 1 open / 0 close (close occupied = kick)
     ROOM_TEAMS = 5,    // host: arg = 0 off, 1 Teams on (rainbow), 2 Teams on in the teams' costumes
-    ROOM_PUBLIC = 6,   // host: arg = 1 public, 0 private
+    ROOM_PUBLIC = 6,   // host: arg = 1 public, 0 private, 2 friends only, 3 invite only (SESSION
+                       // roomFlags RF_PUBLIC | RF_FRIENDS; docs/design/rooms.md §1.5)
     ROOM_TEAM = 7,     // arg = this player's colour 0 red, 1 blue, 2 green
     ROOM_RULES = 8,    // v6, host: RoomRulesRequest {op, pad[3], Rules} (SESSION's layout);
                        // Dolphin checks every value (FromSessionBytes) and sends room-rules
@@ -133,7 +134,7 @@ A request the server refuses changes nothing and turns the line red with the ser
 
 Dolphin also counts as busy whatever it knows itself (a search, a session, a room start), whatever `screen` says. `screen` also fills `game-status.json` for the launcher.
 
-**EmissaryRecomp's update (2026-11-26, `docs/design/brawl-recompiled.md` §16).** In a recomp that mm told of a newer release (`emissary-update`, `docs/rooms-protocol.md`), `game-status.json` carries `"emissaryUpdate": {"version": "v0.7.2", "requested": null}`; `requested` becomes the time (ISO) the player pressed Update Now in the game's "Update Available" box, which shows only while `state` is `idle`. The launcher reads it (`dolphin/emissary/update_watch.ts`). Dolphin never writes it.
+**EmissaryRecomp's update (2026-11-26, `docs/design/brawl-recompiled.md` §16).** In a recomp that mm told of a newer release (`emissary-update`, `docs/rooms-protocol.md`), `game-status.json` carries `"emissaryUpdate": {"version": "v0.7.2", "requested": null}`; `requested` becomes the time (ISO) the player pressed Update Now in the game's "Update Available" box, which shows only while `state` is `idle`. The launcher reads it (`launcher/src-tauri/crates/emissary/src/update_watch.rs`). Dolphin never writes it.
 
 ---
 

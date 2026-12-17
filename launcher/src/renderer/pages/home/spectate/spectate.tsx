@@ -8,6 +8,7 @@ import { useLibrary } from "@/lib/home_games/use_library";
 import { useLocalStorage } from "@/lib/hooks/use_local_storage";
 import { useLoginModal } from "@/lib/hooks/use_login_modal";
 import { useToasts } from "@/lib/hooks/use_toasts";
+import { MultiviewDragContext, useMultiviewDrag, useMultiviewState } from "@/lib/spectate/use_multiview";
 import { useLiveGames, useSpectateState } from "@/lib/spectate/use_spectate";
 import { ensureWatchGame } from "@/lib/spectate/watch_game";
 import { useTwitchLink, useTwitchStreams } from "@/lib/twitch/use_twitch";
@@ -35,6 +36,8 @@ export const Spectate = React.memo(function Spectate() {
   const { showError } = useToasts();
   const { modsService } = useServices();
   const watching = useSpectateState();
+  const multiview = useMultiviewState();
+  const drag = useMultiviewDrag(uid, multiview.open);
   const [autoPlay, setAutoPlay] = useLocalStorage(AUTO_PLAY_STORAGE_KEY, false);
   const [sort, setSort] = useLocalStorage<LiveSort>(SORT_STORAGE_KEY, "newest");
   const [twitchCollapsed, setTwitchCollapsed] = useLocalStorage(TWITCH_COLLAPSED_STORAGE_KEY, false);
@@ -53,14 +56,14 @@ export const Spectate = React.memo(function Spectate() {
     };
   }, [library.items, library.coversUrl]);
 
-  // The main process keeps Auto play for the stream's end (also when this tab isn't showing).
+  // The app keeps Auto play for the stream's end (also when this tab isn't showing).
   useEffect(() => {
-    void window.electron.spectate.setAutoPlay(autoPlay);
+    void window.launcher.spectate.setAutoPlay(autoPlay);
   }, [autoPlay]);
   // And the games the games filter picked, the only ones Auto play picks from (as the filter, every game again when the
   // tab opens).
   const onPickedGamesChange = useCallback((games: readonly string[]) => {
-    void window.electron.spectate.setAutoPlayGames(games);
+    void window.launcher.spectate.setAutoPlayGames(games);
   }, []);
 
   const watch = async (game: LiveGameEntry) => {
@@ -73,7 +76,7 @@ export const Spectate = React.memo(function Spectate() {
       if (!(await ensureWatchGame(modsService, game.build))) {
         return;
       }
-      const result = await window.electron.spectate.watch(uid, game.id);
+      const result = await window.launcher.spectate.watch(uid, game.id);
       if (!result.ok) {
         showError(Messages.cantWatch(result.message));
         void query.refetch();
@@ -104,31 +107,35 @@ export const Spectate = React.memo(function Spectate() {
 
   return (
     <div className={styles.page}>
-      <SpectateView
-        showFeatured={true}
-        state={state}
-        uid={uid}
-        watching={watching}
-        startingId={startingId}
-        autoPlay={autoPlay}
-        onAutoPlayChange={setAutoPlay}
-        onPickedGamesChange={onPickedGamesChange}
-        onWatch={onWatch}
-        onRetry={() => void query.refetch()}
-        onLogIn={openLogin}
-        freshIds={freshIds}
-        sort={sort === "elo" ? "elo" : "newest"}
-        onSortChange={setSort}
-        streams={streams}
-        twitchAction={
-          twitch?.available && !twitch.linked ? (
-            <TwitchConnectButton variant="text" className={twitchStyles.rowConnect} />
-          ) : null
-        }
-        twitchCollapsed={twitchCollapsed}
-        onTwitchCollapsedChange={setTwitchCollapsed}
-        gameArt={gameArt}
-      />
+      <MultiviewDragContext.Provider value={drag}>
+        <SpectateView
+          showFeatured={true}
+          state={state}
+          uid={uid}
+          watching={watching}
+          startingId={startingId}
+          autoPlay={autoPlay}
+          onAutoPlayChange={setAutoPlay}
+          onPickedGamesChange={onPickedGamesChange}
+          onWatch={onWatch}
+          onRetry={() => void query.refetch()}
+          onLogIn={openLogin}
+          freshIds={freshIds}
+          sort={sort === "elo" ? "elo" : "newest"}
+          onSortChange={setSort}
+          streams={streams}
+          twitchAction={
+            twitch?.available && !twitch.linked ? (
+              <TwitchConnectButton variant="text" className={twitchStyles.rowConnect} />
+            ) : null
+          }
+          twitchCollapsed={twitchCollapsed}
+          onTwitchCollapsedChange={setTwitchCollapsed}
+          gameArt={gameArt}
+          multiviewOpen={multiview.open}
+          onOpenMultiview={() => void window.launcher.spectate.openMultiview()}
+        />
+      </MultiviewDragContext.Provider>
     </div>
   );
 });

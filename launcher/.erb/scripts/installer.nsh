@@ -30,7 +30,8 @@ var StartMenuShortcutCheckbox
 ; elevated copy for a per-machine install, the old version's uninstaller). A silent update showed and
 ; wrote nothing, so one that failed left only "Auto-update FAILED" in the launcher's log (bug report
 ; #280: five updates in a row came back on the old version, cause unknown). The launcher copies this
-; file into its log when it comes back on the old version (app_updater.ts, INSTALLER_LOG_FILE).
+; file into its log when it comes back on the old version (src-tauri/crates/main/src/app_updater.rs,
+; installer_log_file).
 !define UPDATE_LOG "$TEMP\${PRODUCT_NAME} update.log"
 !ifdef BUILD_UNINSTALLER
   !define UPDATE_LOG_WHO "uninstaller"
@@ -122,9 +123,9 @@ var StartMenuShortcutCheckbox
 ; folder next to it, which is then left in place.
 !define KEEP_DIR_SUFFIX ".kept-by-update"
 
-; Sets VAR to 1 if NAME, a top-level entry of the install folder, is one the launcher ships (Electron's
-; files, electron-builder's uninstaller), else 0. Any .dll, .pak, .bin or .dat counts as the launcher's,
-; so files a later Electron adds are not kept across updates.
+; Sets VAR to 1 if NAME, a top-level entry of the install folder, is one a launcher version ships (its
+; program, electron-builder's uninstaller, and the Chromium files earlier versions installed), else 0.
+; Any .dll, .pak, .bin or .dat counts as the launcher's, so such files are never kept across updates.
 !macro isLauncherEntry NAME VAR
   StrCpy ${VAR} 0
   StrCpy $R9 "${NAME}" "" -4
@@ -144,7 +145,7 @@ var StartMenuShortcutCheckbox
   ${EndIf}
 !macroend
 
-; The folder of the launcher that started the update (app_updater.ts UPDATE_DIR_ENV). electron-builder's
+; The folder of the launcher that started the update (app_updater.rs UPDATE_DIR_ENV). electron-builder's
 ; installer updates the folder the registry names, so a launcher folder the player copied or moved
 ; to another drive ran each update into the old folder, which then opened instead: "When changing
 ; folders the project is auto redownloading in the old folder" (bug report #359). An update started
@@ -378,11 +379,11 @@ var StartMenuShortcutCheckbox
 !macroend
 
 ; Writes the launcher's processes that are running to the update's log, one line each: its PID, what
-; it is (main for the launcher itself, else Electron's process type: gpu-process, renderer,
-; utility, crashpad-handler), its parent's PID, when it started and the file it runs. Windows hides
-; the command line and the file of a process run as administrator (or by another user): that one
-; says unreadable. A PID that changes between the lines of killLauncherLogged and these is a
-; launcher started again; one that stays is one that does not end.
+; it is (main for the launcher itself, else the process type its command line's --type= gives:
+; gpu-process, renderer, utility, crashpad-handler), its parent's PID, when it started and the file
+; it runs. Windows hides the command line and the file of a process run as administrator (or by
+; another user): that one says unreadable. A PID that changes between the lines of
+; killLauncherLogged and these is a launcher started again; one that stays is one that does not end.
 !macro logLaunchers
   Push $0
   Push $1
@@ -635,6 +636,49 @@ var StartMenuShortcutCheckbox
   ClearErrors
 !macroend
 
+; Has the taskbar fetch the icon of each pin of the launcher again (a pin whose shortcut opens
+; $INSTDIR's exe). An update replaces the exe, and the pin was left showing a blank white page
+; instead of the launcher's icon, through restarts of the launcher, until Explorer restarted
+; (Sarah's taskbar after the update to 0.2.49; the pin's target, icon and AppUserModelID were all
+; right). SHChangeNotify for the exe or the pin alone, SHCNE_ASSOCCHANGED and ie4uinit -show left
+; it blank; saving the pin's shortcut again (the same bytes) with SHCNE_UPDATEITEM + SHCNF_FLUSH on
+; it brought the icon back at once. Uses $0-$7 and the error flag.
+!define TASKBAR_PINS "Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
+!macro refreshTaskbarPins
+  ; $APPDATA is the all-users folder in an install for all users; the pins are the user's.
+  ReadEnvStr $5 APPDATA
+  StrCpy $5 "$5\${TASKBAR_PINS}"
+  ClearErrors
+  FindFirst $6 $7 "$5\*.lnk"
+  ${DoWhile} $7 != ""
+    System::Call "ole32::CoCreateInstance(g '{00021401-0000-0000-C000-000000000046}', p 0, i 1, g '{000214F9-0000-0000-C000-000000000046}', *p .r1) i .r0"
+    ${If} $0 = 0
+      ; IShellLinkW -> IPersistFile
+      System::Call "$1->0(g '{0000010b-0000-0000-C000-000000000046}', *p .r2) i .r0"
+      ${If} $0 = 0
+        ; IPersistFile::Load(path, STGM_READWRITE), then IShellLinkW::GetPath
+        System::Call "$2->5(w '$5\$7', i 2) i .r0"
+        ${If} $0 = 0
+          System::Call "$1->3(w .r3, i ${NSIS_MAX_STRLEN}, p 0, i 0) i .r0"
+          ${If} $0 = 0
+          ${AndIf} $3 == "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+            ; IPersistFile::Save(NULL, TRUE)
+            System::Call "$2->6(p 0, i 1) i .r4"
+            ; SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSH
+            System::Call "Shell32::SHChangeNotify(i 0x2000, i 0x1005, w '$5\$7', p 0)"
+            !insertmacro updateLog "refreshed the taskbar pin $7 (save: $4)"
+          ${EndIf}
+        ${EndIf}
+        System::Call "$2->2()"
+      ${EndIf}
+      System::Call "$1->2()"
+    ${EndIf}
+    FindNext $6 $7
+  ${Loop}
+  FindClose $6
+  ClearErrors
+!macroend
+
 ; Sets $R0 to 1 when a GameCube adapter (057E:0337) this PC has seen already runs on WinUSB, else 0.
 ; Windows keeps the Enum key of an adapter that is unplugged now.
 !macro gcAdapterHasWinUSB
@@ -717,6 +761,7 @@ var StartMenuShortcutCheckbox
     ${EndIf}
   ${EndIf}
   System::Call 'Shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'
+  !insertmacro refreshTaskbarPins
 !macroend
 
 ; electron-builder's check of the old version's uninstall (handleUninstallResult), plus: when an

@@ -392,6 +392,12 @@ pub enum Input {
     /// [`Engine::set_emissary_release`], and a new version is told to the running recomps older
     /// than it (`emissary-update`).
     EmissaryRelease(crate::versions::EmissaryRelease),
+    /// accounts: a launcher invite to the P+ room `code` was accepted by `uid`, who may now join it
+    /// while it is invite only ([`RoomBook::allow_invited`], `docs/design/rooms.md` §1.5).
+    RoomInviteAccepted {
+        code: String,
+        uid: Uuid,
+    },
     /// The answer to [`Output::FetchRuleset`].
     RulesetFetched(RulesetFetch, Result<Option<(String, common::rules::Ruleset)>, String>),
     /// The answer to [`Output::FetchRulesetList`].
@@ -1628,6 +1634,9 @@ impl Engine {
             }
             Input::MatchesRestored(rows) => self.on_matches_restored(now, rows, &mut out),
             Input::EmissaryRelease(release) => self.on_emissary_release(release, &mut out),
+            Input::RoomInviteAccepted { code, uid } => {
+                self.rooms.allow_invited(&code, uid);
+            }
             Input::RulesetFetched(f, result) => self.rooms.ruleset_fetched(f, result, &mut out),
             Input::RulesetListFetched { conn, result } => match result {
                 Ok(rulesets) => Self::send(
@@ -8090,12 +8099,13 @@ mod tests {
         h.add(&b);
         h.connect(1, 1);
         h.connect(2, 2);
-        // REX's Metal Mario (games.json `bannedCharacters`); Cobalt bans nothing more.
+        // REX's Metal Mario and Cobalt's L-loads and hidden fighters (games.json `bannedCharacters`).
         let out = h.hello_of(1, &a, "rex_:747b3fc31200c2aea36293fa91b2c657");
         assert_eq!(sent(&out, 1)[0]["game"], json!("rex-0.5"));
         assert_eq!(sent(&out, 1)[0]["bannedCharacters"], json!([161]));
         let out = h.hello_of(2, &b, COBALT);
-        assert!(sent(&out, 2)[0].get("bannedCharacters").is_none());
+        let cobalt = json!([71, 73, 74, 75, 76, 84, 90, 94, 96, 97, 106, 113, 122, 123, 124]);
+        assert_eq!(sent(&out, 2)[0]["bannedCharacters"], cobalt);
     }
 
     #[test]
