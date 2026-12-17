@@ -1,5 +1,6 @@
 import type { GameRef } from "./game_stages";
 import { isPPlus } from "./game_stages";
+import { tablesOf } from "./games_table";
 
 /**
  * Character IDs in our replays (Brawl's gmCharacterKind, as the replay's INFO and the online
@@ -151,5 +152,5 @@ export function gameCharacterStock(game: GameRef, kind: number): string | null {
   if (kind < FIRST_EX_KIND || isPPlus(game)) {
     return characterStockKeys[kind] ?? null;
   }
-  return (game && EX_FIGHTERS[game]?.[kind]) ?? null;
+  return (game && EX_FIGHTERS[tablesOf(game)]?.[kind]) ?? null;
 }

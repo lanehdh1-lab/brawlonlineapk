@@ -1,4 +1,4 @@
-import catalog from "../../../server/config/games.json";
+import { catalogGames, tablesOf } from "./games_table";
 import { buildName, PPLUS_ONLINE_GAME } from "./online_games";
 import type { StageInfo } from "./stages";
 import { PPLUS_STAGES } from "./stages";
@@ -405,6 +405,7 @@ const TABLES: Record<string, readonly StageInfo[]> = {
   [PPLUS_ONLINE_GAME]: PPLUS_STAGES,
   "pex-1.8": PPLUS_STAGES,
   "cobalt-1.34": rows(COBALT),
+  // (Cobalt 1.35.2 and later releases that kept them: `tables` in mm's table)
   "cobalt-1.35": rows(COBALT_1_35),
   "rex-0.5": rows(REX),
   "rex-raturdays-1.2.0": rows(RATURDAYS),
@@ -465,7 +466,8 @@ export function gameStagePages(game: GameRef): number[][] | null {
  */
 export type GameRef = string | null | undefined;
 
-const tableOf = (game: GameRef) => (game === null ? undefined : game || PPLUS_ONLINE_GAME);
+// (a release that takes another's tables: its entry's `tables` in mm's table)
+const tableOf = (game: GameRef) => (game === null ? undefined : game ? tablesOf(game) : PPLUS_ONLINE_GAME);
 
 /** A game's stages in its stage select's order; none for a game whose stage select is not known. */
 export function gameStages(game: GameRef): readonly StageInfo[] {
@@ -522,7 +524,7 @@ export function gameHazards(game: GameRef): number {
   if (!game || isPPlus(game)) {
     return HAZARDS_PER_STAGE;
   }
-  const g = (catalog.games as CatalogGame[]).find((x) => x.id === game);
+  const g = catalogGames<CatalogGame>().find((x) => x.id === game);
   return g?.layout?.hazards?.[0] ?? HAZARDS_PER_STAGE;
 }
 
@@ -534,7 +536,7 @@ export function gameAutoLCancel(game: GameRef): boolean {
   if (!game || isPPlus(game)) {
     return false;
   }
-  const g = (catalog.games as CatalogGame[]).find((x) => x.id === game);
+  const g = catalogGames<CatalogGame>().find((x) => x.id === game);
   return (g?.rulesets?.ranked ?? g?.rulesets?.direct)?.rules?.autoLCancel ?? false;
 }
 
@@ -554,7 +556,9 @@ export function gameOfBuild(gameBuild: string | null | undefined): string | null
     return PPLUS_ONLINE_GAME;
   }
   const code = gameBuild.slice(at + 1);
-  const games = (catalog.games as CatalogGame[]).slice(1).filter((g) => g.folder === folder);
+  const games = catalogGames<CatalogGame>()
+    .slice(1)
+    .filter((g) => g.folder === folder);
   const listed = games.find((g) => g.codes?.includes(code));
   if (listed) {
     return listed.id;
@@ -584,7 +588,7 @@ export function gameFilterOf(games: readonly string[]): {
   builds: string[];
   folders: string[];
 } {
-  const all = (catalog.games as CatalogGame[]).slice(1);
+  const all = catalogGames<CatalogGame>().slice(1);
   const mods = all.filter((g) => games.includes(g.id));
   return {
     type: "game",
@@ -603,7 +607,7 @@ export function gameCasualStages(game: GameRef): number[] | null {
   if (!game || isPPlus(game)) {
     return null;
   }
-  const g = (catalog.games as CatalogGame[]).find((x) => x.id === game);
+  const g = catalogGames<CatalogGame>().find((x) => x.id === game);
   const list = g?.rulesets?.unranked?.stages ??
     g?.rulesets?.direct?.stages ?? [...(g?.starters ?? []), ...(g?.counterpicks ?? [])];
   return list.length ? [...list] : null;
@@ -622,7 +626,7 @@ export function gameCompetitiveLists(
   if (!game || isPPlus(game)) {
     return null;
   }
-  const g = (catalog.games as CatalogGame[]).find((x) => x.id === game);
+  const g = catalogGames<CatalogGame>().find((x) => x.id === game);
   if (!g?.starters?.length) {
     return null;
   }

@@ -417,6 +417,7 @@ fn tables() -> &'static [Game] {
             game(PPLUS_ONLINE_GAME, PPLUS_STAGES.to_vec(), None, vec![]),
             game("pex-1.8", PPLUS_STAGES.to_vec(), None, vec![]),
             game("cobalt-1.34", rows(COBALT.iter().copied()), Some(&[21, 21, 19]), vec![]),
+            // (Cobalt 1.35.2 and later releases that kept them: `tables` in mm's table)
             game("cobalt-1.35", cobalt_1_35, Some(&COBALT_1_35_PAGES.map(<[u32]>::len)), cobalt_1_35_off),
             game("rex-0.5", rows(REX.iter().copied()), Some(&[37, 37, 37]), vec![]),
             game("rex-raturdays-1.2.0", rows(RATURDAYS.iter().copied()), Some(&[10, 10]), vec![]),
@@ -481,7 +482,8 @@ fn table_of(game: GameRef<'_>) -> Option<&str> {
     match game {
         GameRef::Unknown => None,
         GameRef::Absent | GameRef::Id("") => Some(PPLUS_ONLINE_GAME),
-        GameRef::Id(id) => Some(id),
+        // (a release that takes another's tables: its entry's `tables`)
+        GameRef::Id(id) => Some(games_catalog::tables_of(id)),
     }
 }
 

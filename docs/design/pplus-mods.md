@@ -328,6 +328,14 @@ launcher never starts a mod in one (section 4).
     is open, and its closing puts the gauge back. See "The MK stage clause" in
     `docs/design/room-rules.md` §5. LAYOUT grew from 0x13C to 0x140 bytes; with an older Dolphin
     the line stays DAMAGE GAUGE.
+  - `finalSmashGuard` ([1] on; 2026-12-17, Combo Mode): a fighter without a Final Smash (the
+    game's Final work flag 0x12000006 off) is kept from going from a taunt (status 0x10C / 0x10D)
+    to 0x116, its Final Smash status (`final_smash.cpp`, which wraps changeStatusRequest). Combo
+    Mode 1.2.1's Marth's up taunt goes to 0x116 on B. Only on that entry: other movesets use 0x116
+    as an action of their own (bug report #784: Cobalt's Sora lands from his air down special
+    through it; Cloud's air down special and Kazuya's side special go to it as well). LAYOUT grew
+    from 0x140 to 0x144 bytes; with an older Dolphin, or a Dolphin that has not heard from mm, the
+    guard is off.
 - **Records.** `mm_matches.game` (`migrations/0054`; `0055` lets mm's own database role read it
   back with its recent matches after a restart) is the id, empty for P+. The match history
   carries it (`game`), the room list carries a mod room's id and name (`game`, `gameName`), and
@@ -355,9 +363,18 @@ Cobalt a BrawlEx kind is its CSS id and fighter id (`pf/BrawlEx/FighterXX.dat`, 
 `0x47` royspecial, `0x49` hector, `0x4A` metalsonic, `0x4B` godzilla, `0x4C` falcospecial, `0x54`
 marisa, `0x5A` shulk, `0x5E` daisy, `0x60` knucklesc (its FighterConfig is on the card but its
 fighter folder is not, so it crashes), `0x61` ikeu, `0x6A` swordganon, `0x71` palutena, `0x7A`
-wolfspecial, `0x7B` terry, `0x7C` drmario. Kirby's L-load, Knuckle Joe (`0x5F`), is not on the
-list and still plays (`test_cobalt_l_loads_lock_in_with_l_held`). An old Dolphin or recomp core
-that does not pass the list on to the game plays them as before.
+wolfspecial, `0x7B` terry, `0x7C` drmario. An old Dolphin or recomp core that does not pass the
+list on to the game plays them as before.
+
+Cobalt 1.35.2 (2026-12-17) bans one more, `0x5C` fierce: its card dropped `pf/fighter/fierce/` but
+kept its FighterConfig, and two slots (CSS ids `0x3F` and `0x7D`) still load it with L held
+(`Source/ProjectM/CSS.asm`'s Shield Rewrite Data), so it would crash as knucklesc does.
+
+Bug report #785 (2026-12-17) bans Kirby's L-load as well, `0x5F` kjoe (Knuckle Joe), in both
+Cobalt entries; it had been left playable. With it every L-load in Cobalt's table is banned online
+but Ice Climbers' solo Popo (`0x37`, online on no build): Wario's (`0x35`) is Wario-Man.
+`test_cobalt_l_loads_lock_in_with_l_held` checks that no other L-load is locked in and that
+Kirby, Bowser and Mario with L held play themselves.
 
 ### Cobalt's stages (the user's Ranked list, 2026-12-10)
 

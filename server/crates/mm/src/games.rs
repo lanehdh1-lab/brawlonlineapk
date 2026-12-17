@@ -7,7 +7,8 @@
 //! characters, stages and code differ. So mm pairs tickets and admits to a room only within one
 //! build, and each build has its own stage lists.
 //!
-//! `config/games.json` (or `MM_GAMES_FILE`) lists them. The first entry is the default, P+: a
+//! `config/games.json` (or `MM_GAMES_FILE`; or a newer table published with `pp-admin games publish`, which mm reads
+//! every 30 s and plays from then on: [`crate::server`]) lists them. The first entry is the default, P+: a
 //! game that names no build is P+ (every build before the field), and so is any codeset in P+'s
 //! folder (players' own P+ codesets played before this, at their own risk, and still do). A mod
 //! must be listed with the exact hashes of its release: a new release of a mod plays once its
@@ -137,17 +138,31 @@ pub struct Game {
     /// ratings, tiers and leaderboard (`mm_matches.ladder`, `ratings.game`). None: its own id.
     #[serde(default)]
     pub ladder: Option<String>,
+    /// The launcher's: the release whose launcher tables it uses (its stage select's names, pages and icons, its
+    /// fighters, its Special Versus words, its netplay stage select's file), by id. A new release of a mod whose card
+    /// kept them names the older one, so the launcher plays it from this table alone, with no launcher release
+    /// (docs/design/mod-releases.md section 11). None: its own id's. mm does not use it.
+    #[serde(default)]
+    pub tables: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GamesFile {
+    /// Which table is newer: mm plays a published table (`pp-admin games publish`) only when its version is higher
+    /// than its own file's, so a deploy of a newer file wins over an older published one. Raised with every change.
+    #[serde(default)]
+    version: u64,
     games: Vec<Game>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Games {
     games: Vec<Game>,
+    version: u64,
+    /// The file as it was read: the status listener's `GET /games`, which accounts serves launchers
+    /// (`GET /v1/games`), so a launcher reads the table mm plays.
+    json: std::sync::Arc<str>,
 }
 
 /// A key no entry has: the folder it names (for the log), or the key when it has none.
@@ -215,7 +230,27 @@ impl Games {
             );
             Self::check_stage_select(g)?;
         }
-        Ok(Games { games: file.games })
+        for g in &file.games {
+            if let Some(t) = &g.tables {
+                let to = file.games.iter().find(|o| &o.id == t);
+                anyhow::ensure!(
+                    t != &g.id && t != &file.games[0].id && to.is_some_and(|o| o.tables.is_none()),
+                    "{}: tables {t:?} is not another mod's id (one with its own tables)",
+                    g.id
+                );
+            }
+        }
+        Ok(Games { games: file.games, version: file.version, json: json.into() })
+    }
+
+    /// The table's `version` (0: none).
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The table as mm read it (JSON): what launchers get (`GET /games` on the status listener).
+    pub fn json(&self) -> std::sync::Arc<str> {
+        self.json.clone()
     }
 
     /// An entry's `stageSelect` (none: nothing to check): every stage of its own lists is on it,
@@ -368,7 +403,7 @@ impl Games {
 mod tests {
     use super::*;
 
-    const COBALT: &str = "Cobalt:ddf5a650825fa98d7a81d83351f091aa";
+    const COBALT: &str = "Cobalt:ebd84436bb4cfa166beb80d998d6f602";
 
     #[test]
     fn the_default_file_has_pplus_and_the_three_mods() {
@@ -379,14 +414,22 @@ mod tests {
         assert_eq!(g.resolve("Project+:bc298983bc1e2e55afc2156e77069341").unwrap().id, "pplus");
         assert_eq!(g.resolve("Project+:00000000000000000000000000000000").unwrap().id, "pplus");
         // The mods by their exact keys: the netplay and the offline launcher's.
-        assert_eq!(g.resolve(COBALT).unwrap().id, "cobalt-1.35");
-        assert_eq!(g.resolve("Cobalt:76f206408cd31b2404112978161fe302").unwrap().id, "cobalt-1.35");
+        assert_eq!(g.resolve(COBALT).unwrap().id, "cobalt-1.35.2");
+        assert_eq!(g.resolve("Cobalt:87845816f72b1a5c3dd1c9f816c3bcff").unwrap().id, "cobalt-1.35.2");
         // Cobalt 1.34 is retired: its keys are an unknown build's, its entry kept for its replays, and 1.35
         // plays on its ladder.
         assert_eq!(g.resolve("Cobalt:fe22b89a8cf4cdaac89bc39227111c9f"), Err(UnknownGame("Cobalt".into())));
         assert_eq!(g.resolve("Cobalt:ee8a6422b0cd2077861a51574b09e742"), Err(UnknownGame("Cobalt".into())));
         assert!(g.get("cobalt-1.34").retired && !g.plays(g.get("cobalt-1.34"), Mode::Unranked));
-        assert_eq!((g.ladder("cobalt-1.35"), g.ladder("cobalt-1.34")), ("cobalt-1.34".into(), "cobalt-1.34".into()));
+        // So is 1.35 (and its refresh 1.35.1, same keys): 1.35.2 changed BOOST.GCT, a key's codeset.
+        assert_eq!(g.resolve("Cobalt:ddf5a650825fa98d7a81d83351f091aa"), Err(UnknownGame("Cobalt".into())));
+        assert_eq!(g.resolve("Cobalt:76f206408cd31b2404112978161fe302"), Err(UnknownGame("Cobalt".into())));
+        assert!(g.get("cobalt-1.35").retired && !g.plays(g.get("cobalt-1.35"), Mode::Unranked));
+        assert_eq!(g.get("cobalt-1.35").catalog_release.as_deref(), Some("1.35.1"));
+        assert_eq!(
+            (g.ladder("cobalt-1.35.2"), g.ladder("cobalt-1.35"), g.ladder("cobalt-1.34")),
+            ("cobalt-1.34".into(), "cobalt-1.34".into(), "cobalt-1.34".into())
+        );
         assert_eq!(g.resolve("P+Ex:812d2df3a26681ce57c335c54e675a8a").unwrap().id, "pex-1.8");
         assert_eq!(g.resolve("Cobalt:00000000000000000000000000000000"), Err(UnknownGame("Cobalt".into())));
         assert_eq!(g.resolve("REX:812d2df3a26681ce57c335c54e675a8a"), Err(UnknownGame("REX".into())));
@@ -396,25 +439,25 @@ mod tests {
         assert_eq!(g.get("rex-0.5").name, "REX 0.5");
         // REX bans its Metal Mario (an L-load, 0xA1) online; Raturdays plays its rebalanced one.
         // Cobalt bans its L-loads and hidden fighters (Daisy, Palutena, Dr. Mario, the special
-        // Roy/Falco/Wolf, ...; Knuckles 0x60's fighter is not on the card), none on its roster.
+        // Roy/Falco/Wolf, Kirby's Knuckle Joe, ...; Knuckles 0x60's fighter is not on the card), none on its roster.
         assert_eq!(g.get("rex-0.5").banned_characters, vec![0xA1]);
         assert!(g.get("rplus").banned_characters.is_empty());
         assert_eq!(
-            g.get("cobalt-1.35").banned_characters,
-            vec![0x47, 0x49, 0x4A, 0x4B, 0x4C, 0x54, 0x5A, 0x5E, 0x60, 0x61, 0x6A, 0x71, 0x7A, 0x7B, 0x7C]
+            g.get("cobalt-1.35.2").banned_characters,
+            vec![0x47, 0x49, 0x4A, 0x4B, 0x4C, 0x54, 0x5A, 0x5C, 0x5E, 0x5F, 0x60, 0x61, 0x6A, 0x71, 0x7A, 0x7B, 0x7C]
         );
         // P+Ex's hash under Cobalt's folder is not Cobalt.
         assert!(g.resolve("Cobalt:812d2df3a26681ce57c335c54e675a8a").is_err());
         assert_eq!(g.resolve("nonsense"), Err(UnknownGame("nonsense".into())));
         assert!(g.resolve(&"x".repeat(200)).is_err());
         assert_eq!(g.record_id(g.resolve("").unwrap()), "");
-        assert_eq!(g.record_id(g.resolve(COBALT).unwrap()), "cobalt-1.35");
-        assert_eq!(g.get("cobalt-1.35").name, "Cobalt 1.35");
+        assert_eq!(g.record_id(g.resolve(COBALT).unwrap()), "cobalt-1.35.2");
+        assert_eq!(g.get("cobalt-1.35.2").name, "Cobalt 1.35.2");
         assert_eq!(g.get("cobalt-1.34").name, "Cobalt 1.34");
         // Cobalt's stage select has its own turn line place (the header strip right of "STAGE
         // SELECT", c4a68f336) and Brawl's own cards (the pencil at the plate's right end); P+
         // Ex's art is P+'s.
-        let cobalt = g.get("cobalt-1.35").layout.clone().unwrap();
+        let cobalt = g.get("cobalt-1.35.2").layout.clone().unwrap();
         assert_eq!(cobalt.sss_line, Some([276.0, -359.0, 596.0, -399.0, 0.8]));
         assert_eq!(cobalt.card_plates, Some([-22.6, 14.5, 4.3]));
         // Its bar is P+'s but for the room's ruleset line, a column under the host's lines.
@@ -433,7 +476,7 @@ mod tests {
         assert_eq!(cobalt.css_text.map(|t| t[3]), Some(1.0));
         assert_eq!(g.get("vbrawl-v4").layout.clone().unwrap().css_text.map(|t| t[0]), Some(0.0));
         assert!(rex.css_text.is_none());
-        assert!(g.get("rex-0.5").own_launcher && !g.get("cobalt-1.35").own_launcher);
+        assert!(g.get("rex-0.5").own_launcher && !g.get("cobalt-1.35.2").own_launcher);
         // one plugin for every build (game-code/PPOnline/include/variant.h): an older table's file name is ignored
         let named = r#"{"games": [{"id": "pplus", "name": "P+", "folder": "Project+", "plugin": "rex"}]}"#;
         assert_eq!(Games::parse(named).unwrap().get("").id, "pplus");
@@ -456,6 +499,12 @@ mod tests {
         assert!(bad(r#"{"cardRects": [-8, 6.5, -9.5, 8.5]}"#) && bad(r#"{"cardRects": [[1, 0, 0, 1], [0, 1, 0, 1], [0, 1, 0, 1]]}"#));
         assert!(!bad(r#"{"cardRects": [[-8, 6.5, -9.5, 8.5], [-5, 7, -9.3, -6], [-8, -4.3, 4.5, 8]]}"#));
         assert!(g.get("combo-1.2.1").layout.as_ref().and_then(|l| l.card_rects).is_some());
+        // The Final Smash guard (bug report #784): Combo Mode's alone, a 0 or 1
+        assert!(bad(r#"{"finalSmashGuard": [2]}"#) && bad(r#"{"finalSmashGuard": true}"#) && !bad(r#"{"finalSmashGuard": [0]}"#));
+        for game in g.all() {
+            let on = game.layout.as_ref().and_then(|l| l.final_smash_guard) == Some([1.0]);
+            assert_eq!(on, game.folder == "ComboMode+/rsbe", "{}", game.id);
+        }
         assert_eq!(g.get("").id, "pplus");
         assert_eq!(g.get("gone-9.9").id, "pplus");
     }
@@ -464,7 +513,7 @@ mod tests {
     fn mods_play_direct_unranked_and_rooms() {
         let g = Games::default();
         let (pplus, pex) = (g.get("pplus"), g.get("pex-1.8"));
-        let (cobalt, rex) = (g.get("cobalt-1.35"), g.get("rex-0.5"));
+        let (cobalt, rex) = (g.get("cobalt-1.35.2"), g.get("rex-0.5"));
         // Every game can play every mode (2026-12-07); the table's `modes` are each game's switch (docs/design/every-game.md).
         // Ranked stays off on P+ Ex until it is played there (card 1297); vBrawl V4 has it since 2026-12-08.
         for mode in [Mode::Ranked, Mode::Unranked, Mode::Direct, Mode::Teams, Mode::Twos] {
@@ -491,7 +540,7 @@ mod tests {
     fn a_mod_has_its_own_stages_or_the_shared_ones() {
         let g = Games::default();
         let shared = Rulesets::parse(crate::ruleset::DEFAULT_RULESETS).unwrap();
-        let (pplus, cobalt, pex) = (g.get("pplus"), g.get("cobalt-1.35"), g.get("pex-1.8"));
+        let (pplus, cobalt, pex) = (g.get("pplus"), g.get("cobalt-1.35.2"), g.get("pex-1.8"));
         // P+Ex's stage select is P+'s: the shared lists.
         for mode in [Mode::Unranked, Mode::Direct] {
             assert_eq!(g.rules(pplus, mode, &shared), shared.for_mode(mode));
@@ -556,7 +605,7 @@ mod tests {
                 assert!(r.hazards && r.hazard_stages.is_empty(), "{id} {mode:?}");
             }
         }
-        for id in ["pplus", "cobalt-1.35", "pex-1.8"] {
+        for id in ["pplus", "cobalt-1.35.2", "pex-1.8"] {
             assert_eq!(kind(id), common::rooms::HAZARDS_PER_STAGE, "{id}");
         }
     }
@@ -582,6 +631,37 @@ mod tests {
                 assert_eq!(sorted(room), sorted(ranked.stages.clone()), "{}: a room's default", game.id);
                 assert_eq!(sorted(game.starters.clone()), sorted(ranked.starters), "{}: starters", game.id);
             }
+        }
+    }
+
+    /// `tables` (the launcher's, docs/design/mod-releases.md section 11) names another entry with tables of its
+    /// own; the table keeps the file as read, for launchers (`GET /games`).
+    #[test]
+    fn the_file_has_a_version_and_a_table_without_one_is_version_0() {
+        assert!(Games::parse(DEFAULT_GAMES).unwrap().version() >= 1);
+        let none = r#"{"games": [{"id": "pplus", "name": "Project+", "folder": "Project+"}]}"#;
+        assert_eq!(Games::parse(none).unwrap().version(), 0);
+        let text = r#"{"version": "2", "games": [{"id": "pplus", "name": "Project+", "folder": "Project+"}]}"#;
+        assert!(Games::parse(text).is_err());
+    }
+
+    #[test]
+    fn a_release_may_take_another_entrys_launcher_tables() {
+        let g = Games::default();
+        assert_eq!(g.get("cobalt-1.35.2").tables.as_deref(), Some("cobalt-1.35"));
+        assert_eq!(g.get("cobalt-1.35").tables, None);
+        assert_eq!(&*g.json(), DEFAULT_GAMES);
+        let with = |tables: &str| {
+            let mut v: serde_json::Value = serde_json::from_str(DEFAULT_GAMES).unwrap();
+            let games = v["games"].as_array_mut().unwrap();
+            let at = games.iter().position(|e| e["id"] == "rplus").unwrap();
+            games[at]["tables"] = serde_json::json!(tables);
+            Games::parse(&v.to_string())
+        };
+        assert!(with("rex-raturdays-1.2.0").is_ok());
+        for bad in ["rplus", "gone-1.0", "cobalt-1.35.2", "", "pplus"] {
+            let err = with(bad).unwrap_err().to_string();
+            assert!(err.contains("tables"), "{bad}: {err}");
         }
     }
 
