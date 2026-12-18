@@ -8,7 +8,8 @@
 //!   of a move (Windows: `WM_EXITSIZEMOVE`; elsewhere 300 ms after the last move), as another screen
 //!   may not fit the size.
 //! - Shown at the page's first contentful paint (the bridge's `ppo:firstPaint`; at most 5 s after
-//!   the load), never white or empty; minimized instead with START_MINIMIZED.
+//!   the load), never white or empty; on Linux at the load, as WebKitGTK does not paint a window
+//!   that is not shown; minimized instead with START_MINIMIZED.
 //! - Background `#1c1c1c` until the page applies its theme; the title is the app's name ("Brawl
 //!   Online-dev" from a checkout) and the page's `<title>` never changes it.
 //! - The menu bar of Windows and Linux is hidden and shown by Alt (menu.rs); macOS has the app's
@@ -151,7 +152,7 @@ async fn clear_temp_folder_at_start(host: &Host) {
         // open is left pending or EBUSY (ppo-common's `node_fs::rm`).
         let options = ppo_common::node_fs::RmOptions { recursive: true, force: true, ..Default::default() };
         ppo_common::node_fs::rm(&tmp_dir, options).await.map_err(|err| err.message)?;
-        tokio::fs::create_dir_all(&tmp_dir).await.map_err(|err| ppo_platform::node_error::message(&err, "mkdir", &tmp_dir, None))
+        ppo_common::fs_stat::create_dir_all_async(&tmp_dir).await.map_err(|err| ppo_platform::node_error::message(&err, "mkdir", &tmp_dir, None))
     };
     if let Err(message) = cleared.await {
         // silently fail since this isn't a critical issue
@@ -163,6 +164,13 @@ async fn clear_temp_folder_at_start(host: &Host) {
 /// the settings module's settings (the zoom, hardware acceleration, the page storage's marker).
 pub async fn create_window(app: &AppHandle, host: &Arc<Host>) {
     OPENING.store(true, Ordering::SeqCst);
+    // Windows: WebView2, which the window is made with, installed first when the system has none
+    // (webview2_setup.rs). The player closing its box quits the launcher.
+    #[cfg(windows)]
+    if !crate::webview2_setup::ensure(&host.env.app_name()).await {
+        app.exit(0);
+        return;
+    }
     let settings = host.app_settings().await;
     // The page storage of earlier launcher versions is read before the page loads (legacy_storage.rs).
     crate::legacy_storage::start(&host.env.user_data_dir, settings.renderer_storage_moved).await;
@@ -172,7 +180,13 @@ pub async fn create_window(app: &AppHandle, host: &Arc<Host>) {
     let (on_main, host) = (app.clone(), host.clone());
     let opened = app.run_on_main_thread(move || {
         if let Err(err) = create_main(&on_main, &host, &settings) {
+            // In main.log and in a box, then the launcher ends: before, the reason went only to
+            // stderr, which an installed launcher has nowhere, so the launcher ended with nothing
+            // shown and nothing in main.log (a Windows 10 player whose 0.2.57 reached the server at
+            // start and then ended, every time).
+            LOG.error(format!("The main window did not open: {err:#}"));
             log::error!("The main window did not open: {err:#}");
+            crate::applog::error_box(&format!("{title} could not open its window", title = host.env.app_name()), &window_failure_text(&err));
             on_main.exit(1);
         }
         let _ = made_tx.send(());
@@ -182,6 +196,22 @@ pub async fn create_window(app: &AppHandle, host: &Arc<Host>) {
             let _ = made_rx.await;
         }
         Err(err) => log::error!("The main window did not open: {err}"),
+    }
+}
+
+/// Where the WebView2 runtime is installed from (the installer's box names it too:
+/// packaging/win/installer.nsh).
+const WEBVIEW2_DOWNLOAD: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+
+/// The box's text for a main window that did not open: the error, and where WebView2 is installed
+/// from when it is WebView2 that did not start (missing, or removed with Edge though its registry
+/// key says it is there, which the installer's check takes as installed).
+fn window_failure_text(err: &anyhow::Error) -> String {
+    let error = format!("{err:#}");
+    if error.contains("WebView2") {
+        format!("Brawl Online needs the Microsoft Edge WebView2 Runtime. Install it from {WEBVIEW2_DOWNLOAD} and open Brawl Online again.\n\n{error}")
+    } else {
+        error
     }
 }
 
@@ -226,6 +256,12 @@ fn create_main(app: &AppHandle, host: &Arc<Host>, settings: &crate::host::AppSet
             // The zoom is set again on every load.
             apply_zoom();
             DID_FINISH_LOAD.store(true, Ordering::SeqCst);
+            // Linux: WebKitGTK paints nothing in a window that is not shown, so the page's first
+            // paint comes only once the window shows: it shows at the load (with the waiting
+            // below, every start showed the window 5 s late: bug report #796, first contentful
+            // paint 5.9 s after a load at 0.9 s).
+            #[cfg(target_os = "linux")]
+            first_paint();
             // The window shows at the page's first paint with something in it, which the bridge
             // tells (`first_paint`). Should it never come (no bridge), the window is shown all the
             // same a while after the load, rather than never.
@@ -359,14 +395,40 @@ impl Dips<'_> {
         self.0.scale_factor().unwrap_or(1.0)
     }
 
-    fn frame_pixels(&self) -> (f64, f64) {
+    /// The outer size in pixels, as `outer_pixels` makes it.
+    fn outer_size_pixels(&self) -> (f64, f64) {
+        let pair = |size: PhysicalSize<u32>| (f64::from(size.width), f64::from(size.height));
         match (self.0.outer_size(), self.0.inner_size()) {
-            (Ok(outer), Ok(inner)) => (
-                f64::from(outer.width) - f64::from(inner.width),
-                f64::from(outer.height) - f64::from(inner.height),
-            ),
+            (Ok(outer), Ok(inner)) => outer_pixels(pair(outer), pair(inner)),
+            (Ok(outer), Err(_)) => pair(outer),
+            (Err(_), Ok(inner)) => pair(inner),
             _ => (0.0, 0.0),
         }
+    }
+
+    fn frame_pixels(&self) -> (f64, f64) {
+        match self.0.inner_size() {
+            Ok(inner) => {
+                let (width, height) = self.outer_size_pixels();
+                (width - f64::from(inner.width), height - f64::from(inner.height))
+            }
+            Err(_) => (0.0, 0.0),
+        }
+    }
+}
+
+/// A window's outer size from what the window system says of its outer and inner sizes (pixels):
+/// the inner size (no frame) while the outer one is smaller than it. On Linux, tao keeps a
+/// window's outer size as its position (`root_origin`: 0 x 0 for a new window) until the window's
+/// first configure event, which a hidden window doesn't get on Wayland; the main window is made
+/// hidden and sized before it shows, so its frame came out as minus its page, and the window
+/// twice the size asked with a minimum as big (bug reports #792 and #795: on Wayland, the window
+/// at the first start of 0.2.57 went past the bottom of the screen).
+fn outer_pixels(outer: (f64, f64), inner: (f64, f64)) -> (f64, f64) {
+    if outer.0 < inner.0 || outer.1 < inner.1 {
+        inner
+    } else {
+        outer
     }
 }
 
@@ -379,12 +441,12 @@ impl ZoomWindow for Dips<'_> {
     fn bounds(&self) -> Rectangle {
         let scale = self.scale();
         let position = self.0.outer_position().unwrap_or_default();
-        let size = self.0.outer_size().unwrap_or_default();
+        let (width, height) = self.outer_size_pixels();
         Rectangle {
             x: (f64::from(position.x) / scale).round(),
             y: (f64::from(position.y) / scale).round(),
-            width: (f64::from(size.width) / scale).round(),
-            height: (f64::from(size.height) / scale).round(),
+            width: (width / scale).round(),
+            height: (height / scale).round(),
         }
     }
 
@@ -401,7 +463,17 @@ impl ZoomWindow for Dips<'_> {
     }
 
     fn work_area(&self) -> Rectangle {
-        let Ok(Some(monitor)) = self.0.current_monitor() else {
+        // The screen the window is on, else the primary one, else the first. On Wayland GTK knows
+        // neither for a window not shown yet (no surface to place, no primary screen), and the
+        // window's own bounds as its "work area" kept Interface Size from growing it at the start
+        // (bug report #792 at 125 %).
+        let monitor = self
+            .0
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| self.0.available_monitors().ok().and_then(|monitors| monitors.into_iter().next()));
+        let Some(monitor) = monitor else {
             return self.bounds();
         };
         let scale = monitor.scale_factor();
@@ -536,13 +608,24 @@ fn tell_window_rect() {
 }
 
 /// A key the page left alone (`ppo:menuKey`): the menu bar opens (Alt alone, Alt with a menu's
-/// letter), or the menu item the key is the accelerator of runs. Windows only: elsewhere the menu
-/// takes its keys itself.
+/// letter), or the menu item the key is the accelerator of runs. Windows and Linux: macOS's menu
+/// takes its keys itself. (On Linux GTK runs a visible menu bar's accelerators before the page sees
+/// the key; hidden, the bar leaves them to the page and this.)
 pub fn menu_key(key: crate::menu::PageKey) {
-    if !cfg!(windows) {
+    if !cfg!(any(windows, target_os = "linux")) {
         return;
     }
     let Some((app, host)) = APP.get() else { return };
+    #[cfg(target_os = "linux")]
+    if let Some(letter) = key.menu_bar() {
+        let on_main = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(window) = main_window(&on_main) {
+                crate::linux::open_menu_bar(&window, letter);
+            }
+        });
+        return;
+    }
     #[cfg(windows)]
     if let Some(letter) = key.menu_bar() {
         if let Some(hwnd) = main_window(app).and_then(|window| window.hwnd().ok()) {
@@ -613,6 +696,27 @@ pub fn restore_and_focus(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_that_did_not_open_says_why() {
+        let webview2 = anyhow::anyhow!("0x80070002").context("WebView2 is not installed or did not start");
+        let text = window_failure_text(&webview2);
+        assert!(text.starts_with("Brawl Online needs the Microsoft Edge WebView2 Runtime. Install it from https://go.microsoft.com/fwlink/p/?LinkId=2124703"));
+        assert!(text.ends_with("WebView2 is not installed or did not start: 0x80070002"));
+        assert_eq!(window_failure_text(&anyhow::anyhow!("the window: no monitor")), "the window: no monitor");
+    }
+
+    #[test]
+    fn a_window_not_yet_configured_has_no_frame() {
+        // Windows 11 at 100 %: a 16 x 39 frame.
+        assert_eq!(outer_pixels((1280.0, 750.0), (1264.0, 711.0)), (1280.0, 750.0));
+        // tao on Linux before the first configure event: the outer size is the position, 0 x 0.
+        assert_eq!(outer_pixels((0.0, 0.0), (2528.0, 1422.0)), (2528.0, 1422.0));
+        // A position past the page's width but not its height is no size either.
+        assert_eq!(outer_pixels((1920.0, 0.0), (1264.0, 711.0)), (1264.0, 711.0));
+        // No frame (macOS's overlay title bar).
+        assert_eq!(outer_pixels((1264.0, 711.0), (1264.0, 711.0)), (1264.0, 711.0));
+    }
 
     #[test]
     fn the_user_agent_names_the_app_and_chrome_132() {
