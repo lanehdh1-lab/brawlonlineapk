@@ -26,6 +26,7 @@
 #include "stage_switch.h"
 #include "room_rules.h"
 #include "rules_button.h"
+#include "room_bar.h"
 #include "rules_rebuild.h"
 #include "word_buttons.h"
 #include "labels.h"
@@ -1378,17 +1379,7 @@ namespace OnlineMenu {
     {
         int pad = panelPad(area);
         if (pad < 0 || nobodyPlaysHere()) return;
-        int css = placedForm(area);
-        if (css < 0) {
-            s_coinAlt[slot] = 0;
-            return;
-        }
-        int colour = *(int*)(area + 0x1BC);
-        if (colour < 0 || colour > PPOM::COSTUME_COLOUR) return;
         const PPOM::CssPick& last = PPOM::g_block.local.cssPicks[pad];
-        if (alt >= 0) s_coinAlt[slot] = (u8)alt;
-        else if (last.css != css || (last.costume & PPOM::COSTUME_COLOUR) != colour) s_coinAlt[slot] = 0;
-
         u8 slotColour = last.slotColour;
         u32* line = slotColourLine(slot);
         if (line && line[2] < PPOM::SLOT_COLOURS) {
@@ -1399,6 +1390,24 @@ namespace OnlineMenu {
                 slotColour = line[2] == line[4] ? 0 : (u8)(line[2] + 1);
             }
         }
+
+        int css = placedForm(area);
+        if (css < 0) {
+            // L/R and Z still change the player box with the coin in hand. Keep the
+            // last placed fighter and costume, including any alternate load.
+            if (last.present == 1 && slotColour != last.slotColour) {
+                PPOM::CssPick pick = last;
+                pick.slotColour = slotColour;
+                PPOM::rememberCssPick(pad, pick);
+            }
+            s_coinAlt[slot] = 0;
+            return;
+        }
+        int colour = *(int*)(area + 0x1BC);
+        if (colour < 0 || colour > PPOM::COSTUME_COLOUR) return;
+        if (alt >= 0) s_coinAlt[slot] = (u8)alt;
+        else if (last.css != css || (last.costume & PPOM::COSTUME_COLOUR) != colour) s_coinAlt[slot] = 0;
+
         PPOM::CssPick pick = {1, (u8)css, (u8)(colour | s_coinAlt[slot]), slotColour};
         PPOM::rememberCssPick(pad, pick);
     }
@@ -1468,6 +1477,9 @@ namespace OnlineMenu {
             coin = 0x28;
             return;
         }
+        s_ownSlotColour = (int)pick.slotColour - 1;
+        s_restoredColour = s_ownSlotColour;
+        cssSlotColours();
         // A restricted roster can omit a previous choice. Shield forms share their base icon, and
         // so do L-loads (the panel's initCharKind, which REX's SlotEx hooks, puts a sub-slot's CSS
         // id back as its slot with that sub-slot, as the game's own way back from a match does).
@@ -1497,9 +1509,6 @@ namespace OnlineMenu {
         rec[5] = pick.costume & PPOM::COSTUME_COLOUR;
         s_coinAlt[slot] = pick.costume & PPOM::COSTUME_ALTS;
         s.startAlt = s_coinAlt[slot];
-        s_ownSlotColour = (int)pick.slotColour - 1;
-        s_restoredColour = s_ownSlotColour;
-        cssSlotColours();
         PPOM::g_block.debug.scratch[12] = 0x10000 | ((u32)coin << 8) | rec[5];
     }
 
@@ -2269,7 +2278,10 @@ namespace OnlineMenu {
             s.roomBtnsShown = false;
             printCssStatus();
         }
-        const char* text = ownText();
+        const char* ownTextNow = ownText();
+        RoomBar::code(roomCss() ? ownTextNow : "");
+        // (the room's bar shows the code: the window has nothing)
+        const char* text = RoomBar::on() && ownTextNow[0] ? " " : ownTextNow;
         if (!s.cssMsg) return;
         if (!text[0]) {
             // The room became invite only: its code goes (other empty texts keep what is shown).
@@ -2299,8 +2311,8 @@ namespace OnlineMenu {
         u32 bufs = isPtr((u32)message) ? *(u32*)(message + 0x1D8) : 0;
         if (!isPtr(mdl) || !isPtr(bufs) || *(u32*)((u8*)m + 0x10) <= OWN_WINDOW) return;
         float size = *(float*)(*(u32*)bufs + 0x28);   // window 0's (Message::attachMsgBuf)
-        typedef void (*AttachFn)(MuMsg*, u32, u32 scnMdl, u32 node, float size);
-        ((AttachFn)0x800B8C90)(m, OWN_WINDOW, mdl, 0, size);   // MuMsg::attachScnMdlSimple
+        // (Again after the places changed: taken off the model first, bug report #812.)
+        Online::attachMsgWindow(m, OWN_WINDOW, mdl, 0, size);   // MuMsg::attachScnMdlSimple
         WindowSetting* ws = (WindowSetting*)(*(u32*)((u8*)m + 0xC) + 0x48 * OWN_WINDOW);
         const float* place = cssPlace();
         ws->x1 = place[4];
@@ -2361,7 +2373,8 @@ namespace OnlineMenu {
         // tests: the layout << 24 | the text's width in font units
         PPOM::g_block.debug.scratch[14] = ((u32)layout << 24) |
                                           ((u32)statusWidths(s.status, (int)strlen(s.status), NULL) & 0xFFFFFF);
-        s.cssMsg->printf(s.cssWindow, "%s", text);
+        RoomBar::status(s.status, s.statusRed);
+        s.cssMsg->printf(s.cssWindow, "%s", RoomBar::on() ? " " : text);   // (the room's bar shows it)
     }
 
     // ----------------------------------------------------------------------------------------
@@ -3230,8 +3243,7 @@ namespace OnlineMenu {
             u32 bufs = isPtr((u32)message) ? *(u32*)(message + 0x1D8) : 0;
             if (!isPtr(mdl) || !isPtr(bufs) || *(u32*)((u8*)m + 0x10) <= GAMES_WINDOW) return;
             float size = *(float*)(*(u32*)bufs + 0x28);
-            typedef void (*AttachFn)(MuMsg*, u32, u32 scnMdl, u32 node, float size);
-            ((AttachFn)0x800B8C90)(m, GAMES_WINDOW, mdl, 0, size);
+            Online::attachMsgWindow(m, GAMES_WINDOW, mdl, 0, size);
             s_gamesLineLook[0] = s_gamesLineLook[1] = -1.0f;
             s.gamesPrinted[0] = 1;   // not printed yet
             s.gamesShown = true;
@@ -4011,12 +4023,38 @@ namespace OnlineMenu {
         return colours ? 2 : 1;
     }
 
+    // The ruleset's and the host's lines for the room's bar's tags (room_bar.h), as roomButtons has
+    // them for its windows.
+    static void roomBarText(bool in, bool host)
+    {
+        const PPOM::Session& se = PPOM::g_block.session;
+        char play[192];
+        play[0] = 0;
+        char hostName[RoomCss::NAME_SIZE];
+        hostName[0] = 0;
+        if (in) {
+            char side[2][RoomCss::NAME_SIZE];
+            for (int i = 0; i < 2; i++) {
+                u8 port = se.play.sides[i];
+                side[i][0] = 0;
+                if (port < PPOM::SESSION_PLAYERS) u16Name(side[i], se.players[port].name);
+                if (!side[i][0]) strcpy(side[i], i ? "P2" : "P1");
+            }
+            RoomPlay::cssLine(play, sizeof(play), side[0], side[1]);
+            if (se.roomHost < PPOM::SESSION_PLAYERS) u16Name(hostName, se.players[se.roomHost].name);
+        }
+        RoomBar::play(play);
+        RoomBar::host(host, hostName);
+    }
+
     static void roomButtons(bool in, bool host)
     {
         const PPOM::Session& se = PPOM::g_block.session;
+        roomBarText(in, host);
         RoomCss::headerButtons(in ? roomVisibility(se) : 0, in ? roomTeamsKind(se) : 0);
         WordButtons::header(in, in ? roomVisibility(se) : 0, in ? roomTeamsKind(se) : 0);   // (a CSS without the art)
         ButtonArt::header(in);
+        RoomBar::header(in, in ? roomVisibility(se) : 0, in ? roomTeamsKind(se) : 0, host);
         MuMsg* m = s.cssMsg;
         if (!m || !s.haveWindow) return;
         if (!s.roomBtnsShown) {
@@ -4027,8 +4065,7 @@ namespace OnlineMenu {
             u32 bufs = isPtr((u32)message) ? *(u32*)(message + 0x1D8) : 0;
             if (!isPtr(mdl) || !isPtr(bufs) || *(u32*)((u8*)m + 0x10) <= ROOM_PLAY_WINDOW) return;
             float size = *(float*)(*(u32*)bufs + 0x28);
-            typedef void (*AttachFn)(MuMsg*, u32, u32 scnMdl, u32 node, float size);
-            ((AttachFn)0x800B8C90)(m, ROOM_HOST_WINDOW, mdl, 0, size);
+            Online::attachMsgWindow(m, ROOM_HOST_WINDOW, mdl, 0, size);
             WindowSetting* ws = (WindowSetting*)(*(u32*)((u8*)m + 0xC) + 0x48 * ROOM_HOST_WINDOW);
             const float* place = cssPlace();
             ws->x1 = place[7];
@@ -4042,7 +4079,7 @@ namespace OnlineMenu {
             m->setAlignMode(ROOM_HOST_WINDOW, MuMsg::Align_Left);
             m->setFontColor(ROOM_HOST_WINDOW, roomTextColour(0), roomTextColour(1), roomTextColour(2), 0xFF);
             s.roomBtnPrinted[0][0] = 1;   // not printed yet
-            ((AttachFn)0x800B8C90)(m, ROOM_PLAY_WINDOW, mdl, 0, size);
+            Online::attachMsgWindow(m, ROOM_PLAY_WINDOW, mdl, 0, size);
             WindowSetting* wp = (WindowSetting*)(*(u32*)((u8*)m + 0xC) + 0x48 * ROOM_PLAY_WINDOW);
             wp->x1 = place[10];
             wp->x2 = place[11];
@@ -4067,6 +4104,7 @@ namespace OnlineMenu {
             }
             RoomPlay::cssLine(play, sizeof(play), side[0], side[1]);
         }
+        if (RoomBar::on()) play[0] = 0;   // (the room's bar's tags show it: roomBarText)
         // One line ("Ruleset: X   Bo3: a 1 - 0 b") when it fits, else two.
         char* nl = NULL;   // (the DOL has no strchr)
         for (char* q = play; *q && !nl; q++) if (*q == '\n') nl = q;
@@ -4139,6 +4177,7 @@ namespace OnlineMenu {
             if (se.roomHost < PPOM::SESSION_PLAYERS) u16Name(hostName, se.players[se.roomHost].name);
             if (host) strcpy(text, "A: open/close\nHold A: kick");
             else sprintf(text, "Host:\n%s", hostName);
+            if (RoomBar::on()) text[0] = 0;   // (the room's bar's tags show it: roomBarText)
         }
         if (strcmp(text, s.roomBtnPrinted[0]) == 0) return;
         m->printf(ROOM_HOST_WINDOW, "%s", text);
@@ -4308,6 +4347,7 @@ namespace OnlineMenu {
         const bool party = twosParty();
         RoomCss::setTwos(party);
         if (party) {
+            RoomBar::tick(false, false);   // (the 2V2 CSS: its own lines)
             tickTwosParty(pressed, held, in);
             return;
         }
@@ -4337,6 +4377,18 @@ namespace OnlineMenu {
         const bool maySitOut = in && me >= 0 && se.roomStatus != 1 && !meInGame && !g_onlineMatchGame && !setOn &&
                                !ownGame;
         SitOutButton::tick(in, maySitOut, sitting);
+        // The room's own bar and tags (room_bar.h) instead of the build's bar's lines and buttons;
+        // the windows those were printed in are printed again (blank, or back) when it comes or goes.
+        RoomBar::tick(in, CodeEntry::active());
+        static bool s_barOn = false;
+        if (RoomBar::on() != s_barOn) {
+            s_barOn = RoomBar::on();
+            if (s.cssMsg && s.haveWindow) {
+                s.ownShown = false;
+                s.roomBtnsShown = false;
+                printCssStatus();
+            }
+        }
         // The ruleset and the set on the RULES page's RULESET / SET lines (room_play.cpp).
         RoomPlay::tick(in, host);
         // rules.md #5: a change of the rules or of the ruleset (its set length) took back every ready

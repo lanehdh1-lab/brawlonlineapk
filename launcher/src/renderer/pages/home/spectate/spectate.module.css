@@ -847,3 +847,29 @@
 .head + .bar {
   margin-top: 0;
 }
+
+/* Depth (docs/design/depth-and-motion.md): a card over the backdrop. */
+.featured {
+  border-color: transparent;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}
+
+/* Depth (docs/design/depth-and-motion.md): the live games are a card over the backdrop; a row lights up under the pointer. */
+.body {
+  border-radius: 10px;
+  background-color: var(--card);
+  box-shadow: var(--card-shadow);
+}
+
+.body .list {
+  padding: 6px;
+}
+
+.row {
+  transition: background-color var(--dur-hover) var(--ease-standard);
+}
+
+.row:hover {
+  background-color: var(--tile-hover);
+}

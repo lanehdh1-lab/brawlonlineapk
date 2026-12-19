@@ -1917,3 +1917,102 @@ framebuffer scale, clamped to 1..4: 2 on Windows at 200 %, 1.25 at 125 %, still 
 `SetStyle`, the three `Display` calls, and stands in for `DisplayFramebufferScale` while the overlay draws, as in
 Dolphin. The runtime's own menus already scale with the window's height. Checked: the changed files compile with the
 build's flags. Not run on a HiDPI screen. Takes the next EmissaryRecomp release.
+
+## 77. The close after a 4th lost device hung instead of exiting 0x4C (bug report #824, 2026-12-18)
+
+Bug report #824 (KOTA#407, launcher 0.2.58, v0.7.28, Windows 11, i5-1235U with Intel Iris Xe, driver 32.0.101.7085):
+Emissary didn't work. The player's last run was on Direct3D 12 at 1x. Their two runs before it that evening were on
+Vulkan and lost no device. On Direct3D 12 it lost the device (DXGI_ERROR_DEVICE_REMOVED at a present) four times, each
+1-2 s into character select after a match (2nd, 3rd, 4th and 6th game of the room). The first three rebuilds (section
+20) worked. The 4th logged "lost again after 3 new devices: closing the game", but the window then stopped answering
+(hang watch, section 12). The player closed it, exit 0xCFFFFFFF, and the launcher showed "stopped responding" instead
+of the graphics-driver message for 0x4C.
+
+Cause: in the hang dump, the game thread waits in `GXDrawDone` > `gx::worker::sync` > `run_items` >
+`wait_for_frame_worker_sealed`. The frame worker waits in its cycle, right after `seal_frame`, for `stop` or
+`prepareAllowed`. `end_frame` had cleared `sealed`, and only `begin_frame` (past its device-lost returns) or
+`stop_frame_worker` lets the worker prepare the next frame and seal. Once `close_for_lost_device` was set,
+`begin_frame` returned false before that, so the worker waited for good. The game thread never returned to the
+window's events, where the quit `close_for_lost_device` pushed would end the run (the wait's callback runs only guest
+timing). Fixed in recomp windows-build 35fa888: `begin_frame` stops the frame worker whenever the game is closing for
+a lost device, as `recover_lost_device` does before a rebuild. That includes the call whose recovery just gave up.
+Checked: aurora.cpp compiles with the build's flags, and the dump's addresses match v0.7.28's `engine_usa.dll`. v0.7.28
+with `AURORA_TEST_DEVICE_LOST_AFTER_SUBMITS` 600 and 3000 and `AURORA_TEST_DEVICE_LOST_TIMES=4` on Direct3D 12 closed
+with 0x4C both times. There the 4th loss came during boot, before a `GXDrawDone` with queued work, so that run does not
+reach the hang. Not built or run with the change. Takes the next EmissaryRecomp release.
+
+Not found: why that Intel driver removed the device at character select on Direct3D 12 (no Intel GPU here to try).
+Its Vulkan runs played 3 matches each with no loss, so on that PC Vulkan (or Automatic) is the setting to use.
+
+## 78. Every Wolf blaster shot re-made its textures (bug report #825, 2026-12-18)
+
+Bug report #825 (SK#101, launcher 0.2.58, v0.7.28, Windows 11, Ryzen 9 5950X with a GeForce RTX 2080 SUPER): the game
+stuttered after each Wolf laser. The player played P+ offline on Direct3D 12 (Automatic, pinned there because Vulkan
+had failed on that PC before, section 75) at 2.25x with MSAA 4x. In the match with Wolf, each of the 123 shots logged
+a slow frame with `end_frame` at 35-110 ms (the slow-frame log hit its 30 a minute cap).
+
+Cause: each shot re-created about 22 static textures, the blaster's 256x256, 128x64, 64x64 and smaller images, most
+with mips. The game flushes or stores the cache over their RAM, the runtime's `MarkTexObjsDirtyForRange` marks the
+texture object for upload, and `GXInitTexObjData` bumps its `texDataVersion`, though the bytes are the same.
+`texDataVersion` was part of Aurora's static source cache key, so every shot missed and made new GPU textures. On
+Direct3D 12 each mip upload gets its own transfer buffer and submit, so that cost 30-80 ms on the GX thread; on Vulkan
+here ~7 ms. The missed entries also piled up past the cache's 512 purge, which drops every texture not bound at that
+moment. Fixed in recomp windows-build 33175b4: the static and static palette source caches are keyed without the
+version. An entry keeps the version its bytes were last proved at, and a new version must match the entry's digest
+before the entry is used. Checked with a private build on an RTX 4070 with Direct3D 12 (Wolf against Meta Knight, B
+about once a second): 13 shots after a first stretch of shooting stalled at every shot on v0.7.28 and with the old
+key, none with the change (1 new texture instead of 287). On Vulkan, 12 slow frames in 13 shots became 1, then none.
+Not checked on the player's PC. Takes the next EmissaryRecomp release.
+
+## 79. R+'s Roxas loaded past MEM2, where Dolphin reads 0 (bug report #838, 2026-12-18)
+
+Bug report #838 (KORI#220, launcher 0.2.58, v0.7.28, Windows 11, R+ room): Roxas often crashed the game. The player had
+sat out and watched two games of Black Knight against Roxas. Both times the players' own game ended in a disconnect
+(304 and 1,124 frames in), and the spectator's recomp crashed at the same place: guest pc 0x8072BC74 (lr 0x8018CFE4),
+a translated load through r5 = 0xD53EA989, the same value both times (the report's console.log files, minidumps
+recomp-436 and recomp-23652; #837 is the same player's report of the same crash).
+
+Cause: 0xD53EA989 is in MEM2's uncached view but 85 MiB into it, past MEM2's 80 MiB of banks (`guest_memory_map.h`).
+Dolphin's MMU reads 0 there (`MMU.cpp` `ReadFromHardware`, "Unable to resolve read address", a panic Brawl Online
+never shows). Sections 48 and 63 made the loads that no BAT maps read 0 (0xA, 0xB, 0xE and 0xF past the locked cache,
+below 0x80000000), but the views a BAT maps (0x8, 0x9, 0xC, 0xD) still had three unbacked holes in the lean window:
+0x08000000-0x0C000000 past MEM1's four copies, 0x0E000000-0x10000000 past the MMIO window, and 0x15000000-0x20000000
+past MEM2. A load there ended the process.
+
+Fixed in recomp windows-build f3fe924: `BackLeanHoles` (`memory.cpp`) maps every hole at start-up as read-only views
+of one 8 MiB object of zeros, in the window and each of its aliases: 272 MiB of address space for 8 MiB of memory. The
+loads themselves are unchanged, so no engine gets slower. Stores there still take the checked path. `jit_mem_tests`
+"unmapped loads" covers 0x88000000, 0xCE000000, 0x9F000000 and 0xD53EA988/9 in the interpreter, the JIT and the
+translated helpers. A hand build passed every stage (125,621 cases, also with `BRAWL_LEAN_STORE_VIEW=0` and
+`BRAWL_LEAN_ALIAS=0`); the old `memory.cpp` segfaults in that stage. Not checked in a full game build, on Linux or
+macOS, or with Roxas in a match (no replay of those games). Takes the next EmissaryRecomp release.
+
+## 80. L or R bound to an analog trigger lost the trigger's travel (board card, 2026-12-18)
+
+**Report:** a player on v0.7.28 (Discord #support, no bug report) found the recomp took the analog triggers only when fully pressed, where Dolphin takes a partial press. Which controller and bindings they had is not known.
+
+**Cause** (aurora `lib/dolphin/pad/pad.cpp`, `read_pads`): on a pad that isn't a GameCube controller, anything bound to L or R (an F10 > Controls rebind, the shared `[controller]` lines) made the trigger's analog value follow the binding's digital state: 255 while down, 0 otherwise. That's right for a button (L moved to LB must not leave LT shielding), but pulling a trigger in a rebind binds it as an axis button ("Left trigger (LT / L2)", digital at 50% unless the threshold slider moved). So a bound trigger read nothing below its threshold and a full pull past it, and P+'s light shield never happened.
+
+**Fix** (recomp `brawlonline/windows-build` 3a098de, local, staging not rebuilt): each L / R binding gives its own travel (`binding_trigger_travel`): an axis binding gives its axis on the bound side, a button gives all or nothing. The threshold still sets only the digital L / R. Unbound triggers, GameCube controllers (raw adapter axes) and the NSO GameCube controller read as before.
+
+**Checked:** a test exe with an SDL virtual Xbox pad, linking the changed `pad.cpp` against the recomp build's aurora and SDL libraries. L bound to LT at 50% and R to RT at 80%: a quarter pull reads 62 / 62 with no digital, 73% reads 187 / 187 with digital L only, full pulls read 255 and both digitals, L on LB ignores LT. The old `pad.cpp` in the same test reads 0 / 0 at a quarter pull and 255 / 0 at 73%. Not built into the game and not run with a real controller.
+
+## 81. Closing the window lost the name tag just made on a character select (board card, 2026-12-18)
+
+**Report:** players on EmissaryRecomp (P+, R+ and the other mods) found their name tags gone every time they started the game again.
+
+**Cause:** Brawl writes a tag made on a CSS (the tag list's New entry, its name keyboard) to `autosv0/1.bin` only when the CSS is left, or as the game shuts down. Brawl's power callback (`gfShutdownManager::PowerOffCallback`, 0x80030388) only sets `m_powerOff` (bit 0x20 of `g_gfShutdownManager`'s first byte, 0x80495390). `gfShutdownManager::update` then runs a `gmSysSave` task (the save), stops the motors, and calls `gfApplication::reset` and `OSShutdownSystem` (decomp `sora/gf/gf_shutdown_manager.cpp`). Dolphin's Stop presses the power button unless a whole-machine session, a Brawl lobby or a replay is on (DolphinQt `MainWindow::RequestStop`), so the tag is saved. The recomp's close (the window's X, the options menu's Quit, the exit prompt) went straight to `ExitForAuroraWindowClose` and `TerminateProcess`. Its STM is stubbed, so the game never heard a power button, and a tag made on an online CSS and then closed there was never written. The launcher already shares the netplay Dolphin's save with the recomp (§8.2 table, a junction), and writes through it work. Only the close differed.
+
+**Fix** (recomp `brawlonline/windows-build`, runtime `hle/os/os_reset.cpp` `GameShutdown`): the first close does what the power callback does. It sets `m_powerOff`, but only when `PowerOffCallback`'s code is Brawl's (the layout check), the manager's update runs (`unkC`, `unkD`) and no reset is already under way. The game then writes its save, and `gfApplication::reset` (only the shutdown update calls it, right after the save) closes the window as before: the core stopped, the SD card written back, exit code 0. `reset`'s own steps (VISetBlack, VIFlush, two VIWaitForRetrace) never returned in the recomp; the first build waited there until its 8 s limit. `OSShutdownSystem` and `OSReturnToMenu` close the window the same way. The close is at once, as before, during a match's session or a replay (`BrawlOnlineCore::InSession`: the core's lobby active, the core driving the loop, or a playback; Dolphin's rule), while the game is still booting, at a second close, and 8 s after the first if the game has not finished. The launcher's own Stop still ends the process, as it does Dolphin's.
+
+**Checked** with the harness (`harness/tests/test_tag_kept_on_close.py`, a recomp on Direct's CSS makes the tag "ＡＤ" with the tag list's New entry and the keyboard, then its window gets WM_CLOSE). On the released v0.7.28 the tag was in memory but not in `autosv0.bin`, and the process ended 0.2 s after the close with no tag saved. On a private build of this change the tag is in `autosv0.bin`, and the process ends with code 0 0.5 s after the close; the log shows the power button, then `gfApplication::reset`. Closing a recomp's window mid-game in Ranked (`test_online_ranked.py::test_ranked_has_no_pause_and_closing_abandons[x]`, two recomps) still closes at once ("closing at once (a match's session or a replay is on)") and the set is abandoned, as before: passes. Not checked: Linux, macOS, Wii Remote players, Project Punch's card writes on this path, a close on the boot screens.
+
+## 82. Fighter outlines refined (GitHub PR #47, 2026-12-18)
+
+kalomaze's PR #47 (head 3bbd0b3, one commit on v0.7.28) replaces §70's shells with outlines built from the 3DS game's own edge rules: width that follows the character's distance from the camera, the edge colour baked from each material's texture and vertex colour, metal and team-battle widths, Game & Watch's flat material, and normals rebuilt across mesh seams (`gfx/edge_mesh.hpp`, `gfx/outline_*.hpp`, `runtime/src/hle/fighter_outline.cpp`). A shell is masked by a stencil the character's body writes, so the depth buffer is now depth + stencil (D32_FLOAT_S8_UINT, else D24_UNORM_S8_UINT) for every player. Characters are found at Brawl's scene-model draw calls (0x801AE668, 0x801B21E8, 0x801B1F50, 0x801B2078, as `MKW_NATIVE_BODY`s): the model is its model module's main model and its owner is a Fighter task (§70's render-list search is gone). Options > FUN > 3DS Outlines is now OFF / THIN / THICK / THICKEST (config `[video] outlines = 0..3`; all are the 3DS style, §70's classic shells are no longer offered), and a "3DS Outline Profile" row (17 profiles from the 3DS stages, `[video] outline_3ds_profile`) shows while outlines are on. Merged into recomp brawlonline/windows-build as 17d995c (PR merge d29fdc6, fixes 80dc5c3).
+
+Changes to the PR:
+- NVIDIA Vulkan crash. As submitted, 3 of 6 P+ corpus replays and a Cobalt replay closed seconds into the match with outlines on (nvoglv64.dll +0xEDBB73, read at 0xF0, in `outline::render_hull`). The shell's vertex shader declares every texture slot, but a draw that samples no texture (Game & Watch) has no bind group, so nothing was bound to the vertex stage, and SDL's Vulkan backend clears those bindings after each render pass: null descriptors. Such a draw now binds the empty textures.
+- No pipeline cache version bump. The PR moved `GXPipelineConfigVersion` 20 -> 31 for a new `PipelineConfig::outlineMask`. `ShaderConfig::outlineHull = 3` now marks the stencil-writing body instead, so the struct keeps its size and players keep their saved pipeline lists (the stencil format still makes drivers rebuild their own caches once, prewarmed at boot).
+
+Measured on the 9800X3D + RTX 4070: 6 P+ replays, Combo Mode, REX (4P teams) and vBrawl in sync at Thin, Thick and Thickest (the 12-10 Cobalt replay desyncs at frame 1324 with outlines off too, since it predates Cobalt 1.35.2). Direct3D 12 = Vulkan (max diff 2/255). Outlines cost CPU on the GX thread, with outlines on only: it was busy 1.0 ms a frame Off vs 3.3-4.4 ms at Thick in the REX 4P replay, and 0.4 vs 1.3 ms in a 1v1. Unthrottled, the 4P replay took 40-44 s Off vs 80 s at Thick, and the 1v1 11.2 vs 15-16 s. The cost is the per-frame CPU work for each outlined draw: each vertex's rebuilt normal is looked up again and pushed, and character draws are no longer merged. Hashing the arrays once a frame instead of once per display list changed nothing (tried, not kept). Fine at 60 fps on a desktop, but it is a lot for a handheld at 4 players. Not checked: macOS / Metal, Linux, AMD or Intel GPUs, toggling mid-match.

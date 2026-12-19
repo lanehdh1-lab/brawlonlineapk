@@ -394,3 +394,119 @@
 .folded .badges > svg {
   display: none;
 }
+
+/* ---- Depth and motion (docs/design/depth-and-motion.md) ---- */
+
+/* Open, the logo spans the sidebar (its slant's corners just inside the edges, the name centred), the version under
+   its right end. */
+.side:not(.folded) .logoStack {
+  flex: 1;
+  align-items: stretch;
+}
+
+.side:not(.folded) .version {
+  align-self: flex-end;
+}
+
+/* The logo: the product name in Brawl's title letters, white with a dark outline and leaning forward like Smash's
+   menus, on one slanted box in the theme's colour across the sidebar. */
+.logo:not(.logoIcon) {
+  position: relative;
+  isolation: isolate;
+  justify-content: center;
+  margin: 2px 4px 0;
+  padding: 10px 10px 11px;
+  font-size: 17px;
+  border-radius: 0;
+  transition: transform var(--dur-hover) var(--ease-standard);
+}
+
+.logo:not(.logoIcon)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  transform: skewX(-8deg);
+  border-radius: 4px;
+  background-color: var(--accent-primary);
+  box-shadow:
+    inset 0 0 0 2px rgb(0 0 0 / 35%),
+    inset 0 3px 0 rgb(255 255 255 / 18%),
+    0 4px 14px rgb(0 0 0 / 40%);
+  transition: filter var(--dur-hover) var(--ease-standard);
+}
+
+.logo:not(.logoIcon):hover {
+  background-color: transparent;
+  transform: scale(1.02);
+}
+
+.logo:not(.logoIcon):hover::before {
+  filter: brightness(1.1);
+}
+
+.logo:not(.logoIcon):focus-visible {
+  outline-offset: 4px;
+}
+
+.wordmark {
+  display: block;
+  white-space: nowrap;
+  color: #fff;
+  transform: skewX(-8deg);
+  paint-order: stroke fill;
+  -webkit-text-stroke: 5px rgb(0 0 0 / 60%);
+}
+
+/* The sidebars sit over the page's backdrop (docs/design/depth-and-motion.md): their shadow falls on it. */
+.side {
+  position: relative;
+  z-index: 2;
+  box-shadow: var(--shell-shadow);
+}
+
+/* Folded, a page's counts sit on its icon's corner, so the icon stays centred (Spectate's Twitch mark is hidden). */
+.folded .badges {
+  display: contents;
+}
+
+/* The current page's plate, one for the whole list, sliding to the page that opens (sidebar.tsx useNavIndicator). */
+.nav[data-indicator] {
+  position: relative;
+}
+
+.indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  border-radius: 6px;
+  background-color: var(--raised-hover);
+  pointer-events: none;
+  opacity: 0;
+  transition:
+    transform var(--dur-small) var(--ease-standard),
+    width var(--dur-small) var(--ease-standard),
+    height var(--dur-small) var(--ease-standard),
+    opacity var(--dur-hover);
+}
+
+:root[data-game-frames] .indicator {
+  background: none;
+  border: 7px solid transparent;
+  border-image: var(--theme-selected-source) 7 7 7 7 fill / 7px stretch;
+}
+
+.nav[data-indicator] .navItem {
+  position: relative;
+  transition:
+    background-color var(--dur-hover) var(--ease-standard),
+    color var(--dur-hover) var(--ease-standard);
+}
+
+/* The plate draws the current page; the row itself only keeps its layout (the frame's edges) and its white text. */
+.nav[data-indicator] .on,
+:root[data-game-frames] .nav[data-indicator] .on {
+  background: none;
+  border-image: none;
+}

@@ -450,6 +450,104 @@ def test_the_room_button_goes_public_friends_invite_private(game: Game) -> None:
         g.shot(shot)
 
 
+BAR_ART = Path(os.environ.get("ROOM_BAR_ART", str(ROOT / "run" / "artifacts" / "game-code" / "rooms" / "bar")))
+
+
+def header_models_hidden(g: Game) -> tuple[bool, bool]:
+    """Brawl's ITEM and STAGE (or, on a CSS without Brawl's online art, the ones from the disc)
+    hidden: their ScnMdlSimple's +0xCC flags have 0x60 set (nwSMSetVisibility)."""
+    task = css_task(g)
+    objs = [B.css_model(g.c.read_mem, task, f"MenSelchrState000{n}_TopN") for n in (5, 6)]
+    art = button_art(g)
+    if art and art[1] == task and art[2] and art[3]:
+        objs = [art[2], art[3]]
+    return tuple(bool(g.u32(g.u32(o + 0xC) + 0xCC) & 0x60) for o in objs)
+
+
+@pytest.fixture
+def bar_game(dolphin_exe):
+    g = Game("rooms-ui-bar", art=BAR_ART)
+    yield g
+    g.close()
+
+
+def test_room_bar(bar_game: Game) -> None:
+    """The room's own bar and tags (room_bar.cpp; the board card on the in-game UI, its mockups'
+    third round): on and drawn, the room's code and the status line in it, the four buttons in one
+    row with the rightmost one's middle inside the hand's reach, the ruleset, the stage choice and
+    the host's hints as tags. The hand on each button is on the hand button it stands for (0x30
+    RULES, 0x1A the mode, 0x19 the room's, 0x31 SIT OUT) and the bar names it; the hand's model is
+    drawn after the bar, the word after the hand (the shots 02-hand-*); A on the room's
+    button goes FRIENDS and A on the mode TEAMS, as Brawl's ITEM and STAGE did; those two are
+    hidden. Runs on any build's template (PPHARNESS_TEMPLATE; the look by its layout)."""
+    g = bar_game
+    g.c.game_bridge_config(enabled=False)
+    create_room(g)
+    wait_button_art(g)
+    g.sim.add_player(1, "alice")
+    g.wait(30)
+    bar = room_bar(g)
+    assert bar and bar["on"], bar
+    drawn = bar["drawn"]
+    g.wait(20)
+    bar = room_bar(g)
+    assert bar["drawn"] > drawn, bar
+    assert len(bar["code"]) == 4 and bar["code"].isalpha(), bar
+    assert bar["status"], bar
+    rects = bar["rects"]
+    assert all(r[1] - r[0] > 1.0 and r[2] - r[3] > 1.0 for r in rects), rects
+    for a, b in zip(rects, rects[1:]):
+        assert a[1] < b[0] and abs(a[2] - b[2]) < 0.01, rects   # one row, left to right
+    assert (rects[3][0] + rects[3][1]) / 2 < 32.0, rects        # (the hand goes no further right)
+    assert bar["tag"][0] and "open/close" in bar["tag"][2] and "kick" in bar["tag"][3], bar["tag"]
+    assert header_models_hidden(g) == (True, True)
+    g.shot("01-bar")
+    for i, want in enumerate((0x30, 0x1A, 0x19, 0x31)):
+        r = rects[i]
+        g.hand_to((r[0] + r[1]) / 2, (r[2] + r[3]) / 2, tol=0.4)
+        g.wait(5)
+        assert hand_button(g) == want and room_bar(g)["hovered"] == want, (hex(want), hex(hand_button(g)))
+        g.shot(f"02-hand-{want:02x}")
+    # The hand over the bar (room_bar.cpp handsAfterBar): its model draws nothing in the opaque
+    # pass and all of it in the translucent one, at priority 74, right after the bar (73).
+    hand_scn = g.u32(g.u32(g.area(0) + 0x1A8) + 0x44)
+    opa = g.c.read_mem(g.u32(hand_scn + 0x110), 1)[0]
+    xlu = g.c.read_mem(g.u32(hand_scn + 0x114), 1)[0]
+    assert (opa, xlu, g.c.read_mem(hand_scn + 0xD1, 1)[0]) == (0x01, 0x04, 74), (opa, xlu)
+    g.hand_to(*header_button(g, "public"), tol=0.4)
+    g.tap("A")
+    g.wait(30)
+    assert g.sim.room.visibility == 2, g.sim.room.visibility
+    g.shot("03-friends")
+    g.hand_to(*header_button(g, "mode"), tol=0.4)
+    g.tap("A")
+    g.wait(30)
+    assert g.sim.room.teams, "FFA to TEAMS"
+    g.shot("04-teams")
+
+
+def test_online_button_says_brawl_online(bar_game: Game) -> None:
+    """The top page's ONLINE button (online_button.cpp; the same card): its label (MenMainFrTop15,
+    RGB5A3 on P+, IA4 on Combo Mode) drawn again with the emissary emblem and BRAWL ONLINE, once,
+    its quad made larger and moved up to the disc's middle, and the Wi-Fi arcs (MenMainFrTop06,
+    I4) cleared. Any build's template."""
+    g = bar_game
+    g.c.game_bridge_config(enabled=False)
+    g.steps("until muMenuMain 3000", "wait 60")
+    g.sim = roomsim.RoomSim(g.c)
+    g.wait(30)
+    g.tap("B")
+    g.wait(150)
+    drawn, fmt, w, h, raised = struct.unpack(">5I", g.c.read_mem(ppom_sym(g, "g_onlineButton"), 20))
+    g.shot("10-top-page")
+    if fmt not in (2, 5):
+        pytest.skip("the build's ONLINE label is format %d (left as it is)" % fmt)
+    assert drawn >= 1 and w >= 64 and h >= 48, (drawn, fmt, w, h)
+    assert raised >= 1, "the label's quad not moved up (online_button.cpp raiseLabel)"
+    g.wait(60)
+    assert struct.unpack(">I", g.c.read_mem(ppom_sym(g, "g_onlineButton"), 4))[0] == drawn, "drawn again"
+
+
 def wait_button_art(g: Game, frames: int = 300) -> None:
     """On a CSS without Brawl's online art (REX) the room's buttons come from the disc, the first
     time about 70 frames after the CSS is up: until they are placed (or cannot be had). Nothing to
@@ -509,9 +607,33 @@ def header_button(g: Game, which: str) -> tuple[float, float]:
     return PUBLIC_BUTTON if i == 0 else MODE_BUTTON
 
 
+def room_bar(g: Game) -> dict | None:
+    """The room's bar (room_bar.cpp g_roomBar): on, frames drawn, its buttons' rects (RULES, the
+    mode, PUBLIC..., SIT OUT: left, right, top, bottom; zeros when not shown), the hand's button,
+    the look (0 P+, 1 Combo Mode, 2 vBrawl, 3 REX's), the screen's edges, the code, the status
+    and the tags it shows. None: a plugin without it."""
+    try:
+        a = ppom_sym(g, "g_roomBar")
+    except (KeyError, OSError, ValueError, TypeError):
+        return None
+    head = 16 + 64 + 4 + 8 + 8
+    raw = g.c.read_mem(a, head + 8 + 96 + 5 * 112)
+    v = struct.unpack(">4I16fi2f2I", raw[:head])
+    text = lambda b: b.split(b"\0")[0].decode("utf-8", "replace")
+    return {"on": v[0], "drawn": v[1], "made": v[2], "look": v[3],
+            "rects": [tuple(v[4 + 4 * k:8 + 4 * k]) for k in range(4)],
+            "hovered": v[20], "edge": (v[21], v[22]), "tags": v[23], "lines": v[24],
+            "code": text(raw[head:head + 8]), "status": text(raw[head + 8:head + 104]),
+            "tag": [text(raw[head + 104 + 112 * k:head + 216 + 112 * k]) for k in range(5)]}
+
+
 def header_buttons_shown(g: Game) -> tuple[bool, bool]:
     """ITEM / STAGE (PUBLIC / FFA in a room: MenSelchrState0005 / 0006, P+'s muSelCharTask +0x420 /
-    +0x424: B.css_model) visible, as banner_shown reads the READY TO FIGHT banner."""
+    +0x424: B.css_model) visible, as banner_shown reads the READY TO FIGHT banner; with the room's
+    bar on (room_bar.cpp, which hides those) its PUBLIC and FFA buttons."""
+    bar = room_bar(g)
+    if bar and bar["on"]:
+        return (any(bar["rects"][2]), any(bar["rects"][1]))
     task = css_task(g)
     objs = [B.css_model(g.c.read_mem, task, f"MenSelchrState000{n}_TopN") for n in (5, 6)]
     art = button_art(g)
@@ -708,7 +830,12 @@ def test_rules_button(rules_game: Game) -> None:
     l, r, t, b = st["rect"]
     assert st["made"] == 1, st
     pub = header_button(g, "public")
-    assert r < pub[0] - 2.0 and r - l > 3.0 and b < pub[1] < t, (st, pub)
+    bar = room_bar(g)
+    if bar and bar["on"]:
+        # the room's bar: a square button, its row's first (room_bar.cpp)
+        assert r < pub[0] - 1.0 and r - l > 2.5 and b < pub[1] < t, (st, pub)
+    else:
+        assert r < pub[0] - 2.0 and r - l > 3.0 and b < pub[1] < t, (st, pub)
     g.shot("01-room-css")
 
     # The hand on it: its button in the hand (+0xAC), the highlight playing, as on PUBLIC.
@@ -881,7 +1008,25 @@ class RoomPlayView:
                 "choice": d[7], "code": text(d[8:16]), "ruleset": text(d[20:60]), "set": text(d[60:100])}
 
     def line(self) -> str:
+        """The line as the room's window prints it; with the room's bar on (room_bar.cpp), as its
+        tags show it: "Ruleset: " and the first tag's name, the second's after three spaces."""
+        tags = bar_play_tags(self.g)
+        if tags is not None:
+            return "   ".join(["Ruleset: " + tags[0]] + tags[1:]) if tags else ""
         return self.g.c.read_mem(self.line_addr, 200).split(b"\0")[0].decode("utf-8", "replace")
+
+
+def bar_play_tags(g: Game) -> list[str] | None:
+    """The room's bar's tags for the ruleset and the set or stage choice (the host's after them:
+    room_bar.cpp layTags), or None with the bar off."""
+    bar = room_bar(g)
+    if not bar or not bar["on"]:
+        return None
+    host = lambda t: t.startswith("Host: ") or t in ("\x01 open/close", "Hold \x01 kick")  # noqa: E731
+    play = [t for t in bar["tag"][:bar["tags"]]]
+    while play and host(play[-1]):
+        play.pop()
+    return play
 
 
 SHOWN_SIZE = 7 + 46   # room_css.cpp Shown: 7 bytes, then name[NAME_SIZE] (15 characters as UTF-8)
@@ -1304,7 +1449,12 @@ def long_set_line(g: Game) -> None:
     g.hand_to(20.0, 12.0, tol=0.5)
     g.wait(10)
     want = "Ruleset: " + LONG_RULESET + "\nBo3: %s 1 - 0 %s" % LONG_NAMES
-    assert RoomPlayView(g).line() == want, RoomPlayView(g).line()
+    tags = bar_play_tags(g)
+    if tags is not None:
+        # the room's bar: a tag each, whole
+        assert tags == [LONG_RULESET, "Bo3: %s 1 - 0 %s" % LONG_NAMES], tags
+    else:
+        assert RoomPlayView(g).line() == want, RoomPlayView(g).line()
     # a short one stays on one line
     r.ruleset_name = "Short"
     g.wait(30)
@@ -1356,6 +1506,9 @@ def test_room_play_line_as_a_column(play_game: Game) -> None:
     g = play_game
     g.c.game_bridge_config(enabled=False)
     create_room(g, COLUMN_LAYOUT)
+    bar = room_bar(g)
+    if bar and bar["on"]:
+        pytest.skip("the room's bar shows the line as tags (test_room_bar)")
     layout = ppom.read_layout(g.c, g.sim.b)
     assert "cssText" in layout["set"] and layout["cssText"][3] == 1.0, layout
     view = RoomPlayView(g)
@@ -1374,6 +1527,57 @@ def test_room_play_line_as_a_column(play_game: Game) -> None:
     want = "Ruleset:\n" + LONG_RULESET + "\nBo3:\n%s 1 - 0 %s" % LONG_NAMES
     assert view.line() == want, view.line()
     g.shot("21-ruleset-column")
+
+
+MSG_DRAW_CALLBACK = 0x8006B9BC   # Message's draw callback (its vtable +0x1C); its next at +0x18
+CSS_RULE_MODEL = 0x150           # P+'s CSS task: the rule line's MuObject (build.cpp CSS_MODEL_V32)
+
+
+def rule_line_callbacks(g: Game) -> list[int]:
+    """The message windows' draw callbacks in the CSS rule line model's chain (ScnObj +0xD4), in
+    order; a loop raises."""
+    scene = g.u32(g.u32(0x805A0060) + 4)
+    task = g.u32(scene + 0x400)
+    mdl = g.u32(g.u32(task + CSS_RULE_MODEL) + 0x10)
+    ptr = lambda p: 0x80000000 <= p < 0x81800000 or 0x90000000 <= p < 0x94000000  # noqa: E731
+    seen: list[int] = []
+    cb = g.u32(mdl + 0xD4)
+    while ptr(cb) and ptr(g.u32(cb)) and g.u32(g.u32(cb) + 0x1C) == MSG_DRAW_CALLBACK:
+        assert cb not in seen, "the rule line's draw callbacks loop: %s -> %08x" % (["%08x" % x for x in seen], cb)
+        seen.append(cb)
+        cb = g.u32(cb + 0x18)
+    return seen
+
+
+def test_room_bar_places_after_the_css(play_game: Game) -> None:
+    """A build's bar places (LAYOUT cssBar) that come after the room's character select attached
+    its windows (the server's hello late: bug report #812, R+ on EmissaryRecomp) move the windows:
+    each is attached again, and taken out of the rule line model's draw chain first. Attached on
+    top of itself the chain was a loop, and the next draw's message callbacks called each other
+    until the stack ran out."""
+    g = play_game
+    g.c.game_bridge_config(enabled=False)
+    create_room(g)
+    g.wait(60)
+    before = rule_line_callbacks(g)
+    assert len(before) >= 3, before   # window 0 (the CSS's rule line), the room's code and lines
+    sim = g.sim
+    sim.layout = {**sim.layout, "cssBar": ppom.layout_of("rex_")["cssBar"]}
+    assert ppom.write_layout(g.c, sim.b, sim.layout, seq=2)   # as GameBridge writes a late hello's
+    # (Not sim.service, which waits for frames: the game stopped in the loop.)
+    polls = g.c.status().input_polls
+    deadline = time.monotonic() + 20.0
+    while g.c.status().input_polls < polls + 120:
+        if time.monotonic() > deadline:
+            pytest.fail("the game stopped after the bar's places changed (its draw's message "
+                        "callbacks called each other until the stack ran over the heap)")
+        time.sleep(0.2)
+    assert "cssBar" in ppom.read_layout(g.c, sim.b)["set"]
+    after = rule_line_callbacks(g)
+    assert sorted(after) == sorted(before), (before, after)
+    g.wait(60)
+    assert g.scene() == "scSelctCharacter", g.scene()
+    g.shot("22-bar-places-after-the-css")
 
 
 KANA_NAMES = ("にゃwにゃ", "サクラサクラサクラサクラサクラ")

@@ -1420,3 +1420,27 @@
   overflow: visible;
   white-space: nowrap;
 }
+
+/* Depth (docs/design/depth-and-motion.md): a card over the backdrop. */
+.roomPanel {
+  border-color: transparent;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}
+
+/* Depth (docs/design/depth-and-motion.md): a section's head sits on the panel, its rows on the card under it. */
+.section {
+  border-color: transparent;
+  background-color: var(--card);
+  box-shadow: var(--card-shadow);
+}
+
+.section .bar {
+  background-color: color-mix(in oklab, var(--page) 96%, white);
+  border-radius: 10px 10px 0 0;
+  border-bottom-color: rgb(0 0 0 / 30%);
+}
+
+.roomList > li + li {
+  border-top-color: rgb(255 255 255 / 5%);
+}

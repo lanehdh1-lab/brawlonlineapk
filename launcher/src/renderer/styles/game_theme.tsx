@@ -1,5 +1,6 @@
 import type { GameAssetManifest, GameAssetsState } from "@game_assets/types";
 import { GAME_ASSET_BASE_URL } from "@game_assets/types";
+import type { LauncherFont } from "@settings/types";
 import log from "electron-log";
 import { create } from "zustand";
 
@@ -118,8 +119,80 @@ export function framesFromManifest(manifest: GameAssetManifest, prepared?: Prepa
   };
 }
 
-/** CSS for fonts and asset variables; applied on :root. */
-export function buildThemeCss(manifest: GameAssetManifest, prepared: PreparedTheme | null): string {
+const FAMILY_PREFIX = "family:";
+
+/** TF2 Build, carried by the launcher (styles/fonts.scss): the theme picker's third font. */
+const TF2_FONT_FAMILY = "TF2 Build";
+
+/** The stored font as one of its kinds (anything else is Brawl's own). */
+export function launcherFontOf(value: unknown): LauncherFont {
+  if (value === "system" || value === "tf2") {
+    return value;
+  }
+  if (typeof value === "string" && value.startsWith(FAMILY_PREFIX) && customFontFamily(value as LauncherFont)) {
+    return value as LauncherFont;
+  }
+  return "game";
+}
+
+/** The setting for an installed font the player picked (Pick Your Own). */
+export const customLauncherFont = (family: string): LauncherFont => `${FAMILY_PREFIX}${family}`;
+
+/** The installed font's family name of a Pick Your Own choice, else null. */
+export function customFontFamily(font: LauncherFont): string | null {
+  return font.startsWith(FAMILY_PREFIX) ? font.slice(FAMILY_PREFIX.length).trim() || null : null;
+}
+
+/** A family name as a CSS string: quoted, its quotes and backslashes escaped, control characters dropped. */
+const cssFamily = (family: string) =>
+  `"${family
+    .replace(/\p{Cc}/gu, "")
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')}"`;
+
+/** The font a theme picker choice shows its sample ("Aa") in. */
+export function launcherFontFamily(font: LauncherFont): string {
+  const custom = customFontFamily(font);
+  if (custom) {
+    return `${cssFamily(custom)}, ${SYSTEM_FONT_STACK}`;
+  }
+  if (font === "tf2") {
+    return `"${TF2_FONT_FAMILY}", ${SYSTEM_FONT_STACK}`;
+  }
+  return font === "game" ? `"${MENU_FONT_FAMILY}", ${SYSTEM_FONT_STACK}` : SYSTEM_FONT_STACK;
+}
+
+/**
+ * The body and title font variables. The body follows the player's font (the theme picker's Aa choices): Game is
+ * Brawl's menu font when the extraction has it, System none (with_font.ts), TF2 Build the launcher's copy of it, Pick
+ * Your Own the installed font. The
+ * titles (the sidebar's Brawl Online, page names, the changelog's versions: with_font.ts titleFont) are styled on
+ * purpose and keep Brawl's title font whatever the player picks.
+ */
+function fontVars(font: LauncherFont, manifest: GameAssetManifest | null): string[] {
+  const vars: string[] = [];
+  const menuFont = manifest?.fonts.menuFont;
+  const custom = customFontFamily(font);
+  if (custom || font === "tf2") {
+    vars.push(`--font-body: ${launcherFontFamily(font)};`);
+  } else if (font === "game" && menuFont) {
+    vars.push(`--font-body: "${MENU_FONT_FAMILY}", ${SYSTEM_FONT_STACK};`);
+  }
+  if (manifest?.fonts.titleFont ?? menuFont) {
+    vars.push(`--font-title: "${TITLE_FONT_FAMILY}", ${SYSTEM_FONT_STACK};`);
+  }
+  return vars;
+}
+
+/**
+ * CSS for fonts and asset variables; applied on :root. Brawl's fonts are declared whatever the player's font (the
+ * picker's Game sample is drawn in the menu font); `font` decides the body text's font (fontVars).
+ */
+export function buildThemeCss(
+  manifest: GameAssetManifest,
+  prepared: PreparedTheme | null,
+  font: LauncherFont = "game",
+): string {
   const lines: string[] = [];
   const menuFont = manifest.fonts.menuFont;
   const titleFont = manifest.fonts.titleFont ?? menuFont;
@@ -130,13 +203,7 @@ export function buildThemeCss(manifest: GameAssetManifest, prepared: PreparedThe
     lines.push(`@font-face { font-family: "${TITLE_FONT_FAMILY}"; src: url("${assetUrl(titleFont.file)}"); }`);
   }
 
-  const vars: string[] = [];
-  if (menuFont) {
-    vars.push(`--font-body: "${MENU_FONT_FAMILY}", ${SYSTEM_FONT_STACK};`);
-  }
-  if (titleFont) {
-    vars.push(`--font-title: "${TITLE_FONT_FAMILY}", ${SYSTEM_FONT_STACK};`);
-  }
+  const vars = fontVars(font, manifest);
 
   if (prepared) {
     // The gradient itself is not drawn (it hid controls at its bright top): the tile goes over the flat page colour.
@@ -185,8 +252,9 @@ export function paletteVars(p: ThemePalette): string[] {
   ];
 }
 
-/** CSS for a theme colour without game assets: the plain look in its colours. */
-export const buildPlainThemeCss = (palette: ThemePalette) => `:root { ${paletteVars(palette).join(" ")} }`;
+/** CSS for a theme colour without game assets: the plain look in its colours (and the player's font). */
+export const buildPlainThemeCss = (palette: ThemePalette, font: LauncherFont = "game") =>
+  `:root { ${[...paletteVars(palette), ...fontVars(font, null)].join(" ")} }`;
 
 export function applyCss(css: string | null) {
   // The sidebar's current page wears the selected-entry frame only when the theme has one (sidebar.module.css).

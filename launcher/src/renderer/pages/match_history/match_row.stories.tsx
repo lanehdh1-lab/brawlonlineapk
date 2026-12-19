@@ -1,14 +1,17 @@
-import Table from "@mui/material/Table";
-import TableBody from "@mui/material/TableBody";
-import TableCell from "@mui/material/TableCell";
-import TableHead from "@mui/material/TableHead";
-import TableRow from "@mui/material/TableRow";
-
 import type { MatchHistoryItem, MatchHistoryPlayer } from "@/services/backend/types";
 
 import { MatchRow } from "./match_history_page";
-import { MatchHistoryPageMessages as Messages } from "./match_history_page.messages";
+import type { MatchSet } from "./match_sets";
 import { condenseRoomRuns } from "./room_runs";
+
+/** A server set with none of its games here. */
+const setOf = (item: MatchHistoryItem): MatchSet => ({
+  key: item.matchId,
+  time: Date.parse(item.createdAt),
+  item,
+  games: [],
+  replays: null,
+});
 
 export default {
   title: "pages/MatchHistory/MatchRow",
@@ -106,22 +109,20 @@ const rows: MatchHistoryItem[] = [
 ];
 
 export const AllModes = () => (
-  <Table size="small">
-    <TableHead>
-      <TableRow>
-        <TableCell>{Messages.mode()}</TableCell>
-        <TableCell>{Messages.date()}</TableCell>
-        <TableCell>{Messages.you()}</TableCell>
-        <TableCell align="center">{Messages.score()}</TableCell>
-        <TableCell>{Messages.opponent()}</TableCell>
-      </TableRow>
-    </TableHead>
-    <TableBody>
-      {rows.map((m) => (
-        <MatchRow key={m.matchId} item={m} myUid={ME} />
-      ))}
-    </TableBody>
-  </Table>
+  <div style={{ width: 720 }}>
+    {rows.map((m) => (
+      <MatchRow key={m.matchId} set={setOf(m)} me={{ uid: ME }} myUid={ME} />
+    ))}
+  </div>
+);
+
+/** A narrow page (the container query under 700 px): the tiles go under the row and the names have the room. */
+export const Narrow = () => (
+  <div style={{ width: 420, containerType: "inline-size" }}>
+    {rows.map((m) => (
+      <MatchRow key={m.matchId} set={setOf(m)} me={{ uid: ME }} myUid={ME} />
+    ))}
+  </div>
 );
 
 /** A room's games in a row with the same players, as one row each (bug report #387): a 1v1 run and a free-for-all run. */
@@ -159,11 +160,9 @@ const runs = condenseRoomRuns(
 );
 
 export const RoomRuns = () => (
-  <Table size="small">
-    <TableBody>
-      {runs.map((m) => (
-        <MatchRow key={m.matchId} item={m} myUid={ME} />
-      ))}
-    </TableBody>
-  </Table>
+  <div style={{ width: 720 }}>
+    {runs.map((m) => (
+      <MatchRow key={m.matchId} set={setOf(m)} me={{ uid: ME }} myUid={ME} />
+    ))}
+  </div>
 );

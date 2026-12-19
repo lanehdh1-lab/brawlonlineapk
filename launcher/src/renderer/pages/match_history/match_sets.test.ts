@@ -1,0 +1,220 @@
+import type { FileResult, PlayerInfo } from "@replays/types";
+import { describe, expect, it } from "vitest";
+
+import type { MatchHistoryItem } from "@/services/backend/types";
+
+import {
+  gameRecord,
+  gamesByMatch,
+  headToHead,
+  iWon,
+  localSets,
+  mergeSets,
+  modeOfFile,
+  myPort,
+  sessionsOf,
+  viewerOf,
+  winsByPlayer,
+} from "./match_sets";
+
+const ME = { uid: "me", code: "ME#1" };
+
+const player = (port: number, code: string, won: boolean, extra: Partial<PlayerInfo> = {}): PlayerInfo => ({
+  playerIndex: port - 1,
+  port,
+  type: 0,
+  characterId: 9,
+  characterColor: 0,
+  teamId: undefined,
+  isWinner: won,
+  connectCode: code,
+  displayName: code.split("#")[0],
+  tag: undefined,
+  startStocks: 3,
+  ...extra,
+});
+
+/** A game of `match` (number `n`) that the player won or lost against `them`, at `time`. */
+const game = (
+  match: string | undefined,
+  n: number,
+  iWin: boolean | null,
+  time: string,
+  them = "BOB#2",
+  mine: Partial<PlayerInfo> = { userId: "me" },
+): FileResult => ({
+  id: `${match}-${n}`,
+  fileName: `${match} G${n}.brep`,
+  fullPath: `C:/r/${match} G${n}.brep`,
+  game: {
+    players: [player(1, "ME#1", iWin === true, mine), player(2, them, iWin === false)],
+    isTeams: false,
+    stageId: 1,
+    startTime: time,
+    platform: undefined,
+    consoleNickname: undefined,
+    mode: undefined,
+    lastFrame: 3600,
+    timerType: undefined,
+    startingTimerSeconds: undefined,
+    sessionId: match,
+    gameNumber: match ? n : undefined,
+  },
+});
+
+const server = (matchId: string, createdAt: string): MatchHistoryItem => ({
+  matchId,
+  mode: "unranked",
+  createdAt,
+  status: "ASSIGNED",
+  ranked: false,
+  players: [],
+  winner: null,
+  endReason: null,
+});
+
+describe("match sets", () => {
+  it("finds the player by their account, else by their code, and who won each game", () => {
+    const won = game("m1", 1, true, "2026-12-17T22:00:00Z");
+    expect(myPort(won, ME)).toBe(1);
+    expect(myPort(game("m1", 1, true, "2026-12-17T22:00:00Z", "BOB#2", {}), { code: "ME#1" })).toBe(1);
+    expect(myPort(won, { uid: "someone else", code: "NOPE#9" })).toBeUndefined();
+    expect(iWon(won, ME)).toBe(true);
+    expect(iWon(game("m1", 2, false, "2026-12-17T22:05:00Z"), ME)).toBe(false);
+    // Nobody won (a quit, a disconnect): neither.
+    expect(iWon(game("m1", 3, null, "2026-12-17T22:10:00Z"), ME)).toBeUndefined();
+    expect(
+      gameRecord([won, game("m1", 2, false, "2026-12-17T22:05:00Z"), game("m1", 3, null, "2026-12-17T22:10:00Z")], ME),
+    ).toEqual([1, 1]);
+  });
+
+  it("groups games by their match in the order they were played; a game of no match is its own", () => {
+    const grouped = gamesByMatch([
+      game("m1", 2, false, "2026-12-17T22:05:00Z"),
+      game(undefined, 1, true, "2026-12-17T21:00:00Z"),
+      game("m1", 1, true, "2026-12-17T22:00:00Z"),
+      // The same file twice (two folders listing it): once.
+      game("m1", 1, true, "2026-12-17T22:00:00Z"),
+    ]);
+    expect([...grouped.keys()]).toEqual(["m1", "file:C:/r/undefined G1.brep"]);
+    expect(grouped.get("m1")!.map((g) => g.game.gameNumber)).toEqual([1, 2]);
+  });
+
+  it("puts each server set's games under it and the games of no server set among them by time", () => {
+    const sets = mergeSets({
+      rows: [server("new", "2026-12-17T23:00:00Z"), server("old", "2026-12-17T20:00:00Z")],
+      games: gamesByMatch([game("new", 1, true, "2026-12-17T23:01:00Z")]),
+      localOnly: [
+        game("friend", 1, true, "2026-12-17T21:00:00Z"),
+        // Older than every server set loaded: may be one of the sets not loaded yet.
+        game("older", 1, true, "2026-12-16T21:00:00Z"),
+        // A server set's game: not its own set.
+        game("new", 2, false, "2026-12-17T23:05:00Z"),
+      ],
+      complete: false,
+    });
+    expect(sets.map((s) => s.key)).toEqual(["new", "local:friend", "old"]);
+    expect(sets[0].games).toHaveLength(1);
+    expect(sets[2].games).toEqual([]);
+
+    const all = mergeSets({
+      rows: [],
+      games: new Map(),
+      localOnly: [game("older", 1, true, "2026-12-16T21:00:00Z")],
+      complete: true,
+    });
+    expect(all.map((s) => s.key)).toEqual(["local:older"]);
+  });
+
+  it("counts the sets and games against one player from the replays here", () => {
+    const games = [
+      game("a", 1, true, "2026-12-17T22:00:00Z"),
+      game("a", 2, true, "2026-12-17T22:05:00Z"),
+      game("b", 1, false, "2026-12-17T23:00:00Z"),
+      game("b", 2, true, "2026-12-17T23:05:00Z"),
+      game("b", 3, false, "2026-12-17T23:10:00Z"),
+      // Someone else's set.
+      game("c", 1, true, "2026-12-17T23:20:00Z", "CY#3"),
+    ];
+    expect(headToHead(games, ME, "BOB#2")).toEqual({ sets: [1, 1], games: [3, 2] });
+  });
+
+  it("splits the sets where an hour or more passed", () => {
+    const t = (hm: string) => ({ time: Date.parse(`2026-12-17T${hm}:00Z`) });
+    expect(sessionsOf([t("23:00"), t("22:30"), t("20:00"), t("19:30"), t("18:30")]).map((s) => s.length)).toEqual([
+      2, 2, 1,
+    ]);
+  });
+});
+
+describe("local sets", () => {
+  /** A room game (its own match id, as the server makes every room game) between two players, at `time`. */
+  const roomGame = (id: string, time: string, aWins: boolean, a = "AL#1", b = "BO#2", port = 1): FileResult => {
+    const g = game(id, 1, null, time);
+    return {
+      ...g,
+      fileName: `2026-12-17 0227 Room G${id.slice(1)} - x.brep`,
+      fullPath: `C:/r/${id}.brep`,
+      game: {
+        ...g.game,
+        sessionId: id,
+        // (A room's slots change between games.)
+        players: [player(port, a, aWins), player(3 - port, b, !aWins)],
+      },
+    };
+  };
+
+  it("reads the mode from the file's name", () => {
+    expect(modeOfFile("2026-12-17 0227 Room G42 - KoF (Diddy Kong) vs sarahkitty (Mario).brep")).toBe("room");
+    expect(modeOfFile("2026-12-17 0227 Ranked G2 - a vs b.brep")).toBe("ranked");
+    expect(modeOfFile("2026-12-17 0227 2v2 G1 - a vs b.brep")).toBe("twos");
+    expect(modeOfFile("2026-12-17 0227 Spectated Room G3 - a vs b.brep")).toBe("room");
+    expect(modeOfFile("Game 1.brep")).toBeUndefined();
+  });
+
+  it("makes a room's games in a row with the same players one set, and each player's wins add up across slots", () => {
+    const games = [
+      roomGame("r1", "2026-12-17T02:00:00Z", true),
+      roomGame("r2", "2026-12-17T02:05:00Z", false, "AL#1", "BO#2", 2),
+      roomGame("r3", "2026-12-17T02:10:00Z", true),
+      // Someone else: a set of its own.
+      roomGame("r4", "2026-12-17T02:15:00Z", true, "AL#1", "CY#3"),
+      // The first two again, but after a long break.
+      roomGame("r5", "2026-12-17T03:30:00Z", true),
+    ];
+    const sets = localSets(games);
+    expect(sets.map((s) => s.map((g) => g.game.sessionId))).toEqual([["r5"], ["r4"], ["r1", "r2", "r3"]]);
+    expect(winsByPlayer(sets[2]).map((w) => [w.player.connectCode, w.wins])).toEqual([
+      ["AL#1", 2],
+      ["BO#2", 1],
+    ]);
+  });
+
+  it("sees a set from the player's side, else from the side of two others that won more of it", () => {
+    const games = [
+      game("m1", 1, true, "2026-12-17T22:00:00Z"),
+      game("m1", 2, false, "2026-12-17T22:05:00Z"),
+      game("m1", 3, true, "2026-12-17T22:10:00Z"),
+    ];
+    expect(viewerOf(games, ME)).toBe(ME);
+    // Another's set (spectated): ME#1 won two of three.
+    const other = { uid: "x", code: "X#9" };
+    const viewer = viewerOf(games, other);
+    expect(viewer).toEqual({ uid: "me", code: "ME#1" });
+    expect(games.map((g) => iWon(g, viewer))).toEqual([true, false, true]);
+    expect(viewerOf(games.slice(1, 2), other)).toEqual({ uid: null, code: "BOB#2" });
+  });
+
+  it("keeps a ranked set's games together and apart from the room games around it", () => {
+    const ranked = (n: number, time: string) => ({
+      ...game("m1", n, true, time),
+      fileName: `2026-12-17 0227 Ranked G${n} - x.brep`,
+    });
+    const sets = localSets([
+      ranked(1, "2026-12-17T02:00:00Z"),
+      ranked(2, "2026-12-17T02:05:00Z"),
+      roomGame("r1", "2026-12-17T02:10:00Z", true, "ME#1", "BOB#2"),
+    ]);
+    expect(sets.map((s) => s.length)).toEqual([1, 2]);
+  });
+});

@@ -43,6 +43,7 @@ pub const INSTALL_UPDATE: &str = "installUpdate";
 pub const CLEAR_TEMP_FOLDER: &str = "clearTempFolder";
 pub const RUN_NETWORK_DIAGNOSTICS: &str = "runNetworkDiagnostics";
 pub const LIST_NETPLAY_NETWORKS: &str = "listNetplayNetworks";
+pub const LIST_SYSTEM_FONTS: &str = "listSystemFonts";
 pub const LAUNCHER_UPDATE_FOUND_EVENT: &str = "launcherupdate_found";
 pub const LAUNCHER_UPDATE_DOWNLOADING_EVENT: &str = "launcherupdate_download";
 pub const LAUNCHER_UPDATE_READY_EVENT: &str = "launcherupdate_ready";
@@ -176,6 +177,9 @@ pub trait AppForMain: Send + Sync {
     fn switch_value(&self, name: &str) -> String;
     /// `screen.getAllDisplays()` and the display of the first visible window; `None` when reading them fails.
     fn displays(&self) -> Option<(Vec<DisplayLike>, Option<DisplayLike>)>;
+    /// Linux: the CPU's clocks and limits, the power profile, charger and battery, the AMD GPUs' power caps
+    /// ([`crate::power_info::linux_power_line`]); `None` elsewhere.
+    fn power_state(&self) -> Option<String>;
     fn show_save_dialog(&self, options: SaveDialogOptions) -> BoxFuture<'static, MainResult<SaveDialogResult>>;
     /// `shell.showItemInFolder(path)`.
     fn show_item_in_folder(&self, path: &str);
@@ -427,6 +431,16 @@ pub fn setup(registry: &mut Registry, events: Events, deps: MainSetup) -> Update
         js_payload::hashed(&js_payload::of(&raw), Networks { networks: list_netplay_networks() })
     });
 
+    // The installed fonts for the theme picker's Pick Your Own list; the first call reads them (off the runtime).
+    registry.handle_wire(LIST_SYSTEM_FONTS, move |raw: Value| async move {
+        #[derive(Serialize)]
+        struct Fonts {
+            families: Vec<String>,
+        }
+        let families = tokio::task::spawn_blocking(crate::system_fonts::system_font_families).await.unwrap_or_default();
+        js_payload::hashed(&js_payload::of(&raw), Fonts { families })
+    });
+
     UpdateEvents { events, settings: deps.settings.clone(), app_updater: deps.app_updater.clone() }
 }
 
@@ -564,6 +578,10 @@ pub async fn system_info(deps: &MainSetup) -> String {
         "Displays",
         app.displays().map(|(all, own)| describe_displays(&all, own.as_ref())).unwrap_or_else(|| "unknown".to_string()),
     ));
+    // What held the PC's clocks down (bug report #814: a ROG Ally on SteamOS ran the game at half speed).
+    if let Some(power) = app.power_state() {
+        lines.push(("Power", power));
+    }
     lines.push(("Interface size", format!("{} %", js::number_to_string(settings.interface_zoom().unwrap_or(100.0)))));
     lines.push(("Netplay Dolphin", dolphin_line(DolphinLaunchType::Netplay)));
     lines.push(("Playback Dolphin", dolphin_line(DolphinLaunchType::Playback)));

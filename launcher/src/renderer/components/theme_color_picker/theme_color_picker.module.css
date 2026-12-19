@@ -61,10 +61,61 @@
   color: var(--text-secondary);
 }
 
-/* The hex code field (bug #645), under the slider, as wide as the wheel. */
+/* Under the slider: the hex code field (bug #645), only as wide as a code, and the fonts at the right (bug #802). */
+.hexRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.hex {
+  flex: none;
+  width: calc(8ch + 28px);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
 .hex input {
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
   text-align: center;
+}
+
+.fonts {
+  display: flex;
+  gap: 4px;
+}
+
+/* An "Aa" in its font, without a frame; the chosen one framed in the accent. Four fit beside the hex field. */
+.font {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 40px;
+  border: 2px solid transparent;
+  border-radius: 8px;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.font:hover:not(.fontOn) {
+  color: var(--text-primary);
+  background: rgb(255 255 255 / 6%);
+}
+
+.font:focus-visible {
+  outline: 2px solid var(--accent-primary-bright);
+  outline-offset: 1px;
+}
+
+.fontOn {
+  border-color: var(--accent-primary-bright);
+  background: rgb(255 255 255 / 8%);
+  color: var(--text-primary);
 }
 
 .buttons {
@@ -85,4 +136,51 @@
 
 .reset:hover {
   opacity: 0.8;
+}
+
+/* Pick Your Own's list: every installed font, each name in its font, under a search box. */
+.fontMenu {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 300px;
+  max-height: min(440px, 70vh);
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--surface-1);
+  border: 1px solid rgb(255 255 255 / 10%);
+}
+
+.fontMenuLoading {
+  display: flex;
+  justify-content: center;
+  padding: 16px;
+}
+
+.fontList {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.fontOption {
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 17px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.fontOption:hover {
+  background: rgb(255 255 255 / 8%);
+}
+
+.fontOptionOn {
+  background: color-mix(in srgb, var(--accent-primary) 30%, transparent);
 }

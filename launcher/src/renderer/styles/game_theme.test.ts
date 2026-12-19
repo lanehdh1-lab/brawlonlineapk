@@ -1,9 +1,20 @@
 import type { GameAssetManifest } from "@game_assets/types";
 import { describe, expect, it } from "vitest";
 
-import { buildPlainThemeCss, buildThemeCss, FRAME_SCALE, frameCss, framesFromManifest } from "./game_theme";
+import {
+  buildPlainThemeCss,
+  buildThemeCss,
+  customFontFamily,
+  customLauncherFont,
+  FRAME_SCALE,
+  frameCss,
+  framesFromManifest,
+  launcherFontFamily,
+  launcherFontOf,
+} from "./game_theme";
 import { createAppTheme, fallbackPalette } from "./theme";
 import { paletteFromThemeColor } from "./theme_color";
+import { SYSTEM_FONT_STACK } from "./with_font";
 
 const texture = (file: string, width: number, height: number, inset: number) => ({
   file,
@@ -91,6 +102,48 @@ describe("game theme frames", () => {
     expect(css).not.toContain("--theme-button-source");
     expect(css).not.toContain("--theme-play-hover-opacity");
     expect(css).toContain('--theme-panel-source: url("data:panel");');
+  });
+
+  it("puts the player's font (Brawl's, the system's or one they picked) on the body, never the titles", () => {
+    const font = (file: string) => ({ file, family: file, sheets: [], metrics: "", origin: "disc" });
+    const withFonts = { ...manifest, fonts: { menuFont: font("fonts/menu.ttf"), titleFont: font("fonts/title.ttf") } };
+    const menuFace = '@font-face { font-family: "GameMenuFont"; src: url("game-asset://cache/fonts/menu.ttf"); }';
+    const game = buildThemeCss(withFonts, prepared);
+    expect(game).toContain(menuFace);
+    expect(game).toContain('--font-body: "GameMenuFont", ');
+    expect(game).toContain('--font-title: "GameTitleFont", ');
+    // Brawl's fonts stay declared (the picker's Game sample is drawn in the menu font), and the titles keep
+    // Brawl's title font: only the body changes.
+    const system = buildThemeCss(withFonts, prepared, "system");
+    expect(system).toContain(menuFace);
+    expect(system).not.toContain("--font-body");
+    expect(system).toContain('--font-title: "GameTitleFont", ');
+    expect(system).toContain('--theme-buttonHover-source: url("data:buttonHover");');
+    const own = buildThemeCss(withFonts, prepared, customLauncherFont("Comic Sans MS"));
+    expect(own).toContain('--font-body: "Comic Sans MS", system-ui');
+    expect(own).toContain('--font-title: "GameTitleFont", ');
+    // Without a disc: Game and System are the system font, a picked font still applies.
+    const palette = paletteFromThemeColor("#d33c3c");
+    expect(buildPlainThemeCss(palette, "game")).not.toContain("--font-body");
+    expect(buildPlainThemeCss(palette, customLauncherFont("Bahnschrift"))).toContain('--font-body: "Bahnschrift", ');
+    // TF2 Build is the launcher's own: with or without a disc, for the body; titles keep Brawl's.
+    expect(buildPlainThemeCss(palette, "tf2")).toContain('--font-body: "TF2 Build", ');
+    const tf2 = buildThemeCss(withFonts, prepared, "tf2");
+    expect(tf2).toContain('--font-body: "TF2 Build", ');
+    expect(tf2).toContain('--font-title: "GameTitleFont", ');
+    // A name cannot end the CSS string or rule it is put in.
+    expect(launcherFontFamily(customLauncherFont('A"; } body { color: red \\'))).toMatch(
+      /^"A\\"; } body { color: red \\\\", system-ui/,
+    );
+    expect(launcherFontFamily("game")).toMatch(/^"GameMenuFont", /);
+    expect(launcherFontFamily("system")).toBe(SYSTEM_FONT_STACK);
+    expect(launcherFontFamily("tf2")).toMatch(/^"TF2 Build", /);
+    expect(launcherFontOf("tf2")).toBe("tf2");
+    expect(launcherFontOf("family:Bahnschrift")).toBe("family:Bahnschrift");
+    expect(launcherFontOf("family:  ")).toBe("game");
+    expect(launcherFontOf("atkinson")).toBe("game");
+    expect(launcherFontOf(undefined)).toBe("game");
+    expect(customFontFamily(customLauncherFont("Segoe UI"))).toBe("Segoe UI");
   });
 
   it("puts a theme colour's palette on before the frames are tinted, and without a disc", () => {

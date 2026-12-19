@@ -6,12 +6,15 @@ import IconButton from "@mui/material/IconButton";
 import Slider from "@mui/material/Slider";
 import TextField from "@mui/material/TextField";
 import Tooltip from "@mui/material/Tooltip";
+import type { LauncherFont } from "@settings/types";
+import { clsx } from "clsx";
 import log from "electron-log";
 import React from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { useThemeColor } from "@/lib/hooks/use_settings";
-import { useDefaultThemeColor, useThemeColorDraft } from "@/styles/game_theme_provider";
+import { useLauncherFont, useThemeColor } from "@/lib/hooks/use_settings";
+import { launcherFontFamily, launcherFontOf } from "@/styles/game_theme";
+import { useDefaultThemeColor, useShownLauncherFont, useThemeColorDraft } from "@/styles/game_theme_provider";
 import type { WheelPosition } from "@/styles/theme_color";
 import {
   colorAtWheelPosition,
@@ -22,6 +25,7 @@ import {
   wheelPositionOf,
 } from "@/styles/theme_color";
 
+import { PickYourOwnFont } from "./font_picker";
 import { ThemeColorPickerMessages as Messages } from "./theme_color_picker.messages";
 import styles from "./theme_color_picker.module.css";
 import { closeThemeColorPicker, saveThemeColor, useThemeColorPickerOpen } from "./use_theme_color_picker";
@@ -34,6 +38,17 @@ const RADIUS_STEP = 0.05;
 const BRIGHTNESS_SX = {
   "& .MuiSlider-rail": { background: "var(--brightness-track)", opacity: 1, height: 8 },
   "& .MuiSlider-thumb": { background: "var(--brightness-thumb)", border: "2px solid #fff" },
+};
+
+/**
+ * The fonts beside the hex code, each an "Aa" drawn in it: Brawl's menu font, the system's, TF2 Build, and Pick Your
+ * Own (font_picker.tsx: any installed font).
+ */
+const FONTS = ["game", "system", "tf2"] as const;
+const FONT_NAMES: Record<(typeof FONTS)[number], () => string> = {
+  game: Messages.fontGame,
+  system: Messages.fontSystem,
+  tf2: Messages.fontTf2,
 };
 
 /** Each pixel's place on the wheel, worked out once (the brightness slider redraws the wheel as it moves). */
@@ -231,19 +246,35 @@ const ThemeColorPickerPanel = () => {
     }
   }, [navigate]);
 
-  const apply = React.useCallback(() => {
-    void saveThemeColor(current).catch(log.error).finally(back);
-  }, [current, back]);
+  // The font, like the colour, shows at once and is saved on Apply (only when it changed).
+  const [fontSetting] = useLauncherFont();
+  const savedFont = launcherFontOf(fontSetting);
+  const font = useShownLauncherFont();
+  // Pick Your Own's list is open: Escape closes it, not the picker.
+  const fontMenuOpen = React.useRef(false);
+  const pickFont = React.useCallback((f: LauncherFont) => useThemeColorDraft.setState({ font: f }), []);
+  const setFontMenuOpen = React.useCallback((open: boolean) => {
+    fontMenuOpen.current = open;
+  }, []);
 
-  // Shown while a colour is chosen, as in Settings: the default look is saved at once and the picker closes.
-  const chosen = normalizeThemeColor(setting) !== null;
+  const apply = React.useCallback(() => {
+    void saveThemeColor(current, font !== savedFont ? font : undefined)
+      .catch(log.error)
+      .finally(back);
+  }, [current, font, savedFont, back]);
+
+  // Shown while a colour or a font other than Brawl's is chosen: the default look is saved at once and the picker
+  // closes.
+  const chosen = normalizeThemeColor(setting) !== null || savedFont !== "game";
   const reset = React.useCallback(() => {
-    void saveThemeColor(null).catch(log.error).finally(back);
-  }, [back]);
+    void saveThemeColor(null, savedFont !== "game" ? "game" : undefined)
+      .catch(log.error)
+      .finally(back);
+  }, [savedFont, back]);
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !fontMenuOpen.current) {
         e.stopPropagation();
         back();
       }
@@ -325,25 +356,45 @@ const ThemeColorPickerPanel = () => {
           />
           <BrightnessHighRoundedIcon fontSize="small" />
         </div>
-        <TextField
-          size="small"
-          hiddenLabel={true}
-          className={styles.hex}
-          value={hexText ?? current}
-          error={hexText !== null && themeColorFromHex(hexText) === null}
-          inputProps={{ maxLength: 7, spellCheck: false, autoComplete: "off", "aria-label": Messages.hexCode() }}
-          onFocus={(e) => {
-            setHexText(current);
-            e.target.select();
-          }}
-          onChange={(e) => typeHex(e.target.value)}
-          onBlur={() => setHexText(null)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              (e.target as HTMLInputElement).blur();
-            }
-          }}
-        />
+        <div className={styles.hexRow}>
+          <TextField
+            size="small"
+            hiddenLabel={true}
+            className={styles.hex}
+            value={hexText ?? current}
+            error={hexText !== null && themeColorFromHex(hexText) === null}
+            inputProps={{ maxLength: 7, spellCheck: false, autoComplete: "off", "aria-label": Messages.hexCode() }}
+            onFocus={(e) => {
+              setHexText(current);
+              e.target.select();
+            }}
+            onChange={(e) => typeHex(e.target.value)}
+            onBlur={() => setHexText(null)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                (e.target as HTMLInputElement).blur();
+              }
+            }}
+          />
+          <div className={styles.fonts} role="radiogroup" aria-label={Messages.font()}>
+            {FONTS.map((f) => (
+              <Tooltip key={f} title={FONT_NAMES[f]()}>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={f === font}
+                  aria-label={FONT_NAMES[f]()}
+                  className={clsx(styles.font, f === font && styles.fontOn)}
+                  style={{ fontFamily: launcherFontFamily(f) }}
+                  onClick={() => pickFont(f)}
+                >
+                  Aa
+                </button>
+              </Tooltip>
+            ))}
+            <PickYourOwnFont font={font} onPick={pickFont} onOpenChange={setFontMenuOpen} />
+          </div>
+        </div>
         <div className={styles.buttons}>
           <Button variant="outlined" color="inherit" onClick={back}>
             {Messages.cancel()}

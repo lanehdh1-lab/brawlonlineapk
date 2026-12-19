@@ -23,6 +23,12 @@ export interface AccountData {
 }
 
 /**
+ * The theme picker's font (Settings > Appearance > Theme Color): Brawl's own, the system's, TF2 Build (carried by the
+ * launcher), or "family:<name>", an installed font the player picked (Pick Your Own).
+ */
+export type LauncherFont = "game" | "system" | "tf2" | `family:${string}`;
+
+/**
  * Settings Schema
  * This is the single source of truth for all application settings
  */
@@ -175,6 +181,12 @@ export interface SettingsSchema {
   // The player's theme colour (Settings > Appearance > Theme Color), "#rrggbb"; null = the default look (grey,
   // or P+'s own menu colours once the disc and card are set up). renderer/styles/theme_color.ts derives the rest.
   themeColor: string | null;
+
+  // The launcher's font, chosen in the theme picker (Settings > Appearance > Theme Color): "game" = Brawl's menu
+  // font from the player's disc and card (the system font until they are set up), "system" = the system font,
+  // "family:<name>" = an installed font the player picked; for the body text only: titles keep Brawl's title font
+  // (renderer/styles/game_theme.tsx).
+  launcherFont: LauncherFont;
 
   // Settings > Social: the player's Discord activity (social/discord): shown at all, with the other players'
   // names, with the Join their room / Watch their game buttons.

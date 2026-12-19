@@ -402,3 +402,10 @@ label.label {
   width: 38px;
   text-align: right;
 }
+
+/* Depth (docs/design/depth-and-motion.md): a card over the backdrop. */
+.panel {
+  border-color: transparent;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}

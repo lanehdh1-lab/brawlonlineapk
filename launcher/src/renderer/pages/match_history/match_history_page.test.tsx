@@ -1,3 +1,4 @@
+import type { FileResult, MatchReplay, PlayerInfo } from "@replays/types";
 import { render } from "@testing-library/react";
 import React from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -7,6 +8,7 @@ import { LeaderboardRow } from "@/pages/leaderboard/leaderboard_page";
 import type { MatchHistoryItem } from "@/services/backend/types";
 
 import { MatchRow } from "./match_history_page";
+import type { MatchSet } from "./match_sets";
 import { condenseRoomRuns } from "./room_runs";
 
 // The replays cell reads the replay folders from the settings store, which loads window.launcher's settings.
@@ -16,15 +18,44 @@ vi.mock("@/lib/hooks/use_settings", () => {
   return { useSettings };
 });
 
-// The replays button opens Replays (the presenter and the router are the app's).
-vi.mock("@/lib/hooks/use_replays", () => ({ useReplayPresenter: () => ({ loadFolder: async () => undefined }) }));
+// The set's games open the stats page (the presenter, the stores and the router are the app's).
+vi.mock("@/lib/hooks/use_replays", () => ({
+  useReplayPresenter: () => ({ selectFile: () => undefined }),
+  useReplays: Object.assign(() => undefined, { setState: () => undefined }),
+}));
 vi.mock("react-router-dom", () => ({ useNavigate: () => () => undefined }));
+// An opened set's games render and play in the app's Dolphin.
+vi.mock("@/lib/dolphin/use_dolphin_actions", () => ({
+  useDolphinActions: () => ({ renderHighlights: () => undefined }),
+}));
+vi.mock("@/pages/replays/replay_browser/file_list/use_match_renders", () => ({ useMatchRenders: () => new Map() }));
+// Play plays the set's games in the playback Dolphin.
+vi.mock("@/pages/replays/replay_file_stats/highlights/highlight_playlist", () => ({
+  useReplayListPlayer: () => async () => true,
+}));
 
 const inTable = (row: React.ReactNode) => (
   <table>
     <tbody>{row}</tbody>
   </table>
 );
+
+const ME = { uid: "me" };
+
+/** A server set as the page lists it, with how its games here ended (no games here). */
+const setOf = (item: MatchHistoryItem & { matchIds?: string[] }, replays: MatchReplay[] | null = null): MatchSet => ({
+  key: item.matchId,
+  time: Date.parse(item.createdAt),
+  item,
+  games: [],
+  replays,
+});
+
+/** The row's parts' text by name: mode, players, score, tiles. */
+const parts = (container: HTMLElement) =>
+  Object.fromEntries(
+    Array.from(container.querySelectorAll("[data-part]")).map((el) => [el.getAttribute("data-part"), el.textContent]),
+  ) as Record<"mode" | "players" | "score" | "tiles", string>;
 
 const rankedSet: MatchHistoryItem = {
   matchId: "mode.ranked-1",
@@ -58,15 +89,22 @@ const rankedSet: MatchHistoryItem = {
 };
 
 describe("MatchRow", () => {
-  it("shows the mode, both players, the score from my side and each rating change in color", () => {
-    const { container } = render(inTable(<MatchRow item={rankedSet} myUid="me" />));
-    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
-    expect(cells[0]).toBe("Ranked");
-    expect(cells[2]).toBe("annANN#11450.3 +16.0");
-    expect(cells[3]).toBe("2 - 1");
-    expect(cells[4]).toBe("bobBOB#21500.0 -16.0");
-    const colored = Array.from(container.querySelectorAll("span")).filter((s) => /^[+-]/.test(s.textContent ?? ""));
-    expect(colored.map((s) => s.style.color)).toEqual([hexToRgb(RATING_UP_COLOR), hexToRgb(RATING_DOWN_COLOR)]);
+  it("says the games of a set that are not on this computer", () => {
+    const { container } = render(<MatchRow set={setOf(rankedSet)} me={ME} myUid="me" />);
+    expect(parts(container).tiles).toBe("Not on this computer");
+  });
+
+  it("shows the mode, the other player with their rating, and my score and rating change in color", () => {
+    const { container } = render(<MatchRow set={setOf(rankedSet)} me={ME} myUid="me" />);
+    const row = parts(container);
+    expect(row.mode.startsWith("Ranked")).toBe(true);
+    expect(row.score).toBe("2 - 1+16.0");
+    // Their rating beside their name (no connect code); my change under the score.
+    expect(row.players).toBe("bob1500.0");
+    const colored = Array.from(container.querySelectorAll<HTMLElement>("[data-part] div, [data-part] span")).filter(
+      (s) => /^[+-]\d/.test(s.textContent ?? "") && s.style.color,
+    );
+    expect(colored.map((s) => s.style.color)).toEqual([hexToRgb(RATING_UP_COLOR)]);
   });
 
   it("puts each player's rank then before their name, and the names open their profiles", () => {
@@ -77,15 +115,10 @@ describe("MatchRow", () => {
         { ...rankedSet.players[1], rank: null },
       ],
     };
-    const { container, getByAltText } = render(inTable(<MatchRow item={ranks} myUid="me" />));
-    const cells = Array.from(container.querySelectorAll("td"));
+    const { container, getByAltText } = render(<MatchRow set={setOf(ranks)} me={ME} myUid="me" />);
     expect(getByAltText("Diamond 3")).toBeTruthy();
-    expect(cells[4].querySelector("img")?.alt).toBe("Diamond 3");
-    expect(cells[2].querySelector("img")).toBeNull();
-    // No rank then: the emblems' dotted outline, so every name has a badge.
-    expect(cells[2].querySelector("[data-testid=rank-none]")).toBeTruthy();
+    expect(container.querySelector<HTMLImageElement>("[data-part=players] img")?.alt).toBe("Diamond 3");
     expect(Array.from(container.querySelectorAll("button[data-profile-link]")).map((b) => b.textContent)).toEqual([
-      "ann",
       "bob",
     ]);
   });
@@ -101,25 +134,75 @@ describe("MatchRow", () => {
         { ...rankedSet.players[1], wins: 0, ratingBefore: null, ratingAfter: null, ratingChange: null },
       ],
     };
-    const { container } = render(inTable(<MatchRow item={abandoned} myUid="me" />));
-    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
-    expect(cells[0]).toBe("RankedAbandoned by bob");
-    expect(cells[2]).toBe("annANN#1");
-    expect(cells[3]).toBe("0 - 0");
+    const { container } = render(<MatchRow set={setOf(abandoned)} me={ME} myUid="me" />);
+    const row = parts(container);
+    expect(row.mode.startsWith("RankedAbandoned by bob")).toBe(true);
+    expect(row.score).toBe("0 - 0");
   });
 
-  it("shows ???? for a player still placing", () => {
+  it("shows no rating for players still placing, nor ????", () => {
     const placing: MatchHistoryItem = {
       ...rankedSet,
-      players: [
-        rankedSet.players[0],
-        { ...rankedSet.players[1], ratingBefore: null, ratingAfter: null, ratingChange: null, ratingHidden: true },
-      ],
+      players: rankedSet.players.map((p) => ({
+        ...p,
+        ratingBefore: null,
+        ratingAfter: null,
+        ratingChange: null,
+        ratingHidden: true,
+      })),
     };
-    const { container } = render(inTable(<MatchRow item={placing} myUid="me" />));
-    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
-    expect(cells[2]).toBe("annANN#1????");
-    expect(cells[4]).toBe("bobBOB#21500.0 -16.0");
+    const { container } = render(<MatchRow set={setOf(placing)} me={ME} myUid="me" />);
+    const row = parts(container);
+    expect(row.score).toBe("2 - 1");
+    expect(row.players).toBe("bob");
+  });
+
+  it("shows two other players' set (spectated) with both names and the winner's score first, green, then red", () => {
+    const player = (port: number, code: string, won: boolean): PlayerInfo => ({
+      playerIndex: port - 1,
+      port,
+      type: 0,
+      characterId: 9,
+      characterColor: 0,
+      teamId: undefined,
+      isWinner: won,
+      connectCode: code,
+      displayName: code.split("#")[0],
+      tag: undefined,
+      startStocks: 3,
+    });
+    const game = (n: number, alWins: boolean): FileResult => ({
+      id: `g${n}`,
+      fileName: `2026-12-17 0227 Spectated Unranked G${n} - x.brep`,
+      fullPath: `C:/r/g${n}.brep`,
+      game: {
+        players: [player(1, "AL#1", alWins), player(2, "BO#2", !alWins)],
+        isTeams: false,
+        stageId: undefined,
+        startTime: `2026-12-17T22:0${n}:00Z`,
+        platform: undefined,
+        consoleNickname: undefined,
+        mode: undefined,
+        lastFrame: 3600,
+        timerType: undefined,
+        startingTimerSeconds: undefined,
+        sessionId: "m1",
+        gameNumber: n,
+      },
+    });
+    const games = [game(1, false), game(2, true), game(3, true)];
+    const set: MatchSet = { key: "local:m1", time: Date.parse("2026-12-17T22:01:00Z"), item: null, games, replays: [] };
+    const { container } = render(<MatchRow set={set} me={ME} myUid="me" />);
+    const row = parts(container);
+    expect(row.players).toBe("ALBO");
+    expect(row.score).toBe("2 - 1");
+    const digits = Array.from(container.querySelectorAll<HTMLElement>("[data-part=score] span"));
+    expect(digits.map((s) => [s.textContent, s.style.color])).toEqual([
+      ["2", hexToRgb(RATING_UP_COLOR)],
+      ["1", hexToRgb(RATING_DOWN_COLOR)],
+    ]);
+    // Not the player's set: no result strip of their own.
+    expect(container.firstElementChild?.getAttribute("data-result")).toBeNull();
   });
 
   it("shows Unranked and Direct matches without ratings", () => {
@@ -131,11 +214,11 @@ describe("MatchRow", () => {
       winner: null,
       players: rankedSet.players.map((p) => ({ ...p, ratingBefore: null, ratingAfter: null, ratingChange: null })),
     };
-    const { container } = render(inTable(<MatchRow item={direct} myUid="me" />));
-    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
-    expect(cells[0]).toBe("Direct");
-    expect(cells[2]).toBe("annANN#1");
-    expect(cells[4]).toBe("bobBOB#2");
+    const { container } = render(<MatchRow set={setOf(direct)} me={ME} myUid="me" />);
+    const row = parts(container);
+    expect(row.mode.startsWith("Direct")).toBe(true);
+    expect(row.score).toBe("2 - 1");
+    expect(row.players).toBe("bob");
   });
 
   it("says which games on this computer added no win, so the score adds up with the replays", () => {
@@ -157,10 +240,8 @@ describe("MatchRow", () => {
       { path: "C:/r/G2.brep", ending: "quit" as const },
       { path: "C:/r/G3.brep", ending: "won" as const },
     ];
-    const { container } = render(inTable(<MatchRow item={unranked} myUid="me" replays={replays} />));
-    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
-    expect(cells[3]).toBe("0 - 21 quit, not counted");
-    expect(cells[5]).toBe("Show 3 games");
+    const { container } = render(<MatchRow set={setOf(unranked, replays)} me={ME} myUid="me" />);
+    expect(parts(container).score).toBe("0 - 21 quit, not counted");
 
     const mixed = [
       { path: "C:/r/G1.brep", ending: "draw" as const },
@@ -169,14 +250,14 @@ describe("MatchRow", () => {
       { path: "C:/r/G4.brep", ending: "quit" as const },
       { path: "C:/r/G5.brep", ending: "unfinished" as const },
     ];
-    const other = render(inTable(<MatchRow item={unranked} myUid="me" replays={mixed} />));
-    expect(other.container.querySelectorAll("td")[3].textContent).toBe(
+    const other = render(<MatchRow set={setOf(unranked, mixed)} me={ME} myUid="me" />);
+    expect(parts(other.container).score).toBe(
       "0 - 21 draw · 2 quit, not counted · 1 desynced, not counted · 1 unfinished",
     );
 
     // Every game won: the score is the whole story.
-    const plain = render(inTable(<MatchRow item={unranked} myUid="me" replays={[replays[0], replays[2]]} />));
-    expect(plain.container.querySelectorAll("td")[3].textContent).toBe("0 - 2");
+    const plain = render(<MatchRow set={setOf(unranked, [replays[0], replays[2]])} me={ME} myUid="me" />);
+    expect(parts(plain.container).score).toBe("0 - 2");
   });
 
   const roomPlayer = (uid: string, name: string, place: number | null, port: number, team: number | null = null) => ({
@@ -210,12 +291,11 @@ describe("MatchRow", () => {
       roomPlayer("c", "cy", 1, 3),
       roomPlayer("d", "dee", null, 4),
     ]);
-    const { container } = render(inTable(<MatchRow item={ffa} myUid="me" />));
-    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
-    expect(cells[0]).toBe("FFARoom KFQB");
-    expect(cells[2]).toBe("annANN#2");
-    expect(cells[3]).toBe("2nd");
-    expect(cells[4]).toBe("cyCY#31stbobBOB#13rddeeDEE#4");
+    const { container } = render(<MatchRow set={setOf(ffa)} me={ME} myUid="me" />);
+    const row = parts(container);
+    expect(row.mode.startsWith("FFARoom KFQB")).toBe(true);
+    expect(row.score).toBe("2nd");
+    expect(row.players).toBe("cy1stbob3rddee");
   });
 
   it("shows a team battle with my teammate on my side, team colours and the result", () => {
@@ -225,26 +305,26 @@ describe("MatchRow", () => {
       roomPlayer("c", "cy", 2, 3, 0),
       roomPlayer("d", "dee", 1, 4, 1),
     ]);
-    const { container } = render(inTable(<MatchRow item={teams} myUid="me" />));
-    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
-    expect(cells[0]).toBe("TeamsRoom KFQB");
-    expect(cells[2]).toBe("annANN#2deeDEE#4");
-    expect(cells[3]).toBe("Won");
-    expect(cells[4]).toBe("bobBOB#1cyCY#3");
-    // The team dots, not the replays cell's tooltip label
-    const dots = Array.from(container.querySelectorAll("td:not(:last-child) span[aria-label]")).map((s) =>
+    const { container } = render(<MatchRow set={setOf(teams)} me={ME} myUid="me" />);
+    const row = parts(container);
+    expect(row.mode.startsWith("TeamsRoom KFQB")).toBe(true);
+    expect(row.score).toBe("Won");
+    expect(row.players).toBe("bobcy");
+    const dots = Array.from(container.querySelectorAll("[data-part=players] span[aria-label]")).map((s) =>
       s.getAttribute("aria-label"),
     );
-    expect(dots).toEqual(["Blue team", "Blue team", "Red team", "Red team"]);
+    expect(dots).toEqual(["Red team", "Red team"]);
+    expect(container.querySelector("[data-result]")?.getAttribute("data-result")).toBe("win");
   });
 
   it("shows a room 1v1 by games won", () => {
     const duel = roomGame("1v1", [roomPlayer("b", "bob", 1, 1), roomPlayer("me", "ann", 2, 3)]);
-    const { container } = render(inTable(<MatchRow item={duel} myUid="me" />));
-    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
-    expect(cells[0]).toBe("1v1Room KFQB");
-    expect(cells[3]).toBe("0 - 1");
-    expect(cells[4]).toBe("bobBOB#1");
+    const { container } = render(<MatchRow set={setOf(duel)} me={ME} myUid="me" />);
+    const row = parts(container);
+    expect(row.mode.startsWith("1v1Room KFQB")).toBe(true);
+    expect(row.score).toBe("0 - 1");
+    expect(row.players).toBe("bob");
+    expect(container.querySelector("[data-result]")?.getAttribute("data-result")).toBe("loss");
   });
 
   it("shows a free-for-all run (the same players game after game) with each player's wins, not one game's place", () => {
@@ -256,13 +336,12 @@ describe("MatchRow", () => {
       ]),
       matchId: id,
     });
-    const [run] = condenseRoomRuns([game("g3", "c"), game("g2", "me"), game("g1", "c")]);
+    const [ffaRun] = condenseRoomRuns([game("g3", "c"), game("g2", "me"), game("g1", "c")]);
     const replays = ["g3", "g2", "g1"].map((g) => ({ path: `C:/r/${g}.brep`, ending: "won" as const }));
-    const { container } = render(inTable(<MatchRow item={run} myUid="me" replays={replays} />));
-    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
-    expect(cells[3]).toBe("1 - 2");
-    expect(cells[4]).toBe("bobBOB#10 winscyCY#32 wins");
-    expect(cells[5]).toBe("Show 3 games");
+    const { container } = render(<MatchRow set={setOf(ffaRun, replays)} me={ME} myUid="me" />);
+    const row = parts(container);
+    expect(row.score).toBe("1 - 2");
+    expect(row.players).toBe("bob0 winscy2 wins");
   });
 
   it("names a room set's length beside the room", () => {
@@ -277,19 +356,19 @@ describe("MatchRow", () => {
       ...g,
       room: { ...g.room!, set: { id: "g1", bestOf: 5 } },
     });
-    const [row] = condenseRoomRuns([set(game("g3", 1)), set(game("g2", 1)), set(game("g1", 0))]);
-    const { container } = render(inTable(<MatchRow item={row} myUid="me" />));
-    const cells = Array.from(container.querySelectorAll("td")).map((td) => td.textContent);
-    expect(cells[0]).toBe("1v1Room KFQB · Bo5");
-    expect(cells[3]).toBe("2 - 1");
+    const [run] = condenseRoomRuns([set(game("g3", 1)), set(game("g2", 1)), set(game("g1", 0))]);
+    const { container } = render(<MatchRow set={setOf(run)} me={ME} myUid="me" />);
+    const row = parts(container);
+    expect(row.mode.startsWith("1v1Room KFQB · Bo5")).toBe(true);
+    expect(row.score).toBe("2 - 1");
   });
 
   it("links a room game's published ruleset to its page", () => {
     const duel = roomGame("1v1", [roomPlayer("b", "bob", 1, 1), roomPlayer("me", "ann", 2, 3)]);
     const link = "https://brawlonline.net/r/BCDFGH";
     duel.room = { code: "KFQB", mode: "1v1", ruleset: { code: "BCDFGH", name: "NorCal Weekly", version: 3, link } };
-    const { container } = render(inTable(<MatchRow item={duel} myUid="me" />));
-    const a = container.querySelector("td a");
+    const { container } = render(<MatchRow set={setOf(duel)} me={ME} myUid="me" />);
+    const a = container.querySelector("[data-part=mode] a");
     expect(a?.textContent).toBe("NorCal Weekly v3");
     expect(a?.getAttribute("href")).toBe(link);
   });

@@ -54,6 +54,7 @@
 #include "online_menu.h"
 #include "ppom.h"
 #include "rules_button.h"
+#include "room_bar.h"
 #include "room_rules.h"
 #include "rules_rebuild.h"
 #include "word_buttons.h"
@@ -383,6 +384,7 @@ namespace {
         b.show = show;
         b.enabled = enabled;
         b.state = state;
+        RoomBar::button(b.id, show, enabled, state);
         const int word = b.id == BUTTON_RULES ? WordButtons::RULES : WordButtons::SIT_OUT;
         // (GAMES has no word in the bar: a CSS without Brawl's online art, REX, shows no games button)
         if (b.id != BUTTON_GAMES) WordButtons::button(word, task, show, enabled, state, &b.dbg->made);
@@ -406,9 +408,11 @@ namespace {
         if (!b.obj && show) b.obj = make(b, task);
         if (!b.obj) return;
         u8* scn = *(u8**)(b.obj + 0xC);
-        if (isPtr((u32)scn) && show != b.visible) {
-            SET_VIS(scn, show);
-            b.visible = show;
+        // (the room's bar draws RULES and SIT OUT itself: the models stay, unseen, for the presses)
+        const bool vis = show && !(b.id != BUTTON_GAMES && RoomBar::on());
+        if (isPtr((u32)scn) && vis != b.visible) {
+            SET_VIS(scn, vis);
+            b.visible = vis;
         }
         if (!show) {
             if (b.lit) light(b, false);
@@ -416,10 +420,12 @@ namespace {
             return;
         }
         place(b, task);
+        GET_RECT(b.obj, b.dbg->rect, "colL", "colR");
+        if (const float* br = RoomBar::rect(b.id))   // (the room's bar's button, where the hand finds it)
+            for (int k = 0; k < 4; k++) b.dbg->rect[k] = br[k];
+        bool on = live(b, task) && handOnIt(task, b.id);
         u8* item = itemObj(task);
         if (isPtr((u32)item)) pointLabel(b, *(u8**)(item + 8));
-        GET_RECT(b.obj, b.dbg->rect, "colL", "colR");
-        bool on = live(b, task) && handOnIt(task, b.id);
         if (on) b.dbg->hits++;
         if (on || b.lit) light(b, on);
     }
@@ -435,6 +441,16 @@ namespace {
     // The hand's hit test (sel_char text+0xDC78): Brawl's buttons first, then ours.
     int hkHit(u8* task, float* rect, float* pos)
     {
+        // The room's bar (room_bar.h) draws the room's four buttons itself: its buttons are hit
+        // first, the rest of the bar is nothing, and the models they stand for (unseen) are passed
+        // over; the rest (LEAVE, the grid, the cards) as ever.
+        if (RoomBar::on()) {
+            int bar = RoomBar::at(task, pos, rect);
+            if (bar > 0) return bar;
+            if (bar < 0) return 0;
+            int own = s_origHit(task, rect, pos);
+            return own == 0x19 || own == 0x1A || own == BRAWL_RULES ? 0 : own;
+        }
         int hit = s_origHit(task, rect, pos);
         // Brawl's own RULES button (4) is live on the room CSS with STAMINA on (as on Special
         // Brawl's CSS) and lies under ours: A on it opened P+'s menu as Special Brawl's
@@ -481,6 +497,7 @@ namespace {
     void* hkTaskDtor(u8* task, int flags)
     {
         WordButtons::taskGone(task);   // (the words are the CSS's)
+        RoomBar::taskGone(task);
         RoomCss::taskGone(task);   // (stamina's HP boxes: the areas' own STOCKS boxes they stood in for)
         RulesRebuild::taskGone(task);   // (the rules menu made for a CSS without one)
         for (int i = 0; i < BUTTONS; i++) {
@@ -589,6 +606,10 @@ namespace {
         u8* task = cssTask();
         if (!task) return;
         for (int b = 0; b < 2; b++) {
+            if (const float* br = RoomBar::rect(b ? 0x1A : 0x19)) {   // (the room's bar's)
+                for (int k = 0; k < 4; k++) g_headerRects[b][k] = br[k];
+                continue;
+            }
             if (WordButtons::on(task)) {
                 const float* r = WordButtons::rect(b ? WordButtons::FFA : WordButtons::PUBLIC);
                 for (int k = 0; k < 4; k++) g_headerRects[b][k] = r[k];
