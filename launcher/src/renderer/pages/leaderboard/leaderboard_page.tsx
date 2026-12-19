@@ -39,6 +39,7 @@ import type { LeaderboardEntry } from "@/services/backend/types";
 
 import { LeaderboardPageMessages as Messages } from "./leaderboard_page.messages";
 import styles from "./leaderboard_page.module.css";
+import { RankChartButton } from "./rank_chart";
 
 type LeaderboardPageData = CursorPage<LeaderboardEntry> & { total: number };
 
@@ -273,7 +274,7 @@ export const LeaderboardPage = React.memo(function LeaderboardPage() {
                 style={{ opacity: scope === "all" && pages.isPrevious ? 0.5 : 1, transition: "opacity 150ms" }}
               >
                 <LeaderboardColumns />
-                <LeaderboardHead />
+                <LeaderboardHead game={game} />
                 <TableBody>
                   {rows.map((e) => (
                     <LeaderboardRow
@@ -331,14 +332,18 @@ export const LeaderboardColumns = React.memo(function LeaderboardColumns() {
   );
 });
 
-export const LeaderboardHead = React.memo(function LeaderboardHead() {
+export const LeaderboardHead = React.memo(function LeaderboardHead({ game }: { game?: string }) {
   return (
     <TableHead>
       <TableRow>
         <TableCell>
           <span style={positionStyle}>{Messages.position()}</span>
         </TableCell>
-        <TableCell align="center">{Messages.rank()}</TableCell>
+        <TableCell align="center" sx={{ whiteSpace: "nowrap" }}>
+          {Messages.rank()}
+          {/* The cutoffs and how rare each tier is (Sarah's board). */}
+          <RankChartButton game={game} />
+        </TableCell>
         <TableCell>{Messages.player()}</TableCell>
         <TableCell>{Messages.main()}</TableCell>
         <TableCell align="right">{Messages.rating()}</TableCell>
@@ -371,13 +376,12 @@ export const LeaderboardRow = React.memo(function LeaderboardRow({
         <RankBadge rank={entry.rank} setsToPlace={entry.setsToPlace} size="small" />
       </TableCell>
       <TableCell className={styles.playerCell} sx={strong}>
-        {/* The flag, the name and the code in one cell (docs/design/launcher-redesign.md §7). */}
+        {/* The flag, the name and the code in one cell (docs/design/launcher-redesign.md §7). In a narrow window the
+            code gives way first, all of it, and the name is cut only when it alone is wider than the column
+            (UserName's code). */}
         <span className={styles.player}>
           {entry.country && <Flag code={entry.country} height={13} title={countryName(entry.country)} />}
-          <UserName user={entry} showCode={false} profileLink={true} badgePlace="leaderboard" />
-          <span className={styles.code} data-testid="leaderboard-code">
-            {entry.connectCode}
-          </span>
+          <UserName user={entry} profileLink={true} badgePlace="leaderboard" classes={{ code: styles.code }} />
         </span>
       </TableCell>
       <TableCell sx={{ paddingY: "2px" }}>

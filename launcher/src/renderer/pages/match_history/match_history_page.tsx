@@ -1,6 +1,5 @@
 import { gameOfBuild, gameOfRecording, gameStageInfo } from "@common/game_stages";
 import { buildName } from "@common/online_games";
-import type { ReplayFilter } from "@database/filters/types";
 import type { RenderJobInfo } from "@dolphin/types";
 import DeleteIcon from "@mui/icons-material/Delete";
 import ExpandLessIcon from "@mui/icons-material/ExpandLess";
@@ -77,6 +76,7 @@ import {
   gamesByMatch,
   headToHead,
   iWon,
+  localGamesFilters,
   mergeSets,
   modeOfFile,
   playerKey,
@@ -87,7 +87,10 @@ import {
 import { type TaggedPlayer, PlayerFilter, TaggedPicture } from "./player_filter";
 import { type MatchHistoryRow, condenseRoomRuns } from "./room_runs";
 
-/** Stage tiles shown on a set's row; the rest are "+N" (all of them show when the row is opened). */
+/**
+ * Stage tiles shown on a set's row; the rest are "+N" (all of them show when the row is opened). A page under 900 px
+ * shows one fewer (the last tile and the wide "+N" hide, the narrow "+N" shows), so the names have the room.
+ */
 const MAX_TILES = 4;
 
 /** The games of no server set listed at once (newest first). */
@@ -97,13 +100,19 @@ const LOCAL_GAMES = 400;
  * The list as the player left it, for the launcher's run: its filters and opened sets (and its scroll, the list's
  * persistScrollId), so back from a game's stats page they are where they were, not the list's top.
  */
-const useListView = create<{ players: TaggedPlayer[]; mode: MatchHistoryFilter; open: ReadonlySet<string> }>(() => ({
+const useListView = create<{ players: TaggedPlayer[]; mode: ListMode; open: ReadonlySet<string> }>(() => ({
   players: [],
   mode: "all",
   open: new Set(),
 }));
 const setPlayers = (players: TaggedPlayer[]) => useListView.setState({ players });
-const setMode = (mode: MatchHistoryFilter) => useListView.setState({ mode });
+const setMode = (mode: ListMode) => useListView.setState({ mode });
+
+/**
+ * The list's tab: the server's sets of a mode, or the spectated games kept here (bug report #855: the Replays page's
+ * folder list had them apart; a clipped spectated game's copy is in <Root Replay Folder>/Spectated).
+ */
+type ListMode = MatchHistoryFilter | "spectated";
 
 /**
  * Matches & Replays (docs/design/match-history-and-replays.md): the player's sets, newest first, each the server's
@@ -123,7 +132,8 @@ export const MatchHistoryPage = React.memo(function MatchHistoryPage() {
   return (
     <div className={styles.page}>
       <div className={styles.head}>
-        <h1 className={styles.title}>{CreateAppMessages.matchesAndReplays()}</h1>
+        <h1 className={styles.title}>{CreateAppMessages.replays()}</h1>
+        <ReplayCount />
         <span style={{ flex: 1 }} />
         <Button
           size="small"
@@ -145,17 +155,24 @@ export const MatchHistoryPage = React.memo(function MatchHistoryPage() {
             exclusive={true}
             sx={{ "& .MuiToggleButton-root": { textTransform: "none", py: "3px", px: "10px", lineHeight: 1.4 } }}
             value={mode}
-            onChange={(_, value: MatchHistoryFilter | null) => value && setMode(value)}
+            onChange={(_, value: ListMode | null) => value && setMode(value)}
           >
             <ToggleButton value="all">{Messages.all()}</ToggleButton>
             <ToggleButton value="ranked">{Messages.ranked()}</ToggleButton>
             <ToggleButton value="unranked">{Messages.unranked()}</ToggleButton>
             <ToggleButton value="rooms">{Messages.rooms()}</ToggleButton>
             <ToggleButton value="twos">{Messages.twos()}</ToggleButton>
+            <ToggleButton value="spectated">{Messages.spectated()}</ToggleButton>
           </ToggleButtonGroup>
         </div>
       ) : null}
-      {uid ? <MatchHistory uid={uid} me={me} players={players} mode={mode} /> : <LocalSets me={me} />}
+      {!uid ? (
+        <LocalSets me={me} />
+      ) : mode === "spectated" ? (
+        <LocalSets me={me} myUid={uid} players={players} spectated={true} />
+      ) : (
+        <MatchHistory uid={uid} me={me} players={players} mode={mode} />
+      )}
     </div>
   );
 });
@@ -165,6 +182,32 @@ const useReplayFolders = () => {
   const rootSlpPath = useSettings((store) => store.settings.rootSlpPath);
   const extraSlpPaths = useSettings((store) => store.settings.extraSlpPaths);
   return useMemo(() => [rootSlpPath, ...extraSlpPaths].filter(Boolean), [rootSlpPath, extraSlpPaths]);
+};
+
+/**
+ * How many replays the launcher has from the replay folders, as the Replays page said over its list: every indexed
+ * game, the ones this page lists its sets' games and the rest from. Counted again once the folders are indexed, when
+ * the window regains focus (a game just played) and after a delete.
+ */
+const ReplayCount = () => {
+  const { replayService } = useServices();
+  const folders = useReplayFolders();
+  const { data } = useQuery({
+    queryKey: ["replayCount", folders],
+    queryFn: async () => {
+      // (Indexes the folders first, as the lookup by match does.)
+      await replayService.findReplaysForMatches([], folders);
+      const counts = await replayService.versionCounts();
+      return counts.reduce((sum, c) => sum + c.count, 0);
+    },
+    refetchOnWindowFocus: "always",
+    placeholderData: (previous) => previous,
+  });
+  return data ? (
+    <span className={styles.replayCount} data-testid="replay-count">
+      {ReplayBrowserMessages.totalReplayCount(data)}
+    </span>
+  ) : null;
 };
 
 /** The server's sets, with the games here; the record against a tagged player over them. */
@@ -207,11 +250,13 @@ const MatchHistory = ({
   const rows = useMemo(() => condenseRoomRuns(pages.items), [pages.items]);
   // Games of no server set are listed in All alone (their mode is only the file's name), with every tagged player in
   // them: the games the head-to-head counts besides the server's sets, and all a player of the replays alone has.
+  // Spectated games are in their own tab.
   const withLocal = mode === "all";
   const local = useLocalOnlyGames(
     withLocal,
     pages.items.map((m) => m.matchId),
     codes,
+    false,
   );
   const sets = useMemo(
     () =>
@@ -247,20 +292,35 @@ const MatchHistory = ({
   );
 };
 
-/** Logged out: the sets of the games on this computer alone. */
-const LocalSets = ({ me }: { me: Me }) => {
-  const local = useLocalOnlyGames(true, []);
+/**
+ * The sets of the games on this computer alone: logged out, every one; in the Spectated tab, the spectated ones (with
+ * every tagged player).
+ */
+const LocalSets = ({
+  me,
+  myUid,
+  players = [],
+  spectated,
+}: {
+  me: Me;
+  myUid?: string;
+  players?: TaggedPlayer[];
+  spectated?: boolean;
+}) => {
+  const codes = useMemo(() => players.map((p) => p.connectCode), [players]);
+  const local = useLocalOnlyGames(true, [], codes, spectated);
   const sets = useMemo(() => mergeSets({ rows: [], games: new Map(), localOnly: local, complete: true }), [local]);
+  const listId = spectated ? `spectated:${codes.join(",")}` : "local";
   return (
     <div style={{ flex: 1, minHeight: 0 }}>
       <InfiniteScrollContainer
         onLoadMore={() => undefined}
         hasMore={false}
         isLoading={false}
-        resetKey="local"
-        persistScrollId="matchHistory:local"
+        resetKey={listId}
+        persistScrollId={`matchHistory:${listId}`}
       >
-        <SetList sets={sets} me={me} myUid={undefined} />
+        <SetList sets={sets} me={me} myUid={myUid} />
         {sets.length === 0 && (
           <Typography variant="body2" color="text.secondary" sx={{ padding: 2 }}>
             {ReplayBrowserMessages.noSlpFilesFound()}
@@ -370,21 +430,22 @@ const useSetGames = (items: MatchHistoryItem[]) => {
 
 /**
  * The games here of no listed server match (all of them when `known` is empty) that every player of `codes` played in,
- * newest first.
+ * newest first: the spectated ones alone, none of them or both (`spectated` true, false, undefined; localGamesFilters).
  */
-const useLocalOnlyGames = (enabled: boolean, known: string[], codes: readonly string[] = []): FileResult[] => {
+const useLocalOnlyGames = (
+  enabled: boolean,
+  known: string[],
+  codes: readonly string[] = [],
+  spectated?: boolean,
+): FileResult[] => {
   const { replayService } = useServices();
   const folders = useReplayFolders();
   const { data } = useQuery({
-    queryKey: ["localOnlyGames", known, codes, folders],
+    queryKey: ["localOnlyGames", known, codes, spectated, folders],
     queryFn: async () => {
       // (Indexes the folders, as the lookup by match does.)
       await replayService.findReplaysForMatches([], folders);
-      const filters: ReplayFilter[] = [
-        ...(known.length > 0 ? [{ type: "session" as const, sessionIds: known, negate: true }] : []),
-        ...codes.map((connectCode) => ({ type: "player" as const, connectCode })),
-      ];
-      return replayService.listGames(filters, LOCAL_GAMES);
+      return replayService.listGames(localGamesFilters(known, codes, spectated), LOCAL_GAMES);
     },
     enabled,
     refetchOnWindowFocus: "always",
@@ -505,7 +566,7 @@ function setScore(
 
 /**
  * A set: the mode and time, the other players, the score, a stage tile for each game here, Play (the set's games in
- * order) and the arrow that lists its games.
+ * order) and the arrow that lists its games. A set of one game here has no arrow (OneGameSet).
  */
 export const MatchRow = React.memo(function MatchRow({
   set,
@@ -526,9 +587,16 @@ export const MatchRow = React.memo(function MatchRow({
   const playInList = useReplayListPlayer();
   const paths = set.games.map((g) => g.fullPath);
   const toggle = () => onToggle?.(set.key);
+  if (set.games.length === 1) {
+    return <OneGameSet set={set} me={me} myUid={myUid} result={result} />;
+  }
   return (
     <div className={clsx(styles.set, open && styles.setOpen)} data-result={result ?? undefined}>
-      <div className={styles.setRow} onClick={set.games.length > 0 ? toggle : undefined}>
+      <div
+        className={styles.setRow}
+        // Only a click on the row itself: a player's hover card and menu are portals, whose clicks React bubbles here.
+        onClick={set.games.length > 0 ? (e) => e.currentTarget.contains(e.target as Node) && toggle() : undefined}
+      >
         {set.item ? (
           <ServerSet item={set.item} myUid={myUid} replays={set.replays} games={set.games} />
         ) : (
@@ -537,10 +605,20 @@ export const MatchRow = React.memo(function MatchRow({
         <div className={styles.tiles} data-part="tiles">
           {set.games.length > 0 ? (
             <>
-              {set.games.slice(0, MAX_TILES).map((game) => (
-                <StageTile key={game.fullPath} game={game} me={viewer} />
+              {set.games.slice(0, MAX_TILES).map((game, i) => (
+                <StageTile
+                  key={game.fullPath}
+                  game={game}
+                  me={viewer}
+                  className={i === MAX_TILES - 1 ? styles.lastTile : undefined}
+                />
               ))}
-              {set.games.length > MAX_TILES && <span className={styles.more}>+{set.games.length - MAX_TILES}</span>}
+              {set.games.length > MAX_TILES && (
+                <span className={clsx(styles.more, styles.moreWide)}>+{set.games.length - MAX_TILES}</span>
+              )}
+              {set.games.length > MAX_TILES - 1 && (
+                <span className={clsx(styles.more, styles.moreNarrow)}>+{set.games.length - MAX_TILES + 1}</span>
+              )}
             </>
           ) : (
             <Tooltip title={Messages.noReplaysHint()}>
@@ -567,6 +645,88 @@ export const MatchRow = React.memo(function MatchRow({
     </div>
   );
 });
+
+/**
+ * A set with one game here: nothing to open, so the game's line is the row, and it looks like one: flat and lower than
+ * a set's card, its stage's picture faded in behind its right side (the stage's name on hover) where a set has its
+ * tiles, the game's length (or the render's progress, a click cancels it), then Render (as a set's games have it), Play
+ * and the "..." menu (Reveal location, Delete) where a set has Play and the arrow. A click opens the game's stats page.
+ */
+const OneGameSet = ({
+  set,
+  me,
+  myUid,
+  result,
+}: {
+  set: MatchSet;
+  me: Me;
+  myUid: string | undefined;
+  result: ReturnType<typeof setResult>;
+}) => {
+  const file = set.games[0];
+  const game = file.game;
+  const actions = useGameActions(set.games);
+  const render = actions.renders.get(file.fullPath);
+  const stageIconOf = useStageIcon(gameOfBuild(game.gameBuild) ?? undefined);
+  const stage = game.stageId != null ? gameStageInfo(gameOfRecording(game.gameBuild).id, game.stageId) : undefined;
+  const picture = game.stageId != null ? stageIconOf(game.stageId) : undefined;
+  const playing = usePlaylistStore((store) => store.source === REPLAY_LIST && store.current?.path === file.fullPath);
+  return (
+    <div
+      className={clsx(styles.set, styles.oneGameSet, playing && styles.setPlaying)}
+      data-result={result ?? undefined}
+    >
+      {picture ? <img className={styles.oneGameStage} src={picture} alt="" draggable={false} /> : null}
+      <div
+        className={styles.setRow}
+        // Only a click on the row itself: the menu and a player's hover card are portals, whose clicks React bubbles.
+        onClick={(e) => e.currentTarget.contains(e.target as Node) && actions.select(0)}
+        data-part="game"
+      >
+        {set.item ? (
+          <ServerSet item={set.item} myUid={myUid} replays={set.replays} games={set.games} />
+        ) : (
+          <LocalSet games={set.games} me={me} time={set.time} />
+        )}
+        <Tooltip title={stage?.name ?? ReplayFileMessages.unknownStage()}>
+          <div className={clsx(styles.tiles, styles.oneGame)} data-part="tiles">
+            {render ? (
+              <span
+                className={styles.renderNote}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  actions.cancelRender(render);
+                }}
+              >
+                {renderLabelOf(render)}
+              </span>
+            ) : game.lastFrame != null ? (
+              convertFrameCountToDurationString(game.lastFrame, "long")
+            ) : null}
+          </div>
+        </Tooltip>
+        <div className={styles.setButtons} onClick={(e) => e.stopPropagation()}>
+          <Tooltip title={renderLabelOf(render)}>
+            <IconButton size="small" onClick={(e) => actions.openRender(0, e.currentTarget)}>
+              <RenderVideoIcon />
+            </IconButton>
+          </Tooltip>
+          <Tooltip title={ReplayFileMessages.launchReplay()}>
+            <IconButton size="small" onClick={() => actions.play(0)}>
+              <PlayCircleOutlineIcon />
+            </IconButton>
+          </Tooltip>
+          <Tooltip title={ReplayFileMessages.moreOptions()}>
+            <IconButton size="small" onClick={(e) => actions.openMenu(0, e.currentTarget)}>
+              <MoreHorizIcon />
+            </IconButton>
+          </Tooltip>
+        </div>
+      </div>
+      {actions.menus}
+    </div>
+  );
+};
 
 /** A server set's mode, time, other players and score. */
 const ServerSet = ({
@@ -604,7 +764,8 @@ const ServerSet = ({
         {item.room?.ruleset && <RulesetLink ruleset={item.room.ruleset} />}
         <div className={styles.small}>{timeOf(Date.parse(item.createdAt))}</div>
       </div>
-      <div className={styles.players} data-part="players" onClick={(e) => e.stopPropagation()}>
+      {/* (Not a stop on the whole column, the row's widest: the names' buttons stop their own clicks.) */}
+      <div className={styles.players} data-part="players">
         {others.map((p) => (
           <PlayerCell
             key={p.uid}
@@ -725,7 +886,7 @@ const FighterIcon = ({
 };
 
 /** A game as a tile: its stage, framed by who won it (the player's side green, red), both sides' characters. */
-const StageTile = ({ game, me }: { game: FileResult; me: Me }) => {
+const StageTile = ({ game, me, className }: { game: FileResult; me: Me; className?: string }) => {
   const build = game.game.gameBuild;
   const stageIconOf = useStageIcon(gameOfBuild(build) ?? undefined);
   const recordedOn = gameOfRecording(build);
@@ -740,7 +901,7 @@ const StageTile = ({ game, me }: { game: FileResult; me: Me }) => {
   );
   return (
     <Tooltip title={stage?.name ?? ""}>
-      <div className={styles.tile} data-won={won == null ? undefined : String(won)}>
+      <div className={clsx(styles.tile, className)} data-won={won == null ? undefined : String(won)}>
         {picture ? <img className={styles.tileStage} src={picture} alt="" draggable={false} /> : null}
         <div className={styles.tileFighters}>
           {players.map((p) => (
@@ -757,25 +918,32 @@ const StageTile = ({ game, me }: { game: FileResult; me: Me }) => {
   );
 };
 
+/** A render's state, as the Render button's tooltip says it (a click cancels it). */
+const renderLabelOf = (render: RenderJobInfo | undefined) =>
+  render?.state === "queued"
+    ? ReplayFileMessages.renderWaiting()
+    : render
+    ? ReplayFileMessages.renderingToVideo(Math.round((render.progress ?? 0) * 100))
+    : ReplayFileMessages.renderToVideo();
+
 /**
- * An opened set's games, one line each: its number, stage, characters (the player's first, the losers greyed),
- * length, Render, the "..." menu and Play. Play keeps the set as the playback's << >>; a click opens the game's stats
- * page, which steps through the set.
+ * What a set's games do: open the stats page (its previous and next are the set's games), Play (the set as the
+ * playback's << >>), Render (w/ Music / No Music) and the "..." menu (Reveal location, Delete).
  */
-const SetGames = ({ games, me }: { games: FileResult[]; me: Me }) => {
+function useGameActions(games: FileResult[]) {
   const { replayService, dolphinService } = useServices();
   const { renderHighlights } = useDolphinActions(dolphinService);
   const presenter = useReplayPresenter();
   const { goToReplayStatsPage } = useReplayBrowserNavigation();
   const playInList = useReplayListPlayer();
-  const matchRenders = useMatchRenders();
+  const renders = useMatchRenders();
   const queryClient = useQueryClient();
   const { showError, showSuccess } = useToasts();
   const [menu, setMenu] = useState<{ index: number; anchorEl: HTMLElement } | null>(null);
   const [renderMenu, setRenderMenu] = useState<{ index: number; anchorEl: HTMLElement } | null>(null);
   const paths = games.map((g) => g.fullPath);
 
-  const onSelect = (index: number) => {
+  const select = (index: number) => {
     // The stats page's previous and next are the set's games.
     useReplays.setState((state) => {
       state.files = games;
@@ -783,6 +951,17 @@ const SetGames = ({ games, me }: { games: FileResult[]; me: Me }) => {
     presenter.selectFile(games[index], index, games.length);
     goToReplayStatsPage(games[index].fullPath);
   };
+  const play = (index: number) => void playInList(paths, paths[index]);
+  const cancelRender = (render: RenderJobInfo) => void dolphinService.cancelRender(render.jobId);
+  const openRender = (index: number, anchorEl: HTMLElement) => {
+    const render = renders.get(games[index].fullPath);
+    if (render) {
+      cancelRender(render);
+    } else {
+      setRenderMenu({ index, anchorEl });
+    }
+  };
+  const openMenu = (index: number, anchorEl: HTMLElement) => setMenu({ index, anchorEl });
   const reveal = () => {
     if (menu) {
       window.launcher.shell.showItemInFolder(games[menu.index].fullPath);
@@ -798,50 +977,64 @@ const SetGames = ({ games, me }: { games: FileResult[]; me: Me }) => {
           showSuccess(ReplayBrowserMessages.filesDeleted(1));
           void queryClient.invalidateQueries({ queryKey: ["setGames"] });
           void queryClient.invalidateQueries({ queryKey: ["localOnlyGames"] });
+          void queryClient.invalidateQueries({ queryKey: ["replayCount"] });
         })
         .catch(showError);
     }
     setMenu(null);
   };
   // Render to video: the whole game, as the Replays list rendered it (Settings > Clips), named as the replay is.
-  const renderGame = (music: boolean) => {
-    if (renderMenu) {
-      const file = games[renderMenu.index];
-      void renderHighlights({
-        items: [{ path: file.fullPath, startFrame: 0, endFrame: 0 }],
-        names: [file.fileName.replace(/\.brep$/i, "")],
-        music,
-        combo: false,
-        wholeMatch: true,
-      });
+  const renderGame = (index: number, music: boolean) => {
+    const file = games[index];
+    void renderHighlights({
+      items: [{ path: file.fullPath, startFrame: 0, endFrame: 0 }],
+      names: [file.fileName.replace(/\.brep$/i, "")],
+      music,
+      combo: false,
+      wholeMatch: true,
+    });
+  };
+  const renderItems = (index: number, close: () => void) => {
+    const render = renders.get(games[index].fullPath);
+    if (render) {
+      return [
+        {
+          onClick: () => {
+            cancelRender(render);
+            close();
+          },
+          icon: <RenderVideoIcon fontSize="small" />,
+          label: renderLabelOf(render),
+        },
+      ];
     }
-    setRenderMenu(null);
+    return [
+      {
+        onClick: () => {
+          renderGame(index, true);
+          close();
+        },
+        icon: <MusicNoteIcon fontSize="small" />,
+        label: ReplayFileMessages.renderWithMusic(),
+      },
+      {
+        onClick: () => {
+          renderGame(index, false);
+          close();
+        },
+        icon: <MusicOffIcon fontSize="small" />,
+        label: ReplayFileMessages.renderNoMusic(),
+      },
+    ];
   };
 
-  return (
-    <div className={styles.games} onClick={(e) => e.stopPropagation()}>
-      {games.map((file, index) => {
-        const render = matchRenders.get(file.fullPath);
-        return (
-          <SetGame
-            key={file.fullPath}
-            file={file}
-            number={index + 1}
-            me={me}
-            render={render}
-            onSelect={() => onSelect(index)}
-            onPlay={() => void playInList(paths, paths[index])}
-            onRender={(anchorEl) =>
-              render ? void dolphinService.cancelRender(render.jobId) : setRenderMenu({ index, anchorEl })
-            }
-            onMenu={(anchorEl) => setMenu({ index, anchorEl })}
-          />
-        );
-      })}
+  const menus = (
+    <>
       <IconMenu
         anchorEl={menu?.anchorEl}
         open={menu != null}
         onClose={() => setMenu(null)}
+        onClick={(e) => e.stopPropagation()}
         items={[
           { onClick: reveal, icon: <FolderIcon fontSize="small" />, label: FileListMessages.revealLocation() },
           { onClick: remove, icon: <DeleteIcon fontSize="small" />, label: FileListMessages.delete() },
@@ -851,19 +1044,37 @@ const SetGames = ({ games, me }: { games: FileResult[]; me: Me }) => {
         anchorEl={renderMenu?.anchorEl}
         open={renderMenu != null}
         onClose={() => setRenderMenu(null)}
-        items={[
-          {
-            onClick: () => renderGame(true),
-            icon: <MusicNoteIcon fontSize="small" />,
-            label: ReplayFileMessages.renderWithMusic(),
-          },
-          {
-            onClick: () => renderGame(false),
-            icon: <MusicOffIcon fontSize="small" />,
-            label: ReplayFileMessages.renderNoMusic(),
-          },
-        ]}
+        onClick={(e) => e.stopPropagation()}
+        items={renderMenu ? renderItems(renderMenu.index, () => setRenderMenu(null)) : []}
       />
+    </>
+  );
+  return { select, play, openMenu, openRender, cancelRender, renders, menus };
+}
+
+/**
+ * An opened set's games, one line each: its number, stage, characters (the player's first, the losers greyed),
+ * length, Render, the "..." menu and Play. Play keeps the set as the playback's << >>; a click opens the game's stats
+ * page, which steps through the set.
+ */
+const SetGames = ({ games, me }: { games: FileResult[]; me: Me }) => {
+  const actions = useGameActions(games);
+  return (
+    <div className={styles.games} onClick={(e) => e.stopPropagation()}>
+      {games.map((file, index) => (
+        <SetGame
+          key={file.fullPath}
+          file={file}
+          number={index + 1}
+          me={me}
+          render={actions.renders.get(file.fullPath)}
+          onSelect={() => actions.select(index)}
+          onPlay={() => actions.play(index)}
+          onRender={(anchorEl) => actions.openRender(index, anchorEl)}
+          onMenu={(anchorEl) => actions.openMenu(index, anchorEl)}
+        />
+      ))}
+      {actions.menus}
     </div>
   );
 };
@@ -897,12 +1108,7 @@ const SetGame = ({
     (a, b) => Number(b.port === mine) - Number(a.port === mine) || a.port - b.port,
   );
   const playing = usePlaylistStore((store) => store.source === REPLAY_LIST && store.current?.path === file.fullPath);
-  const renderLabel =
-    render?.state === "queued"
-      ? ReplayFileMessages.renderWaiting()
-      : render
-      ? ReplayFileMessages.renderingToVideo(Math.round((render.progress ?? 0) * 100))
-      : ReplayFileMessages.renderToVideo();
+  const renderLabel = renderLabelOf(render);
   return (
     <div className={clsx(styles.game, playing && styles.gamePlaying)} onClick={onSelect} data-part="game">
       <span className={styles.gameNumber}>G{number}</span>

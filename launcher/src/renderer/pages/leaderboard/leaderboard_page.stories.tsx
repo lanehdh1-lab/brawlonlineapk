@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
 
 import { DEV_BADGE, STAR_BADGE, STORY_ICONS, TROPHY_BADGE } from "@/components/name_badges/story_badges";
+import { RANK_FLOORS } from "@/lib/ranked_format";
 import { createServiceProvider } from "@/services";
 import type { BackendService, LeaderboardEntry, RankTier } from "@/services/backend/types";
 import type { Services } from "@/services/types";
@@ -30,6 +31,9 @@ const players: LeaderboardEntry[] = Array.from({ length: 137 }, (_, i) => {
     // Badges and a custom main icon an admin gave (docs/design/profiles.md §10).
     ...(i === 0 && { badges: [DEV_BADGE, TROPHY_BADGE], mainIcon: STORY_ICONS.heart }),
     ...(i === 2 && { badges: [STAR_BADGE] }),
+    // Long names with flags: in a narrow window their codes give way before the names are cut.
+    ...(i === 0 && { displayName: "Player 1 with a long name", country: "us" }),
+    ...(i === 1 && { displayName: "Player 2 longer still", country: "cn" }),
   };
 });
 
@@ -47,6 +51,14 @@ const backendService = {
       next: start + 50 < rows.length ? String(start + 50) : null,
       total: players.length,
     };
+  },
+  async fetchRankCounts() {
+    const ranks = RANK_FLOORS.map((floor, i) => ({
+      rank: { tier: tiers[6 - Math.floor(i / 3)], division: i === 18 ? null : ((3 - (i % 3)) as 1 | 2 | 3) },
+      floor: Number.isFinite(floor) ? floor : null,
+      players: i < 18 ? 7 : 2,
+    }));
+    return { ranks, total: ranks.reduce((sum, r) => sum + r.players, 0) };
   },
 } as Partial<BackendService> as BackendService;
 const services = { backendService } as Services;
