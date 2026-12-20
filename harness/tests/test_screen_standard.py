@@ -45,7 +45,7 @@ PLUGIN = ppharness_paths.plugin_path()
 ARTIFACTS = ROOT / "run" / "artifacts" / "screen-standard"
 
 GAME_GLOBAL_PTR = 0x805A00E0
-RECORD_SCREEN = 0x810 + 0x28          # gmGlobalRecord (GameGlobal +0x24): 0xC0 16:9, 0x00 4:3
+RECORD_SCREEN = 0x810 + 0x28          # gmGlobalRecord (GameGlobal +0x24): bit 0x80 16:9 (the boot writes 0xC0)
 ASPECT_AUTO, ASPECT_PM_WIDE = "0", "5"
 PM_WIDE = 69 / 40
 
@@ -61,8 +61,9 @@ def _screen(c: Any) -> int:
 
 
 def _pick(c: Any, standard: bool) -> None:
-    """What Options > Screen writes into the setting (its camera change is not needed here)."""
-    now = (_screen(c) & ~0xC0) | (0 if standard else 0xC0)
+    """What Options > Screen writes into the setting (its camera change is not needed here): bit 0x80
+    only, 0x40 left as it is (bug report #896: the player's Wide was 00 -> 80)."""
+    now = (_screen(c) & ~0x80) | (0 if standard else 0x80)
     c.write_mem(_screen_addr(c), bytes([now]))
     time.sleep(1.0)
 
@@ -161,7 +162,7 @@ def test_standard_is_kept_and_drawn_at_4_3(dolphin: Callable[..., DolphinInstanc
     assert abs(seen["standard"]["shot_pm_wide"] - PM_WIDE) < 0.01, seen
     assert abs(seen["standard"]["shot_auto"] - standard) < 0.02, seen
     # After a restart: Standard again on the main menu.
-    assert seen["restarted"]["screen"] & 0xC0 == 0, seen
+    assert seen["restarted"]["screen"] & 0x80 == 0, seen
     assert abs(seen["restarted"]["local"] - standard) < 0.005, seen
     # In the match: the scene drawn for 4:3, the cameras 16:9.
     m = seen["match"]
@@ -182,5 +183,65 @@ def test_standard_is_kept_and_drawn_at_4_3(dolphin: Callable[..., DolphinInstanc
     c.wait_state("running", timeout=120)
     _to_main_menu(c)
     B.step(c, 30)
+    # The byte as the build before bug report #896 put Standard back (c0 -> 00, 0x40 cleared too), so
+    # the menu's Wide is 00 -> 80, which that build read as Standard still.
+    c.write_mem(_screen_addr(c), bytes([_screen(c) & ~0xC0]))
+    B.step(c, 30)
+    _pick(c, False)
+    assert _screen(c) & 0xC0 == 0x80, hex(_screen(c))
+    assert _kept(inst) == "False" and abs(_local_aspect(c) - PM_WIDE) < 0.005, (_kept(inst), _local_aspect(c))
+
+
+# Brawl's save keeps Options > Screen (gmGlobalRecord, from file offset 8 of autosv0.bin and its copy
+# autosv1.bin, which end in a CRC-32 of the rest), and the game starts with it over the Wii's 16:9,
+# its camera made 4:3 at boot.
+SAVE_DIR = ("Wii", "title", "00010000", "52534245", "data")
+SAVE_SCREEN = 0x8 + RECORD_SCREEN
+CAMERA_MANAGER_PTR = 0x8059FFC0
+
+
+def _save_standard(d: Path) -> None:
+    import zlib
+    for name in ("autosv0.bin", "autosv1.bin"):
+        f = d.joinpath(*SAVE_DIR, name)
+        b = bytearray(f.read_bytes())
+        assert zlib.crc32(bytes(b[:-4])) == int.from_bytes(b[-4:], "big"), f"{f}: not a save this test knows"
+        assert b[SAVE_SCREEN] & 0x80, hex(b[SAVE_SCREEN])
+        b[SAVE_SCREEN] &= ~0x80
+        b[-4:] = zlib.crc32(bytes(b[:-4])).to_bytes(4, "big")
+        f.write_bytes(bytes(b))
+
+
+def _camera_aspect(c: Any) -> float:
+    manager = int.from_bytes(c.read_mem(CAMERA_MANAGER_PTR, 4), "big")
+    return struct.unpack(">f", c.read_mem(manager + 0x738, 4))[0]
+
+
+@pytest.mark.dolphin
+@pytest.mark.gpu
+@pytest.mark.slow
+def test_standard_from_the_save_is_kept(dolphin: Callable[..., DolphinInstance], gpu_backend: str) -> None:
+    """Bug report #866: a build whose save says Standard (picked in an earlier run, before Dolphin kept
+    the choice) starts at Standard with a 4:3 camera, and Options > Screen shows Standard, so picking it
+    changes nothing. That start is kept as Standard and drawn at 4:3; Wide picked on the menu still wins."""
+    import patch_sd
+
+    if not PLUGIN.exists():
+        pytest.skip(f"{PLUGIN} not built (game-code/build.sh)")
+    inst = dolphin("screen-standard-save", config=InstanceConfig(cpu_thread=True, video_backend=gpu_backend,
+                                                                 standard_controllers=(0, 1)), client_timeout=60.0)
+    d = inst.create()
+    patch_sd.patch_image(d / "Wii" / "sd.raw", [(PLUGIN.read_bytes(), patch_sd.plugin_sd_path(PLUGIN))])
+    _save_standard(d)
+    inst.launch()
+    c = inst.connect()
+    c.wait_state("running", timeout=120)
+    _to_main_menu(c)
+    B.step(c, 30)
+    seen = {"screen": _screen(c), "camera": _camera_aspect(c), "local": _local_aspect(c), "kept": _kept(inst)}
+    print(json.dumps(seen), flush=True)
+    assert seen["screen"] & 0x80 == 0 and abs(seen["camera"] - 4 / 3) < 0.001, seen
+    assert seen["kept"] == "True" and 1.25 < seen["local"] < 1.45, seen
+
     _pick(c, False)
     assert _kept(inst) == "False" and abs(_local_aspect(c) - PM_WIDE) < 0.005, (_kept(inst), _local_aspect(c))

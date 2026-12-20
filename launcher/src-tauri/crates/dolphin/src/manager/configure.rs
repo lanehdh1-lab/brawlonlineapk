@@ -202,7 +202,9 @@ impl DolphinManager {
             netplay_network: Some(s.get_netplay_network()),
             pplus_release: Some(self.pplus_versions()?.current_release().to_owned()),
             input_display: Some({
+                // The playback Dolphin's: Show in replays.
                 let display = s.get_input_display();
+                let display = if launch_type == Some(DolphinLaunchType::Playback) { display.for_replays() } else { display.for_play() };
                 InputDisplaySettings {
                     enabled: display.enabled,
                     x: JsNumber(f64::from(display.x)),
@@ -211,6 +213,8 @@ impl DolphinManager {
                 }
             }),
             show_rank: Some(s.get().settings.enable_rank_display),
+            // Only the games this PC plays: a replay or a spectated game names everyone.
+            ranked_opponent: Some(if netplay { s.get_ranked_opponent() } else { "full".to_owned() }),
             clip_hotkey: Some(JsNumber(f64::from(s.get_clip_hotkey_buttons()))),
         };
         installation.update_settings(&options).await?;

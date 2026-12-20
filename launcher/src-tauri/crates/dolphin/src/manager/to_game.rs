@@ -46,26 +46,27 @@ impl DolphinManager {
 
     /// The Input Display setting changed (ppo_common::input_display): a running game (Play, a room, a
     /// replay or a spectated game) moves its box at once. Each one's Dolphin.ini has it already.
+    /// The playback Dolphin's is on when Show in replays is.
     pub async fn send_input_display_to_game(&self, input_display: InputDisplaySettings) -> ManagerResult<()> {
-        let mut dirs: Vec<String> = Vec::new();
+        let mut dirs: Vec<(String, InputDisplaySettings)> = Vec::new();
         let (netplay, playback) = {
             let state = self.state();
             (state.netplay_dolphin_instance.is_some(), state.playback_count() > 0)
         };
         if netplay {
-            dirs.push(self.netplay_online_dir());
+            dirs.push((self.netplay_online_dir(), input_display.for_play()));
         }
         if playback {
-            dirs.push(node_path::join(&[self.get_installation(DolphinLaunchType::Playback).user_folder(), DOLPHIN_ONLINE_DIR]));
+            let dir = node_path::join(&[self.get_installation(DolphinLaunchType::Playback).user_folder(), DOLPHIN_ONLINE_DIR]);
+            dirs.push((dir, input_display.for_replays()));
         }
-        // `{ version: 1, ...inputDisplay }`
-        let mut request = json!({ "version": 1 });
-        if let (Some(out), Value::Object(fields)) = (request.as_object_mut(), serde_json::to_value(input_display).unwrap()) {
-            out.extend(fields);
-        }
-        let text = json_stringify_value(&request);
-        futures::future::try_join_all(dirs.into_iter().map(|dir| {
-            let text = text.clone();
+        futures::future::try_join_all(dirs.into_iter().map(|(dir, input_display)| {
+            // `{ version: 1, ...inputDisplay }`
+            let mut request = json!({ "version": 1 });
+            if let (Some(out), Value::Object(fields)) = (request.as_object_mut(), serde_json::to_value(input_display).unwrap()) {
+                out.extend(fields);
+            }
+            let text = json_stringify_value(&request);
             async move {
                 mkdir_p(&dir).await?;
                 let file = node_path::join(&[&dir, INPUT_DISPLAY_REQUEST_FILE]);
@@ -94,6 +95,19 @@ impl DolphinManager {
         mkdir_p(&dir).await?;
         let file = node_path::join(&[&dir, "rank-display.json"]);
         write_by_rename(&file, json_stringify_value(&json!({ "version": 1, "shown": shown }))).await
+    }
+
+    /// Ranked Opponent changed: rank-display.json's "opponent" (Full / NameOnly / Blind), which a
+    /// running game takes within a second (Ranked::PollLauncherFile) from its next stage select.
+    pub async fn send_ranked_opponent_to_game(&self, view: &str) -> ManagerResult<()> {
+        if !self.is_netplay_running() {
+            return Ok(());
+        }
+        let dir = self.netplay_online_dir();
+        mkdir_p(&dir).await?;
+        let file = node_path::join(&[&dir, "rank-display.json"]);
+        let request = json!({ "version": 1, "opponent": ppo_dolphin_base::config::config::ranked_opponent_ini(view) });
+        write_by_rename(&file, json_stringify_value(&request)).await
     }
 
     /// Manual Clip Hotkey changed while the game runs: its "Clip Saved" goes by it from the next game.

@@ -82,6 +82,8 @@ pub trait DolphinManagerForSettings: Send + Sync + 'static {
     fn send_chat_settings_to_game(&self, disable_chat: bool) -> BoxFuture<'_, DolphinResult<()>>;
     /// `dolphinManager.sendRankDisplayToGame(shown)`.
     fn send_rank_display_to_game(&self, shown: bool) -> BoxFuture<'_, DolphinResult<()>>;
+    /// `dolphinManager.sendRankedOpponentToGame(view)`.
+    fn send_ranked_opponent_to_game(&self, view: &str) -> BoxFuture<'_, DolphinResult<()>>;
     /// `dolphinManager.installDolphin(dolphinType)`.
     fn install_dolphin(&self, dolphin_type: DolphinLaunchType) -> BoxFuture<'_, DolphinResult<()>>;
     /// `dolphinManager.events.subscribe(listener)`. Nothing takes the listener off.
@@ -662,8 +664,8 @@ fn setup_settings_subscriptions(
         ..Default::default()
     });
 
-    // The input display: the game and the playback Dolphin draw it (replays and spectated games:
-    // every player's), and a running one moves it at once.
+    // The input display: the game and the playback Dolphin draw it (replays, spectated games and
+    // rendered videos: every player's, when Show in replays is on), and a running one moves it at once.
     {
         let (settings, dolphin) = (settings_manager.clone(), dolphin_manager.clone());
         subscribe(
@@ -672,7 +674,10 @@ fn setup_settings_subscriptions(
                 let (settings, dolphin) = (settings.clone(), dolphin.clone());
                 async move {
                     let input_display = settings.get_input_display();
-                    all(update_each(&dolphin, &BOTH, &input_display_option(input_display))).await?;
+                    // The playback Dolphin's is Show in replays.
+                    let mut updates = update_each(&dolphin, &[DolphinLaunchType::Netplay], &input_display_option(input_display.for_play()));
+                    updates.extend(update_each(&dolphin, &[DolphinLaunchType::Playback], &input_display_option(input_display.for_replays())));
+                    all(updates).await?;
                     dolphin.send_input_display_to_game(input_display).await?;
                     Ok(())
                 }
@@ -745,6 +750,25 @@ fn setup_settings_subscriptions(
                     let installation = dolphin.get_installation(DolphinLaunchType::Netplay);
                     installation.update_settings(PartialSyncedDolphinSettings { show_rank: flag_option(&show_rank), ..Default::default() }).await?;
                     dolphin.send_rank_display_to_game(truthy(&show_rank)).await?;
+                    Ok(())
+                }
+                .boxed()
+            }),
+        );
+    }
+
+    // Ranked Opponent: the next Ranked match's (a running game takes it within a second).
+    {
+        let dolphin = dolphin_manager.clone();
+        subscribe(
+            "rankedOpponent",
+            Box::new(move |view| {
+                let dolphin = dolphin.clone();
+                async move {
+                    let view = view.as_str().unwrap_or("full").to_string();
+                    let installation = dolphin.get_installation(DolphinLaunchType::Netplay);
+                    installation.update_settings(PartialSyncedDolphinSettings { ranked_opponent: Some(view.clone()), ..Default::default() }).await?;
+                    dolphin.send_ranked_opponent_to_game(&view).await?;
                     Ok(())
                 }
                 .boxed()
@@ -975,6 +999,10 @@ mod tests {
             self.asked.call(format!("sendRankDisplayToGame({shown})"))
         }
 
+        fn send_ranked_opponent_to_game(&self, view: &str) -> BoxFuture<'_, DolphinResult<()>> {
+            self.asked.call(format!("sendRankedOpponentToGame({view:?})"))
+        }
+
         fn install_dolphin(&self, dolphin_type: DolphinLaunchType) -> BoxFuture<'_, DolphinResult<()>> {
             self.asked.call(format!("installDolphin({})", serde_json::to_string(&dolphin_type).unwrap()))
         }
@@ -1106,6 +1134,7 @@ mod tests {
             ("quickChat", json!(["a", "b", "c", "d"]), vec!["writeQuickChat()"]),
             ("disableChat", json!(true), vec![r#"netplay.updateSettings({"disableChat":true})"#, "sendChatSettingsToGame(true)"]),
             ("enableRankDisplay", json!(false), vec![r#"netplay.updateSettings({"showRank":false})"#, "sendRankDisplayToGame(false)"]),
+            ("rankedOpponent", json!("blind"), vec![r#"netplay.updateSettings({"rankedOpponent":"blind"})"#, r#"sendRankedOpponentToGame("blind")"#]),
             ("enableStreamGames", json!(false), vec![r#"netplay.updateSettings({"enableStreamGames":false})"#]),
             ("netplayNetwork", json!("10.0.0.0/8"), vec![r#"netplay.updateSettings({"netplayNetwork":"10.0.0.0/8"})"#]),
             ("netplayNetwork", json!(""), vec![r#"netplay.updateSettings({"netplayNetwork":""})"#]),

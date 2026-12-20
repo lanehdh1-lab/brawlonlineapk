@@ -374,6 +374,9 @@ pub struct RatingChange {
     pub change: f64,
     /// Rated sets after this one (Slippi's `ratingUpdateCount`).
     pub sets_played: u32,
+    /// The rank after this set (null while placing): the badge the game shows beside the rating
+    /// (bug report #884), as `/user/{uid}`'s `rank.tier`.
+    pub rank: Option<RankView>,
 }
 
 /// Settles a ranked set if its reports decide it: closes the `mm_matches` row and applies the
@@ -583,8 +586,32 @@ async fn desync_cooldowns(
     Ok(())
 }
 
+/// Tells both players' launchers that a set changed their ratings (`rating`), so Home's rank card
+/// reads them again at once, not only at the next start or with its refresh button (bug report #884).
+/// A set that is still on, or void, changed nothing.
+pub fn tell_rated(social: &crate::social::SocialHub, outcome: &Outcome) {
+    let players = match outcome {
+        Outcome::Complete { winner, loser, .. } => [winner, loser],
+        Outcome::Abandoned { leaver, other, .. } => [leaver, other],
+        Outcome::InProgress { .. } | Outcome::Void { .. } => return,
+    };
+    for p in players {
+        social.notify(&p.to_string(), serde_json::json!({"type": "rating"}).to_string());
+    }
+}
+
 /// Settles every open ranked set whose waits have run out. Returns how many it closed.
 pub async fn sweep(pool: &PgPool, now: DateTime<Utc>, timing: Timing) -> sqlx::Result<usize> {
+    sweep_telling(pool, None, now, timing).await
+}
+
+/// [`sweep`], telling the players of each set it rates ([`tell_rated`]).
+async fn sweep_telling(
+    pool: &PgPool,
+    social: Option<&crate::social::SocialHub>,
+    now: DateTime<Utc>,
+    timing: Timing,
+) -> sqlx::Result<usize> {
     let open: Vec<String> = sqlx::query_scalar(
         "SELECT match_id FROM mm_matches WHERE mode = $1 AND status = 'ASSIGNED' ORDER BY created_at",
     )
@@ -593,20 +620,29 @@ pub async fn sweep(pool: &PgPool, now: DateTime<Utc>, timing: Timing) -> sqlx::R
     .await?;
     let mut closed = 0;
     for id in open {
-        if matches!(settle(pool, &id, now, timing).await?, Some(o) if !matches!(o, Outcome::InProgress { .. })) {
+        let Some(outcome) = settle(pool, &id, now, timing).await? else { continue };
+        if !matches!(outcome, Outcome::InProgress { .. }) {
             closed += 1;
+        }
+        if let Some(social) = social {
+            tell_rated(social, &outcome);
         }
     }
     Ok(closed)
 }
 
 /// Runs [`sweep`] every `every` until the process ends.
-pub async fn sweeper(pool: PgPool, timing: Timing, every: std::time::Duration) {
+pub async fn sweeper(
+    pool: PgPool,
+    social: std::sync::Arc<crate::social::SocialHub>,
+    timing: Timing,
+    every: std::time::Duration,
+) {
     let mut tick = tokio::time::interval(every.max(std::time::Duration::from_secs(1)));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        if let Err(e) = sweep(&pool, Utc::now(), timing).await {
+        if let Err(e) = sweep_telling(&pool, Some(&social), Utc::now(), timing).await {
             tracing::error!("ranked sweep failed: {e}");
         }
     }
@@ -645,8 +681,8 @@ async fn set_state(pool: &PgPool, match_id: &str, uid: Uuid, timing: Timing) -> 
         Ok(p) => ranked::resolve(p, row.created_at, &games, &leaves, &seen, Utc::now(), timing).wins().to_vec(),
         Err(_) => vec![0; row.players.len()],
     };
-    let event: Option<(f64, f64, i32)> = sqlx::query_as(
-        "SELECT rating_before, rating_after, sets_before FROM rating_events WHERE match_id = $1 AND uid = $2",
+    let event: Option<(f64, f64, i32, Option<i16>)> = sqlx::query_as(
+        "SELECT rating_before, rating_after, sets_before, rank_after FROM rating_events WHERE match_id = $1 AND uid = $2",
     )
     .bind(match_id)
     .bind(uid)
@@ -659,11 +695,12 @@ async fn set_state(pool: &PgPool, match_id: &str, uid: Uuid, timing: Timing) -> 
         wins,
         winner: row.winner,
         reason: row.end_reason,
-        rating: event.map(|(before, after, n)| RatingChange {
+        rating: event.map(|(before, after, n, rank)| RatingChange {
             before,
             after,
             change: after - before,
             sets_played: n.max(0) as u32 + 1,
+            rank: RankView::of(rank.and_then(Rank::from_index)),
         }),
     })
 }
@@ -810,7 +847,9 @@ pub async fn report_game(State(state): State<AppState>, Json(req): Json<ReportGa
         return Ok(Json(session_state(&state.pool, &req.match_id, row).await?));
     }
     let timing = state.cfg.ranked_timing();
-    settle(&state.pool, &req.match_id, Utc::now(), timing).await?;
+    if let Some(outcome) = settle(&state.pool, &req.match_id, Utc::now(), timing).await? {
+        tell_rated(&state.social, &outcome);
+    }
     Ok(Json(set_state(&state.pool, &req.match_id, uid, timing).await?))
 }
 
@@ -893,6 +932,9 @@ pub async fn report_leave(State(state): State<AppState>, Json(req): Json<ReportL
     );
     let timing = state.cfg.ranked_timing();
     let outcome = settle(&state.pool, &req.match_id, Utc::now(), timing).await?;
+    if let Some(o) = &outcome {
+        tell_rated(&state.social, o);
+    }
     // A set cancelled for its desyncs may have started a player's cooldown: their launchers read
     // its notice again (`account`, as after a rename: `/v1/me` and `/v1/me/cooldown`).
     if let Some(Outcome::Void { reason, .. }) = &outcome {

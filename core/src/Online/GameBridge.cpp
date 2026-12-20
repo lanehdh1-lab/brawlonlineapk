@@ -413,11 +413,15 @@ constexpr u8 PV_WII = 0x01;
 constexpr u32 CSQ_INDEX = 4, CSQ_INPUT = 8;
 // CodeSuggestion response payload: found, len, pad[2], index u32, code u16[9]
 constexpr u32 CS_INDEX = 4, CS_CODE = 8;
-// RankInfo response payload: state, hasChange, pad[2], rating f32, setsPlayed u32, change f32
+// RankInfo response payload: state, hasChange, rank (the badge), pad, rating f32, setsPlayed u32, change f32
 constexpr u32 RK_RATING = 4, RK_SETS = 8, RK_CHANGE = 12;
 // GameStep response payload: active, type, myTurn, count, toSss, mayLock, nKinds, seconds,
 // kinds[40], text u16[64]
 constexpr u32 GS_KINDS = 8, GS_MAX_KINDS = 40, GS_TEXT = 0x30, GS_TEXT_LEN = 64, GS_TIME_UP = 0xB0;
+// ... then the stage select players' badges (ppom.h GameStep pvBadge, by entry: User.h RankBadge,
+// 0 none) and the ports whose name the HUD shows as "[Hidden]" (hiddenNames, bit n = in-game port
+// n; Ranked's Blind). Card 2177; padding before it, so an older Dolphin sends zeros.
+constexpr u32 GS_PREVIEW_BADGES = 0xB1, GS_HIDDEN_NAMES = 0xB3;
 // ... then the stage select players of a 1v1 set (ppom.h GameStep pvCount / pvPort / pv): the
 // count at 0xB4, each entry's in-game port + 1 at 0xB5 (0: the entry's index, an older Dolphin),
 // and per player {present, charKind, costume, local, name u16[16]} from 0xB8.
@@ -501,6 +505,10 @@ u8 s_last_lock_kind = 0xFF;   // the character of the last lock-in (LastLockKind
 // The running session's players' names by in-game port, as SESSION orders them: Ranked's stage
 // select players (GameStepResponse).
 std::array<std::string, 4> s_port_names;
+// ... and as this player sees them (Ranked's Ranked Opponent, Ranked::OpponentView): the stage
+// select's badges by in-game port (0 none) and the ports whose name the HUD hides (bits).
+std::array<u8, 4> s_port_badges{};
+u8 s_hidden_ports = 0;
 bool s_was_disconnected = false;
 // Rooms: this player's colour in the room (kept for a room game whose connection to mm dropped).
 u8 s_room_team = 0xFF;
@@ -894,8 +902,8 @@ Response MatchStateResponse(const Client::MatchState& ms, bool just_started)
     {
       if (!p.is_local)
       {
-        peer_name = p.display_name;
-        peer_code = p.connect_code;
+        peer_name = Ranked::ShownName(*ms.match, p);
+        peer_code = Ranked::NameHidden(*ms.match, p) ? std::string() : p.connect_code;
         break;
       }
     }
@@ -1021,8 +1029,9 @@ void PutU32(std::vector<u8>& buf, u32 off, u32 v)
   buf[off + 3] = static_cast<u8>(v);
 }
 
-// Slippi's GET_RANK (the CSS rank box, RankInfo.c): this player's Elo rating and the change of
-// the last ranked set. There are no rank tiers.
+// Slippi's GET_RANK (the CSS rank box, RankInfo.c): this player's Elo rating, the change of the
+// last ranked set, and the rank badge beside the rating (payload byte 2, ppom.h RankInfo.rank; bug
+// report #884).
 // The launcher's Show Ranking off: no rating (state Unknown), so the CSS shows none.
 Response RankResponse()
 {
@@ -1032,12 +1041,14 @@ Response RankResponse()
   r.cmd = CMD_GET_RANK;
   r.payload[0] = static_cast<u8>(info.state);
   r.payload[1] = info.change ? 1 : 0;
+  r.payload[2] = info.rank;
   PutU32(r.payload, RK_RATING, std::bit_cast<u32>(info.rating));
   PutU32(r.payload, RK_SETS, info.sets_played);
   PutU32(r.payload, RK_CHANGE, std::bit_cast<u32>(info.change.value_or(0.0f)));
-  r.summary = fmt::format("GET_RANK state={} rating={:.1f} sets={}{}", u8(info.state), info.rating,
+  r.summary = fmt::format("GET_RANK state={} rating={:.1f} sets={}{}{}", u8(info.state), info.rating,
                           info.sets_played,
-                          info.change ? fmt::format(" change={:+.1f}", *info.change) : std::string());
+                          info.change ? fmt::format(" change={:+.1f}", *info.change) : std::string(),
+                          info.rank ? fmt::format(" rank={}", info.rank) : std::string());
   return r;
 }
 
@@ -1103,11 +1114,13 @@ Response GameStepResponse()
         r.payload[p + 3] = port == lobby.local_port ? 1 : 0;
         WriteU16Text(r.payload, p + 4, s_port_names[port], NAME_LEN);
         r.payload[GS_PREVIEW_PORTS + k] = static_cast<u8>(port + 1);
+        r.payload[GS_PREVIEW_BADGES + k] = port < 4 ? s_port_badges[port] : 0;
         previewed = static_cast<int>(k) + 1;
       }
     }
   }
   r.payload[GS_PREVIEW] = static_cast<u8>(previewed);
+  r.payload[GS_HIDDEN_NAMES] = v.active ? s_hidden_ports : 0;
   r.payload[GS_PING] = static_cast<u8>(v.ping_ms >> 8);
   r.payload[GS_PING + 1] = static_cast<u8>(v.ping_ms);
   r.payload[GS_PING + 2] = v.my_answer;
@@ -2012,7 +2025,7 @@ static bool s_told_standard = false;
 
 // Brawl's screen setting (Options > Screen) and this player's choice of it (Config::
 // ONLINE_SCREEN_STANDARD). The byte (GameSetup's PinScreenSetting: gmGlobalRecord, GameGlobal
-// +0x24, +0x810 + 0x28; 0xC0 16:9, 0x00 4:3) is the game's: the camera is framed with it, so
+// +0x24, +0x810 + 0x28; bit 0x80 16:9) is the game's: the camera is framed with it, so
 // every match is played at 16:9 (PinScreenSetting at its start) and the game copies the Wii's
 // aspect ratio into it at boot (16:9: the launcher's SYSCONF.IPL.AR). A player picks it only on
 // the main menu (muMenuMain's Options > Screen). So a change seen there between two frames of
@@ -2027,9 +2040,30 @@ static bool s_told_standard = false;
 // online; after the menu's own change to Standard this boot the camera is 4:3 and the game draws
 // it itself, as offline. Not while a session runs (its start pins the byte). Never under a
 // whole-machine session.
+//
+// Wide is bit 0x80 alone (m_isWidescreen: every read of the byte in the DOL is
+// `rlwinm rX, rX, 25, 31, 31`); 0x40 is another flag, which the boot sets with it and Options >
+// Screen leaves as it is. So only 0x80 is read here, and Standard is put back by clearing 0x80
+// alone. Wide is written as the boot and PinScreenSetting write it, 0xC0: the plugin's match_hud
+// reads both bits for its text's squeeze. Until bug report #896 both bits were read and cleared:
+// once Standard was put back (c0 -> 00), the menu's Wide (00 -> 80) still read as Standard, so it
+// was never kept, the 4:3 picture stayed, and the next main menu showed Standard again.
+//
+// The game also keeps Options > Screen in its save (gmGlobalRecord is the saved record) and
+// starts with it, over the Wii's 16:9, and the camera is made from it at boot (fn_80019FEC). So a
+// Standard picked in an earlier run of a build (on a build of ours without this watcher, in the
+// recomp before its core, or offline) came back at every start with a 4:3 camera, and Options >
+// Screen showed Standard, but it was never kept: picking Standard again changed nothing, and the
+// plugin drew for the box, a 16:9 picture (bug report #866, REX on EmissaryRecomp: the byte 0x40,
+// the menu's own Standard, and a 4:3 camera on the first main menu after the start). The main
+// menu coming up with a 4:3 camera is that: our writes never change the camera, a match's setup
+// makes it 16:9 (OnlineMatch::setupMatch), and the menu's own change this run is seen anyway. It
+// is kept as Standard; the player gets Wide back by picking Wide on the menu, which the game
+// saves too. ONLINE_SCREEN_STANDARD is one choice for every build, each build has its own save.
 constexpr u32 GG_RECORD = 0x24;
 constexpr u32 RECORD_SCREEN = 0x810 + 0x28;
-constexpr u8 SCREEN_BITS = 0xC0, SCREEN_WIDE = 0xC0;
+constexpr u8 SCREEN_WIDE = 0x80;        // the bit the game reads
+constexpr u8 SCREEN_WIDE_BOOT = 0xC0;   // 16:9 as the boot writes it
 constexpr u32 CAMERA_MANAGER_PTR = 0x8059FFC0;  // gfCameraManager*
 constexpr u32 CAMERA_ASPECT = 0x738;            // 16/9 or 4/3 (fn_8001A108)
 static std::atomic<bool> s_screen_standard{false};
@@ -2063,10 +2097,10 @@ void WatchScreenSetting(const Core::CPUThreadGuard& guard)
     if (!manager || Machine::IsArmed() || Gprb::Session::IsRunning())
       return;
     const float aspect = std::bit_cast<float>(R32(guard, *manager + CAMERA_ASPECT));
-    const u8 bits = aspect > 1.5f ? SCREEN_WIDE : 0;
-    if ((screen & SCREEN_BITS) != bits)
+    const u8 now = aspect > 1.5f ? static_cast<u8>(screen | SCREEN_WIDE_BOOT) :
+                                   static_cast<u8>(screen & ~SCREEN_WIDE);
+    if (now != screen)
     {
-      const u8 now = static_cast<u8>((screen & ~SCREEN_BITS) | bits);
       PowerPC::MMU::HostWrite<u8>(guard, now, addr);
       INFO_LOG_FMT(NETPLAY, "GameBridge: Options > Screen as the camera is ({:02x} -> {:02x})",
                    screen, now);
@@ -2074,14 +2108,25 @@ void WatchScreenSetting(const Core::CPUThreadGuard& guard)
     return;
   }
   s_screen_on_menu = true;
-  const bool standard = s_screen_standard.load(std::memory_order_relaxed);
+  bool standard = s_screen_standard.load(std::memory_order_relaxed);
   if (!was_on_menu)
   {
-    // The main menu came up: Options > Screen as this player chose it. Only Standard is put back:
-    // a Standard the game has there on its own (a 4:3 Wii at boot) is left as it is, not kept.
-    if (standard && (screen & SCREEN_BITS) == SCREEN_WIDE)
+    // The main menu came up with a 4:3 camera: the game is at Standard on its own, from its save
+    // (bug report #866). Kept as this player's choice, as a pick on the menu would be.
+    const auto manager = g.Ptr32(CAMERA_MANAGER_PTR);
+    if (!standard && manager &&
+        std::bit_cast<float>(R32(guard, *manager + CAMERA_ASPECT)) < 1.5f)
     {
-      const u8 now = static_cast<u8>(screen & ~SCREEN_BITS);
+      standard = true;
+      s_screen_standard.store(true, std::memory_order_relaxed);
+      Config::SetBase(Config::ONLINE_SCREEN_STANDARD, true);
+      Config::Save();
+      NOTICE_LOG_FMT(NETPLAY, "GameBridge: Options > Screen is Standard in the game's save (kept)");
+    }
+    // Options > Screen as this player chose it. Only Standard is put back.
+    if (standard && (screen & SCREEN_WIDE) != 0)
+    {
+      const u8 now = static_cast<u8>(screen & ~SCREEN_WIDE);
       PowerPC::MMU::HostWrite<u8>(guard, now, addr);
       INFO_LOG_FMT(NETPLAY, "GameBridge: Options > Screen back to Standard ({:02x} -> {:02x})",
                    screen, now);
@@ -2093,7 +2138,7 @@ void WatchScreenSetting(const Core::CPUThreadGuard& guard)
   if (screen == s_screen_seen)
     return;
   s_screen_seen = screen;
-  const bool now_standard = (screen & SCREEN_BITS) != SCREEN_WIDE;
+  const bool now_standard = (screen & SCREEN_WIDE) == 0;
   if (now_standard == standard)
     return;
   s_screen_standard.store(now_standard, std::memory_order_relaxed);
@@ -2706,6 +2751,8 @@ void SyncSession(const Core::CPUThreadGuard& guard, const Located& loc)
   std::vector<std::string> names(SESSION_PLAYERS), codes(SESSION_PLAYERS);
   std::string peer_name;
   s_port_names = {};
+  s_port_badges = {};
+  s_hidden_ports = 0;
   // SESSION's rules: the running session's (its ticket's), else on the room CSS the room's
   // (what the RULES screens show and the next game will play).
   std::optional<MatchRules> rules = in_room ? room.view->rules : std::nullopt;
@@ -2778,12 +2825,20 @@ void SyncSession(const Core::CPUThreadGuard& guard, const Located& loc)
       {
         if (!order[i])
           continue;
+        // SESSION keeps every name, the same on both machines (the HUD hides a Blind opponent's
+        // itself, GameStep hiddenNames); the stage select and the lines get them as this player
+        // sees them (Ranked::ShownName: "????").
         names[i] = order[i]->display_name;
         codes[i] = order[i]->connect_code;
         if (i < s_port_names.size())
-          s_port_names[i] = order[i]->display_name;
+        {
+          s_port_names[i] = Ranked::ShownName(*ms.match, *order[i]);
+          s_port_badges[i] = Ranked::ShownBadge(*ms.match, *order[i]);
+          if (Ranked::NameHidden(*ms.match, *order[i]))
+            s_hidden_ports |= static_cast<u8>(1 << i);
+        }
         if (!order[i]->is_local && peer_name.empty())
-          peer_name = order[i]->display_name;
+          peer_name = Ranked::ShownName(*ms.match, *order[i]);
       }
     }
   }
