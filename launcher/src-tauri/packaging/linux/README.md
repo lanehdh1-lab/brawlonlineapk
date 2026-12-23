@@ -68,7 +68,10 @@ NVIDIA driver loads (LLVM, xcb's DRI, GLX, Present, Sync, XFixes and RandR libra
 the DRM helpers), plus libudev, libsystemd and libdbus-1. Of those, the copy needs libelf (libdw, which
 GStreamer needs) and libzstd (libdw, libtiff), which NixOS's `appimage-run` lacks (its library list is
 the excludelist's, which has neither); the launcher stopped there at start ("libelf.so.1: cannot open
-shared object file", 0.2.57). So the two are copied as well, each in `fallback/<name>/`, a folder the
+shared object file", 0.2.57). It also needs libsystemd (WebKit and JavaScriptCore log to the journal
+with it, PulseAudio's client links it), which a system with another init lacks (Void, Artix, Gentoo with
+OpenRC; "libsystemd.so.0: cannot open shared object file", 0.2.64, GitHub issue #105); the library does
+not need systemd to run. So the three are copied as well, each in `fallback/<name>/`, a folder the
 wrapper adds at the end of `LD_LIBRARY_PATH` only when the system has no such library (`ldconfig -p`,
 else `/lib/<triplet>`, `/usr/lib/<triplet>`, `/lib64`, `/usr/lib64`, `/usr/lib`); elsewhere the system's
 are loaded, as its Mesa wants. Cairo's xcb-render and xcb-shm and
@@ -115,7 +118,9 @@ NVIDIA's own driver; with that driver loaded the program sets `WEBKIT_DMABUF_REN
 from WebKitGTK 2.54 (frames handed over in shared memory, compositing kept: what WebKit's own NVIDIA
 patch does in 2.54) and `WEBKIT_DISABLE_DMABUF_RENDERER=1` before it (`linux::prepare`). Since 2.44
 the latter means no compositing at all, the window painted on the CPU as with Hardware Acceleration
-off (bug report #862). Without a GPU it may use (no DRM render node it can open: a VM, WSL, a
+off (bug report #862). With Hardware Acceleration off (read from the Settings file before GTK
+starts) NVIDIA gets `WEBKIT_DISABLE_DMABUF_RENDERER=1` at any version: on 2.54 the shared-memory
+renderer with the web view's "never" policy left the window grey (bug report #920). Without a GPU it may use (no DRM render node it can open: a VM, WSL, a
 container) Mesa's llvmpipe paints, and WebKit's Skia GPU painting of the page's shadows through it
 is slow; there the program sets `WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`. GTK is asked for X11 first
 (XWayland in a Wayland session, where the hand-over window can be placed and kept above), Wayland
@@ -217,6 +222,13 @@ as released stopped with "libelf.so.1: cannot open shared object file"; 0.2.57's
 Dolphin packaged with the fallbacks loaded the page (the sign-in page, a WAV decoded) with both
 fallbacks' folders in `LD_LIBRARY_PATH` and their libraries loaded. The same AppImage on Ubuntu 24.04
 with `PPO_WEBKIT=bundled` added neither folder and loaded the system's libelf and libzstd.
+
+Void Linux (2026-12-22, glibc, its root folder in bubblewrap on WSL, no libsystemd or WebKitGTK, Xvfb with
+Mesa's llvmpipe, test mode with the page probe): 0.2.64 as released stopped with "libsystemd.so.0: cannot
+open shared object file"; 0.2.64's program, page and Dolphin packaged with the libsystemd fallback loaded
+the sign-in page (a WAV decoded, TLS, WebGL), the program and WebKit's processes with the fallback's
+libsystemd and the system's libelf and libzstd. On Ubuntu 24.04 with `PPO_WEBKIT=bundled` the same package
+added no fallback folder and resolved the system's libsystemd.
 
 Not tried: a Steam Deck, a real GPU (NVIDIA or Mesa), a Wayland desktop, KDE.
 

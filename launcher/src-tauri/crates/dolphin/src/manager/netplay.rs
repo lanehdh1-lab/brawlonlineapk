@@ -3,9 +3,10 @@
 use super::closing::from_dolphin;
 use super::emissary_launch::{exit_code_hex, signal_text, EmissaryGame};
 use super::playback::netplay_test_mode;
-use super::{error_text, DolphinManager, ManagerResult, LOG};
+use super::{error_text, CardListUse, DolphinManager, ManagerResult, LOG};
 use crate::instance::{DolphinInstance, SpawnOptions};
 use futures::FutureExt;
+use ppo_common::online_games::PPLUS_ONLINE_GAME;
 use ppo_dolphin_base::netplay_args::{build_netplay_dolphin_args, NetplayArgsInput};
 use ppo_dolphin_base::repeat_play::{repeats_start, NetplayStart};
 use ppo_dolphin_base::room_handoff::clear_room_request;
@@ -15,7 +16,7 @@ use ppo_dolphin_base::types::{
 };
 use ppo_dolphin_install::disk_space::{as_disk_space_error, is_disk_full};
 use ppo_dolphin_install::paths::project_plus_store_folder;
-use ppo_dolphin_install::pplus_builds::other_project_plus_build;
+use ppo_dolphin_install::pplus_builds::{other_project_plus_build, pplus_build_name};
 use ppo_dolphin_install::pplus_release::{ensure_netplay_save, set_aside_project_plus_card};
 use ppo_dolphin_install::InstallError;
 use ppo_settings::types::PlayProjectPlusWith;
@@ -67,9 +68,9 @@ impl DolphinManager {
         let _turn = self.0.sd_card_starts.lock().await;
         let installation = self.get_installation(DolphinLaunchType::Netplay);
         let release = self.pplus_release()?.version;
-        if let Some(other) = other_project_plus_build(&installation.sd_card_image(), &release, None).await {
+        if let Some(other) = other_project_plus_build(&installation.sd_card_image(), &release, self.hooks().pplus_builds.as_deref()).await {
             let kept = set_aside_project_plus_card(installation.user_folder(), &other).await?;
-            LOG.warn(format!("The SD card was on Project+ {other}, not {release}: kept as {kept}; getting {release}"));
+            LOG.warn(format!("The SD card was on {}, not {release}: kept as {kept}; getting {release}", pplus_build_name(&other)));
         }
         let result = self.ensure_project_plus_files(&installation).await;
         let result = match result {
@@ -98,6 +99,7 @@ impl DolphinManager {
         self.assert_not_moving()?;
         self.assert_no_brawlback_match()?;
         self.launch_gate().await?;
+        self.keep_card_writes().await;
 
         let netplay_installation = self.get_installation(DolphinLaunchType::Netplay);
         self.repair_bundled_dolphin().await?;
@@ -126,10 +128,10 @@ impl DolphinManager {
             }
             self.on_complete(DolphinLaunchType::Netplay, self.cached_version(DolphinLaunchType::Netplay));
             netplay_installation.assert_project_plus_files().await?;
-            // Players on different Project+ releases desync at once (bug report #74).
+            // Players on different Project+ releases, or with codes of their own, desync at once (bug report #74).
             let release = self.pplus_release()?.version;
-            if let Some(other) = other_project_plus_build(&netplay_installation.sd_card_image(), &release, None).await {
-                LOG.warn(format!("Not starting the game: the SD card is on Project+ {other}, not {release}"));
+            if let Some(other) = other_project_plus_build(&netplay_installation.sd_card_image(), &release, self.hooks().pplus_builds.as_deref()).await {
+                LOG.warn(format!("Not starting the game: the SD card is on {}, not {release}", pplus_build_name(&other)));
                 return Ok(NetplayLaunchResult::WrongPPlusBuild { card_release: other, release });
             }
             let store_dir = project_plus_store_folder(&self.netplay_folder());
@@ -167,13 +169,18 @@ impl DolphinManager {
                 }
             }
         }
-        let params = build_netplay_dolphin_args(&NetplayArgsInput {
+        let mut params = build_netplay_dolphin_args(&NetplayArgsInput {
             user_args: netplay_installation.user_args(),
             sd_card_image: sd_card_image.clone(),
             boot_file,
             test_mode: netplay_test_mode(&test_mode),
         })
         .map_err(from_dolphin)?;
+        // The player's own skins, on a read-only overlay of each build's card (a search may switch builds).
+        if let Some(sd) = sd_card_image.as_deref().filter(|sd| launch_game_on_play && !sd.is_empty()) {
+            let card = (PPLUS_ONLINE_GAME.to_owned(), sd.to_owned());
+            params.extend(self.build_cards_args(CardListUse::Play { running: false }, Some(card)).await);
+        }
         LOG.info(format!("Launching dolphin at path: {dolphin_path} {}", params.join(" ")));
 
         // Create the Dolphin instance and start it
@@ -202,8 +209,10 @@ impl DolphinManager {
                     }
                     on_purpose
                 };
+                let slow_disc = !on_purpose && manager.had_slow_disc(&user_folder).await;
                 manager.emit(DolphinEvent::Closed(DolphinClosedEvent::Netplay(DolphinNetplayClosedEvent {
                     exit_code: if on_purpose { Some(0) } else { super::configure::closed_code(exit_code) },
+                    slow_disc,
                 })));
                 {
                     let mut state = manager.state();
@@ -224,6 +233,7 @@ impl DolphinManager {
                 LOG.warn(format!("Dolphin exit code: {}{}", exit_code_hex(exit_code), if on_purpose { " (closed for a Brawlback match)" } else { "" }));
                 LOG.warn(format!("Dolphin exit signal: {}", signal_text(signal.as_deref())));
                 manager.netplay_exit_logged(&closed);
+                manager.keep_card_writes().await;
                 if !on_purpose {
                     manager.keep_crash_log(&user_folder, exit_code, signal.as_deref()).await;
                 }

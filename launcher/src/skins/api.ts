@@ -1,0 +1,203 @@
+/* eslint-disable import/no-default-export */
+import {
+  ipc_skinsAboutMod,
+  ipc_skinsBuildOnline,
+  ipc_skinsBuilds,
+  ipc_skinsClearCache,
+  ipc_skinsDisk,
+  ipc_skinsHdCancel,
+  ipc_skinsHdInstall,
+  ipc_skinsHdProgressEvent,
+  ipc_skinsHdRemove,
+  ipc_skinsHdState,
+  ipc_skinsImportLink,
+  ipc_skinsLibrary,
+  ipc_skinsLibraryClear,
+  ipc_skinsLibraryEnable,
+  ipc_skinsLibraryImport,
+  ipc_skinsLibraryPictures,
+  ipc_skinsLibraryRemove,
+  ipc_skinsListing,
+  ipc_skinsListingInstall,
+  ipc_skinsListingLook,
+  ipc_skinsListingProgressEvent,
+  ipc_skinsPictureReset,
+  ipc_skinsPictureSet,
+  ipc_skinsPicturesMadeEvent,
+  ipc_skinsPicturesMake,
+  ipc_skinsPreview,
+  ipc_skinsReplace,
+  ipc_skinsReplaceSlots,
+  ipc_skinsSlotCount,
+  ipc_skinsStopPreview,
+  ipc_skinsTextureRemove,
+  ipc_skinsTextures,
+  ipc_skinsTextureSet,
+  ipc_skinsThumbReadyEvent,
+  ipc_skinsThumbs,
+  ipc_skinsTurn,
+} from "./ipc";
+import type { SkinsApi } from "./types";
+
+const skinsApi: SkinsApi = {
+  async slotCount(kind) {
+    const { result } = await ipc_skinsSlotCount.renderer!.trigger({ kind });
+    return result.count;
+  },
+  async preview(req) {
+    const { result } = await ipc_skinsPreview.renderer!.trigger({ req });
+    return result.result;
+  },
+  async stopPreview() {
+    await ipc_skinsStopPreview.renderer!.trigger({});
+  },
+  async hdTexturesState() {
+    const { result } = await ipc_skinsHdState.renderer!.trigger({});
+    return { ...result.state, progress: result.progress };
+  },
+  async installHdTextures() {
+    await ipc_skinsHdInstall.renderer!.trigger({});
+  },
+  async cancelHdTextures() {
+    await ipc_skinsHdCancel.renderer!.trigger({});
+  },
+  async removeHdTextures() {
+    await ipc_skinsHdRemove.renderer!.trigger({});
+  },
+  async setHdTextures(on) {
+    await ipc_skinsTextureSet.renderer!.trigger({ folder: "", name: "", on });
+  },
+  async texturePacks() {
+    const { result } = await ipc_skinsTextures.renderer!.trigger({});
+    return result.packs;
+  },
+  async setTexturePack({ folder, name }, on) {
+    await ipc_skinsTextureSet.renderer!.trigger({ folder, name, on });
+  },
+  async removeTexturePack({ folder, name }) {
+    await ipc_skinsTextureRemove.renderer!.trigger({ folder, name });
+  },
+  onHdTexturesProgress(handle) {
+    const { destroy } = ipc_skinsHdProgressEvent.renderer!.handle(async ({ progress }) => {
+      handle(progress);
+    });
+    return destroy;
+  },
+  async library() {
+    const { result } = await ipc_skinsLibrary.renderer!.trigger({});
+    return result;
+  },
+  async importFiles(paths, build, music) {
+    const { result } = await ipc_skinsLibraryImport.renderer!.trigger({ paths, build, music });
+    const { result: skins, ...others } = result;
+    return { ...skins, ...others };
+  },
+  async enableSkin(sha256, on) {
+    const { result } = await ipc_skinsLibraryEnable.renderer!.trigger({ sha256, on });
+    return result;
+  },
+  async removeSkin(sha256) {
+    const { result } = await ipc_skinsLibraryRemove.renderer!.trigger({ sha256 });
+    return result;
+  },
+  async builds() {
+    const { result } = await ipc_skinsBuilds.renderer!.trigger({});
+    return result.builds;
+  },
+  async buildOnline(build) {
+    const { result } = await ipc_skinsBuildOnline.renderer!.trigger({ build });
+    return result;
+  },
+  async replaceSlots(sha256, build) {
+    const { result } = await ipc_skinsReplaceSlots.renderer!.trigger({ sha256, build });
+    return result.slots;
+  },
+  async replaceCostume(sha256, build, on, no) {
+    const { result } = await ipc_skinsReplace.renderer!.trigger({ sha256, build, on, no });
+    return result;
+  },
+  async turnSkins(shas, build, on) {
+    const { result } = await ipc_skinsTurn.renderer!.trigger({ shas, build, on });
+    return result;
+  },
+  async removeSkins(shas) {
+    const { result } = await ipc_skinsLibraryClear.renderer!.trigger({ shas });
+    return result;
+  },
+  async skinPictures(shas, looked) {
+    const { result } = await ipc_skinsLibraryPictures.renderer!.trigger({ shas, looked });
+    return result.pictures;
+  },
+  async setPicture(sha256, kind, path) {
+    const { result } = await ipc_skinsPictureSet.renderer!.trigger({ sha256, kind, path });
+    return result;
+  },
+  async resetPicture(sha256, kind) {
+    const { result } = await ipc_skinsPictureReset.renderer!.trigger({ sha256, kind });
+    return result;
+  },
+  async makePictures(wanted) {
+    await ipc_skinsPicturesMake.renderer!.trigger({ wanted });
+  },
+  onPicturesMade(handle) {
+    const { destroy } = ipc_skinsPicturesMadeEvent.renderer!.handle(async ({ sha256, made }) => {
+      handle(sha256, made);
+    });
+    return destroy;
+  },
+  async disk() {
+    const { result } = await ipc_skinsDisk.renderer!.trigger({});
+    return result;
+  },
+  async clearCache() {
+    await ipc_skinsClearCache.renderer!.trigger({});
+  },
+  async listing(kind, search, page, sort) {
+    const { result } = await ipc_skinsListing.renderer!.trigger({ kind, search, page, sort });
+    return result.page;
+  },
+  async aboutMod(id) {
+    const { result } = await ipc_skinsAboutMod.renderer!.trigger({ id });
+    return result.about;
+  },
+  async lookAtListing(item) {
+    const { result } = await ipc_skinsListingLook.renderer!.trigger({
+      id: item.id,
+      name: item.name,
+      author: item.author || undefined,
+    });
+    return result;
+  },
+  async installListing(item, shas) {
+    const { result } = await ipc_skinsListingInstall.renderer!.trigger({
+      id: item.id,
+      name: item.name,
+      author: item.author || undefined,
+      shas,
+    });
+    return result.result;
+  },
+  onListingProgress(handle) {
+    const { destroy } = ipc_skinsListingProgressEvent.renderer!.handle(async ({ source, id, progress }) => {
+      handle(source, id, progress);
+    });
+    return destroy;
+  },
+  async importLink(url, build, music) {
+    const { result } = await ipc_skinsImportLink.renderer!.trigger({ url, build, music });
+    const { result: skins, ...others } = result;
+    return { ...skins, ...others };
+  },
+  async thumbnails(shas) {
+    const { result } = await ipc_skinsThumbs.renderer!.trigger({ shas });
+    return result.thumbs;
+  },
+  onThumbnail(handle) {
+    const { destroy } = ipc_skinsThumbReadyEvent.renderer!.handle(async ({ sha256, url }) => {
+      handle(sha256, url);
+    });
+    return destroy;
+  },
+};
+
+export default skinsApi;

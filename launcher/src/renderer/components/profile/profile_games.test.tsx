@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { UserName } from "@/components/user_name/user_name";
+import { useControllerCursor } from "@/lib/controller/use_controller_cursor";
 import { useProfileView } from "@/lib/hooks/use_profile_view";
 import type { PlayerProfile, ProfileRanked, ProfileUpdate } from "@/services/backend/types";
 
@@ -53,6 +54,7 @@ vi.mock("@/services", () => ({
       updateProfile,
       fetchTwitchLink: async () => ({ available: false, linked: null, handle: null }),
       fetchTwitchStreams: async () => [],
+      fetchDiscordLink: async () => ({ available: false, linked: null }),
     },
   }),
 }));
@@ -123,6 +125,20 @@ describe("profiles per game", () => {
     expect(pressed(view)).toEqual(["profile-ranked-game-rex-0.5"]);
   });
 
+  it("shows the highest rank held after the rank, for the game that has one above it", async () => {
+    RANKED[""].peakRank = { tier: "emerald", division: 1 };
+    try {
+      const view = open("them", "");
+      await waitFor(() => expect(view.getByTestId("profile-peak").textContent).toBe("(Peak:)"));
+      expect(view.getByTestId("profile-peak").querySelector("img")?.alt).toBe("Emerald 1");
+      fireEvent.click(view.getByTestId("profile-ranked-game-vbrawl-v4"));
+      await waitFor(() => expect(view.getByTestId("profile-standing").textContent).toBe("Diamond 3"));
+      expect(view.queryByTestId("profile-peak")).toBeNull();
+    } finally {
+      delete RANKED[""].peakRank;
+    }
+  });
+
   it("opens on the game it is opened for (the leaderboard's), whatever the player picked", async () => {
     const view = open("them", "");
     await waitFor(() => expect(view.getByTestId("profile-standing").textContent).toBe("Gold 2"));
@@ -176,5 +192,25 @@ describe("profiles per game", () => {
     await waitFor(() => expect(card.textContent).toContain("Silver 1"));
     expect(card.querySelector('[data-testid="mini-ranked-game-cobalt-1.35.2"]')).toBeTruthy();
     expect(fetchProfile).toHaveBeenLastCalledWith("them", "cobalt-1.34");
+  });
+
+  it("hover card: opens for the keyboard's focus, not for the controller's ring", async () => {
+    const view = render(
+      <QueryClientProvider client={client()}>
+        <UserName user={{ uid: "them", displayName: "Sonder" }} profileLink={true} />
+      </QueryClientProvider>,
+    );
+    const name = view.container.querySelector<HTMLElement>("[data-profile-link]")!;
+    // (jsdom never says :focus-visible.)
+    const matches = name.matches.bind(name);
+    name.matches = (selector: string) => selector === ":focus-visible" || matches(selector);
+    act(() => useControllerCursor.getState().show());
+    act(() => name.focus());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 600)));
+    expect(view.queryByTestId("mini-profile")).toBeNull();
+    act(() => name.blur());
+    act(() => useControllerCursor.getState().hide());
+    act(() => name.focus());
+    expect(await view.findByTestId("mini-profile", undefined, { timeout: 3000 })).toBeTruthy();
   });
 });

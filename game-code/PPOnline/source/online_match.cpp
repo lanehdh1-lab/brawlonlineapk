@@ -26,11 +26,13 @@
 // gmSelCharData (the players, which we fill from SESSION in in-game port order: the host is P1)
 // and the rules (OnlineMenu::applyRules). Both machines build it from the same SESSION, so the
 // setup the gameplay session compares at its barrier is the same.
+#include "skins.h"
 #include <memory.h>
 #include <string.h>
 
 #include "build.h"
 #include "online.h"
+#include "meter_hud.h"
 #include "online_menu.h"
 #include "ppom.h"
 #include "final_smash.h"
@@ -582,14 +584,26 @@ namespace OnlineMatch {
             const bool replay = OnlineMenu::playsReplay();
             const bool ownSlot = !OnlineMenu::nobodyPlaysHere() && me < 4;
             const u16* names[4] = {NULL, NULL, NULL, NULL};
+            // This player's skin (Skins, PPOM SKINS) takes the place of their tag: a record named with
+            // its marker, so P+'s loader opens the skin's file the launcher put on the card.
+            static u16 skinName[PPOM::TAG_CHARS + 1];
+            bool skinned = false;   // (this player's own port)
             for (int i = 0; i < se.numPlayers && i < 4; i++) {
-                if (se.players[i].present && (se.players[i].pv.flags & PPOM::PV_TAG) && !(ownSlot && i == me))
+                if (!se.players[i].present) continue;
+                if (ownSlot && !replay && i == me && Skins::tagName(skinName)) {
+                    names[i] = skinName;
+                    skinned = true;
+                } else if ((se.players[i].pv.flags & PPOM::PV_TAG) && !(ownSlot && i == me)) {
                     names[i] = se.players[i].pv.tag;
+                }
             }
+            for (int i = 0; i < 4; i++)
+                Skins::setPictures(i, se.players[i].charKind, skinned && i == me ? skinName : NULL);
             u8 tags[4];
             u8 renamed = 0;
             OnlineMenu::tagRecords(names, tags, &renamed);
-            if (ownSlot && me < se.numPlayers && se.players[me].present && (se.players[me].pv.flags & PPOM::PV_TAG))
+            if (ownSlot && me < se.numPlayers && se.players[me].present && !skinned &&
+                (se.players[me].pv.flags & PPOM::PV_TAG))
                 tags[me] = OnlineMenu::lockedTagRecord();
             // The only fighter loaded before an online match is the lock-in's in slot 0 (the
             // online CSS's panel 1, the waiting room's fighter): slot 0 keeps it when its player
@@ -606,8 +620,9 @@ namespace OnlineMatch {
         // its plain team battle, 2 its rainbow one, where Fighter::start and ::restart give each
         // fighter its team's glow (effect 0x88 + team), the outline of the user's request
         // (2026-10-21). Any non-zero is a team battle to the Versus setup. A replay recorded
-        // before then (TEAMS_LEGACY) plays as it was: 1, no glow.
-        sel[SEL_TEAMS] = se.teams == PPOM::TEAMS_RAINBOW ? 2 : teams ? 1 : 0;
+        // before then (TEAMS_LEGACY) plays as it was: 1, no glow. A build without P+'s team kinds
+        // (vBrawl: Build::teamKinds) gets 1, its only team battle (2 was none to its setup).
+        sel[SEL_TEAMS] = se.teams == PPOM::TEAMS_RAINBOW && Build::teamKinds() ? 2 : teams ? 1 : 0;
         se.outCount = 0;
         se.play.leftWithStocks = 0;
         se.quitPorts = 0;
@@ -2035,6 +2050,7 @@ namespace OnlineMatch {
                               (void**)&s_readyGoProcess, 27 /* SORA_MELEE */);
         RedFlash::install(api);
         FinalSmash::install(api);
+        MeterHud::install(api);
         MatchHud::install(api);
         TrainingRoom::install(api);
         api->sySimpleHookRel(0x00036F64, reinterpret_cast<void*>(hookState3), 1 /* SORA_SCENE */);

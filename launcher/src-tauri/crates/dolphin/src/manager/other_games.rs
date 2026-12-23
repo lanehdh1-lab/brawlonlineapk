@@ -5,7 +5,7 @@ use super::closing::from_dolphin;
 use super::emissary_launch::{exit_code_hex, run_on_close, signal_text, EmissaryGame, OnClosed};
 use super::netplay::{now_ms, rosetta_event};
 use super::playback::netplay_test_mode;
-use super::{error_text, DolphinManager, ManagerResult, LOG};
+use super::{error_text, CardListUse, DolphinManager, ManagerResult, LOG};
 use crate::instance::{DolphinInstance, SpawnOptions};
 use futures::FutureExt;
 use ppo_common::file_exists::file_exists;
@@ -96,6 +96,7 @@ impl DolphinManager {
         Preconditions::check_state(closed, self.netplay_open_message())?;
         self.assert_no_brawlback_match()?;
         self.launch_gate().await?;
+        self.keep_card_writes().await;
         // A downloaded game's card plays here as it came: our online files come off it first. Played alone, a mod of
         // P+ keeps one: its netplay Code Menu's activation as its offline menu has it (bug report #705: vBrawl and Combo
         // Mode have it OFF there, and their Netplay Launcher is the only one the store has). A room keeps the card's own.
@@ -143,7 +144,7 @@ impl DolphinManager {
         }
         let user_args = installation.user_args();
         let test_mode = self.test_mode()?;
-        let params = build_mods_dolphin_args(&ModsArgsInput {
+        let mut params = build_mods_dolphin_args(&ModsArgsInput {
             user_args: &user_args,
             disc_path: &build.disc_path,
             launcher_path: build.launcher_path.as_deref(),
@@ -154,6 +155,9 @@ impl DolphinManager {
             offline,
             test_mode: &test_mode,
         })?;
+        // The player's skins, offline; a room plays its host's card on every machine, so only the
+        // textures, which this machine alone draws, are the player's there.
+        params.extend(self.build_cards_args(if room.is_some() { CardListUse::Textures } else { CardListUse::Offline }, None).await);
         LOG.info(format!(
             "Launching dolphin for {} at path: {dolphin_path} {}",
             if room.is_some() { "a Brawl Mods room" } else { "an Other Games game offline" },
@@ -180,11 +184,14 @@ impl DolphinManager {
                     state.netplay_other_game = None;
                     state.netplay_plus_family = None;
                 }
+                let slow_disc = manager.had_slow_disc(&user_folder).await;
                 manager.emit(DolphinEvent::Closed(DolphinClosedEvent::Netplay(DolphinNetplayClosedEvent {
                     exit_code: super::configure::closed_code(exit_code),
+                    slow_disc,
                 })));
                 LOG.warn(format!("Dolphin (Brawl Mods) exit code: {}, signal: {}", exit_code_hex(exit_code), signal_text(signal.as_deref())));
                 manager.netplay_exit_logged(&closed);
+                manager.keep_card_writes().await;
                 // The room file's last words first (why a join failed), then it goes.
                 run_on_close(on_close.as_ref(), true).await;
                 let online = manager.netplay_online_dir();
@@ -260,9 +267,11 @@ impl DolphinManager {
             let game = EmissaryGame {
                 boot_file: Some(boot_file.clone()),
                 codeset: Some(if offline { OFFLINE_CODESET } else { NETPLAY_CODESET }.to_owned()),
-                // Its settings on its card, as in Dolphin; its training menu is drawn after Brawl's frame-end token.
+                // Its settings on its card, as in Dolphin. Shown at Brawl's frame-end token as online (a frame
+                // sooner than at the copy): the recomp shows a menu drawn after the token at the copy by itself
+                // since v0.7.23 (bug report #663), as Dolphin does, and Play updates it to the latest first.
                 card_writes: true,
-                present_at_copy: true,
+                present_at_copy: false,
                 name: Some("Training Mode".into()),
                 on_close: on_close.clone(),
                 ..Default::default()
@@ -305,8 +314,10 @@ impl DolphinManager {
                     state.netplay_other_game = None;
                     state.netplay_plus_family = None;
                 }
+                let slow_disc = manager.had_slow_disc(&user_folder).await;
                 manager.emit(DolphinEvent::Closed(DolphinClosedEvent::Netplay(DolphinNetplayClosedEvent {
                     exit_code: super::configure::closed_code(exit_code),
+                    slow_disc,
                 })));
                 LOG.warn(format!("Dolphin (Project Punch) exit code: {}, signal: {}", exit_code_hex(exit_code), signal_text(signal.as_deref())));
                 manager.netplay_exit_logged(&closed);
@@ -384,11 +395,24 @@ impl DolphinManager {
         Some(GameSwitchRequest { game_id, mode: mode.to_owned(), at: at.to_owned() })
     }
 
+    /// Whether the netplay game's window is the one in front (game-status.json `focused`): false with no game open,
+    /// `None` when the open one doesn't say (one still starting, or from before the field).
+    pub async fn netplay_focused(&self) -> Option<bool> {
+        if !self.is_netplay_running() {
+            return Some(false);
+        }
+        match read_game_status(&self.netplay_online_dir(), now_ms()).await {
+            StatusRead::Fresh { status } => status.focused(),
+            _ => None,
+        }
+    }
+
     /// Game `id` (mm's) ready to play online as Play would set it up: its card with the online plugin, its boot file and
     /// its build key, and the Dolphin settings a build with its own launcher boots with (a game switch can boot it in the
     /// open Dolphin, so they are written ahead). `None` when it is not installed. `shown` false for the snapshots made
     /// ahead: a card copy it makes is not shown on the Play button.
     pub async fn online_game_setup(&self, id: &str, shown: bool) -> ManagerResult<Option<OnlineGameSetup>> {
+        self.keep_card_writes().await;
         let installation = self.get_installation(DolphinLaunchType::Netplay);
         if id == PPLUS_ONLINE_GAME {
             let boot = installation.netplay_launcher_dol();
@@ -490,6 +514,11 @@ impl DolphinManager {
         let text = serde_json::json!({ "version": 1, "games": games, "onlyThis": false }).to_string();
         tokio::fs::write(&tmp, text).await.map_err(|err| InstallError::io(&err, "open", &tmp))?;
         ppo_common::node_fs::rename(&tmp, &file).await.map_err(InstallError::from)?;
+        // The cards may have just been made ready: a Dolphin that is open reads the list again when it
+        // switches to one of them.
+        if !names.is_empty() && self.state().netplay_dolphin_instance.is_some() {
+            self.build_cards_args(CardListUse::Play { running: true }, None).await;
+        }
         let list = names.join(", ");
         LOG.info(format!("Search of {}", if list.is_empty() { "this game only" } else { &list }));
         Ok(names)
@@ -507,6 +536,7 @@ impl DolphinManager {
             return Err(InstallError::new(format!("{}'s files are missing.", build.name)));
         }
         self.launch_gate().await?;
+        self.keep_card_writes().await;
         let installation = self.get_installation(DolphinLaunchType::Netplay);
         self.repair_bundled_dolphin().await?;
         let dolphin_path = installation.find_dolphin_executable().await?;
@@ -571,13 +601,15 @@ impl DolphinManager {
                 )),
             }
         }
-        let params = build_netplay_dolphin_args(&NetplayArgsInput {
+        let own_card = card.build.catalog_id.clone().map(|id| (id, sd_card_image.clone()));
+        let mut params = build_netplay_dolphin_args(&NetplayArgsInput {
             user_args: installation.user_args(),
             sd_card_image: Some(sd_card_image),
             boot_file: Some(boot_file),
             test_mode: netplay_test_mode(&test_mode),
         })
         .map_err(from_dolphin)?;
+        params.extend(self.build_cards_args(CardListUse::Play { running: false }, own_card).await);
         LOG.info(format!("Launching dolphin for {} ({}) at path: {dolphin_path} {}", card.build.name, card.key, params.join(" ")));
         let dolphin_instance = DolphinInstance::new(&dolphin_path, params, SpawnOptions::default());
         let weak = self.weak();
@@ -613,8 +645,10 @@ impl DolphinManager {
                     state.netplay_start = None;
                     on_purpose
                 };
+                let slow_disc = !on_purpose && manager.had_slow_disc(&user_folder).await;
                 manager.emit(DolphinEvent::Closed(DolphinClosedEvent::Netplay(DolphinNetplayClosedEvent {
                     exit_code: if on_purpose { Some(0) } else { super::configure::closed_code(exit_code) },
+                    slow_disc,
                 })));
                 // A room request the game never picked up must not act on the next start.
                 let online = manager.netplay_online_dir();
@@ -623,6 +657,7 @@ impl DolphinManager {
                 });
                 LOG.warn(format!("Dolphin ({build_id}) exit code: {}, signal: {}", exit_code_hex(exit_code), signal_text(signal.as_deref())));
                 manager.netplay_exit_logged(&closed);
+                manager.keep_card_writes().await;
                 run_on_close(on_close.as_ref(), true).await;
                 if !on_purpose {
                     manager.keep_crash_log(&user_folder, exit_code, signal.as_deref()).await;

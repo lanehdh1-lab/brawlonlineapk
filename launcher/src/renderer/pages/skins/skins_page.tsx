@@ -1,0 +1,414 @@
+import CheckroomIcon from "@mui/icons-material/Checkroom";
+import DownloadIcon from "@mui/icons-material/Download";
+import MusicNoteIcon from "@mui/icons-material/MusicNote";
+import TextureIcon from "@mui/icons-material/Texture";
+import UploadFileOutlinedIcon from "@mui/icons-material/UploadFileOutlined";
+import Alert from "@mui/material/Alert";
+import type { BrawlBuild, Imported, ImportResult, Library, LibrarySkin, ListingItem, SkinsDisk } from "@skins/types";
+import { skinUsable } from "@skins/types";
+import { clsx } from "clsx";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import { MusicPage } from "../music/music_page";
+import { setMusicError, songsCame } from "../music/music_store";
+import { isOn, PPLUS, turnOn } from "./builds";
+import { CostumePicker } from "./costume_picker";
+import { Downloaded } from "./downloaded";
+import { ImportButton } from "./import_button";
+import { InstallList } from "./install_list";
+import { LinkButton } from "./link_button";
+import { ListingDetails } from "./listing_details";
+import { useListingProgressEvents } from "./listing_progress";
+import { ClientSideMark } from "./marks";
+import { errorText, refusalText } from "./refusal";
+import { SkinDetails } from "./skin_details";
+import { useSkinPictures } from "./skin_pictures";
+import { SkinsPageMessages as Messages } from "./skins_page.messages";
+import styles from "./skins_page.module.css";
+import type { SkinsTab } from "./skins_store";
+import { useSkinsView } from "./skins_store";
+import { byEntry, sourceKey } from "./source_key";
+import { TexturePacks } from "./texture_packs";
+import { usePictureArt } from "./use_picture_art";
+import { useThumbnails } from "./use_thumbnails";
+
+const TABS: { id: SkinsTab; label: () => string; icon: React.ReactNode }[] = [
+  { id: "install", label: Messages.install, icon: <DownloadIcon /> },
+  { id: "downloaded", label: Messages.downloaded, icon: <CheckroomIcon /> },
+  { id: "textures", label: Messages.textures, icon: <TextureIcon /> },
+  { id: "music", label: Messages.music, icon: <MusicNoteIcon /> },
+];
+
+/** A build's switch of a skin, in `changed`. */
+const changeKey = (build: string, sha256: string) => `${build}:${sha256}`;
+
+type Detail = { listing: ListingItem } | { sha256: string };
+
+/**
+ * The Skins page (docs/design/skins-library.md, skins-browse.md): skins to install, the player's own by fighter,
+ * texture packs, and the games' music (docs/design/music.md). A skin opens on a page of its own over its list. `launch`:
+ * Home's launch button, at the head's end.
+ */
+export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
+  const { tab, build, show } = useSkinsView();
+  const [skins, setSkins] = useState<LibrarySkin[]>([]);
+  const [folder, setFolder] = useState("");
+  const [ready, setReady] = useState(false);
+  /** Turned on or off since the page opened: they change at the next game start. */
+  const [changed, setChanged] = useState<ReadonlySet<string>>(new Set());
+  const [builds, setBuilds] = useState<BrawlBuild[]>([]);
+  const [disk, setDisk] = useState<SkinsDisk>({ skins: 0, cache: 0 });
+  const [error, setError] = useState<string | null>(null);
+  const [detail, setDetail] = useState<Detail | null>(null);
+  /** The skin whose place in Project+ is being chosen. */
+  const [placing, setPlacing] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [dropping, setDropping] = useState(false);
+  /** Texture packs brought in since the page opened. */
+  const [packs, setPacks] = useState(0);
+  /** The entries being installed. */
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+
+  /** The skins as last told: a switch's answer is compared with them. */
+  const told = useRef<LibrarySkin[]>([]);
+  const apply = useCallback((lib: Library) => {
+    told.current = lib.skins;
+    setSkins(lib.skins);
+    setFolder(lib.folder);
+    setReady(true);
+  }, []);
+  const failed = useCallback((e: Error) => setError(errorText(e)), []);
+
+  useEffect(() => {
+    void window.launcher.skins.library().then(apply);
+    void window.launcher.skins.builds().then(setBuilds);
+  }, [apply]);
+
+  const measure = useCallback(() => void window.launcher.skins.disk().then(setDisk), []);
+  useEffect(measure, [measure, skins]);
+
+  useListingProgressEvents();
+  const { thumbs, want: wantThumbs } = useThumbnails();
+  const { pictures, want: wantPictures, again, showBefore } = useSkinPictures();
+  const art = usePictureArt({
+    onLibrary: apply,
+    onChanged: (sha256) => {
+      again(sha256);
+      const skin = have.get(sha256);
+      if (skin && isOn(skin, PPLUS.id)) {
+        setChanged((was) => new Set(was).add(changeKey(PPLUS.id, sha256)));
+      }
+    },
+    onReset: showBefore,
+    onError: failed,
+  });
+  const want = useCallback(
+    (inView: LibrarySkin[]) => {
+      wantThumbs(inView.filter(skinUsable).map((s) => s.sha256));
+      wantPictures(inView.map((s) => s.sha256));
+    },
+    [wantThumbs, wantPictures],
+  );
+  const shown = useMemo(() => ({ thumbs, pictures, want }), [thumbs, pictures, want]);
+
+  const have = useMemo(() => new Map(skins.map((s) => [s.sha256, s])), [skins]);
+  const installed = useMemo(() => byEntry(skins), [skins]);
+  const open = detail && "sha256" in detail ? have.get(detail.sha256) : undefined;
+  const toPlace = placing === null ? undefined : have.get(placing);
+  const listing = detail && "listing" in detail ? detail.listing : undefined;
+
+  /** What an install or import answered: the library again, or why it added nothing. */
+  const added = useCallback(
+    (result: ImportResult) => {
+      setError(result.added.length === 0 ? refusalText(result) : null);
+      return window.launcher.skins.library().then(apply);
+    },
+    [apply],
+  );
+
+  /** The game textures are brought in for: the one picked on the tab. (Install is Project+'s.) */
+  const buildFor = tab === "install" ? PPLUS.id : build;
+
+  const music = tab === "music";
+
+  /** Files, a folder or a link brought in: shown where it is now. */
+  const broughtIn = async (result: Imported) => {
+    setPacks((n) => n + result.packs);
+    if (result.songs.length > 0) {
+      await songsCame(result.songs, music);
+    }
+    if (result.refusedSongs.length > 0) {
+      setMusicError(result.refusedSongs.join("\n"));
+    }
+    if (result.songs.length > 0 && (music || result.added.length + result.packs === 0)) {
+      setDetail(null);
+      setError(null);
+      show({ tab: "music" });
+      return result.added.length > 0 ? added(result) : undefined;
+    }
+    if (result.added.length > 0) {
+      setDetail(null);
+      show({ tab: "downloaded", kind: result.added[0].kind, search: "" });
+    } else if (result.packs > 0) {
+      setDetail(null);
+      setError(null);
+      show({ tab: "textures", build: buildFor });
+      return undefined;
+    }
+    return added(result);
+  };
+
+  const importPaths = (paths: string[]) => {
+    if (paths.length === 0) {
+      return;
+    }
+    setImporting(true);
+    window.launcher.skins
+      .importFiles(paths, buildFor, music)
+      .then(broughtIn)
+      .catch(failed)
+      .finally(() => setImporting(false));
+  };
+  const importFiles = (files: File[]) => importPaths(files.map((f) => window.launcher.utils.getFilePath(f)));
+  const importFolder = async () => {
+    const picked = await window.launcher.common.showOpenDialog({ properties: ["openDirectory"] });
+    if (!picked.canceled) {
+      importPaths(picked.filePaths);
+    }
+  };
+
+  const install = (item: ListingItem, shas?: string[]) => {
+    const key = sourceKey(item.source, item.id);
+    setBusy((was) => new Set(was).add(key));
+    window.launcher.skins
+      .installListing(item, shas)
+      .then(added)
+      .catch(failed)
+      .finally(() =>
+        setBusy((was) => {
+          const next = new Set(was);
+          next.delete(key);
+          return next;
+        }),
+      );
+  };
+
+  /** Switched there and back, a skin is as the game has it. */
+  const flip = (build: string, shas: string[]) =>
+    setChanged((was) => {
+      const next = new Set(was);
+      for (const key of shas.map((sha) => changeKey(build, sha))) {
+        if (!next.delete(key)) {
+          next.add(key);
+        }
+      }
+      return next;
+    });
+
+  /** The library after a switch, which may have turned another skin off, or not all of a pack on. */
+  const switched = (build: string, lib: Library) => {
+    const was = new Map(told.current.map((s) => [s.sha256, isOn(s, build)]));
+    flip(
+      build,
+      lib.skins.filter((s) => was.has(s.sha256) && was.get(s.sha256) !== isOn(s, build)).map((s) => s.sha256),
+    );
+    apply(lib);
+  };
+
+  const toggle = async (build: string, which: LibrarySkin[], on: boolean) => {
+    // (No room after the fighter's costumes: it can take the place of one.)
+    if (on && turnOn(which, skins, build) === "replace") {
+      setPlacing(which.find((s) => !isOn(s, build))?.sha256 ?? null);
+      return;
+    }
+    const turned = which.filter((s) => isOn(s, build) !== on).map((s) => s.sha256);
+    if (turned.length === 0) {
+      return;
+    }
+    const { enableSkin, replaceCostume, turnSkins, library } = window.launcher.skins;
+    try {
+      const [sha256] = turned;
+      if (turned.length > 1) {
+        switched(build, await turnSkins(turned, build, on));
+      } else {
+        switched(build, await (build === PPLUS.id ? enableSkin(sha256, on) : replaceCostume(sha256, build, on)));
+      }
+    } catch (e) {
+      failed(e as Error);
+      // (Some of several may be on.)
+      await library().then((lib) => switched(build, lib), failed);
+    }
+  };
+
+  const replace = (build: string, skin: LibrarySkin, no: number) => {
+    setChanged((was) => new Set(was).add(changeKey(build, skin.sha256)));
+    void window.launcher.skins.replaceCostume(skin.sha256, build, true, no).then(apply).catch(failed);
+  };
+
+  /** A skin that has a costume's place becomes an extra one. */
+  const makeExtra = (skin: LibrarySkin) => {
+    setChanged((was) => new Set(was).add(changeKey(PPLUS.id, skin.sha256)));
+    void window.launcher.skins.enableSkin(skin.sha256, true).then(apply).catch(failed);
+  };
+
+  const remove = (shas: string[]) => {
+    const { removeSkin, removeSkins } = window.launcher.skins;
+    void (shas.length === 1 ? removeSkin(shas[0]) : removeSkins(shas)).then(apply).catch(failed);
+  };
+
+  const isChanged = (build: string, skin: LibrarySkin) => changed.has(changeKey(build, skin.sha256));
+  return (
+    <div
+      className={styles.page}
+      data-testid="skins-page"
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) {
+          e.preventDefault();
+          setDropping(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setDropping(false);
+        }
+      }}
+      onDrop={(e) => {
+        if (e.dataTransfer.types.includes("Files")) {
+          e.preventDefault();
+          setDropping(false);
+          importFiles(Array.from(e.dataTransfer.files));
+        }
+      }}
+    >
+      <div className={styles.head}>
+        <h1 className={styles.title}>{Messages.skins()}</h1>
+        <div className={styles.tabs} role="tablist">
+          {TABS.map(({ id, label, icon }) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={id === tab}
+              className={styles.tab}
+              onClick={() => {
+                setDetail(null);
+                show({ tab: id });
+              }}
+              data-testid={`skins-tab-${id}`}
+            >
+              {icon}
+              <span className={styles.tabName}>{label()}</span>
+              {id === "downloaded" && skins.length > 0 && <span className={styles.tabCount}>{skins.length}</span>}
+            </button>
+          ))}
+        </div>
+        <span className={styles.headMark}>
+          <ClientSideMark music={music} />
+          <span className={styles.headMarkText}>{music ? Messages.onlyYouHear() : Messages.clientSide()}</span>
+        </span>
+        <span className={styles.spacer} />
+        <div className={styles.headButtons}>
+          <LinkButton
+            onInstall={(url) => window.launcher.skins.importLink(url, buildFor, music).then(broughtIn).catch(failed)}
+          />
+          <ImportButton busy={importing} onFiles={importFiles} onFolder={() => void importFolder().catch(failed)} />
+          {launch}
+        </div>
+      </div>
+      {error && (
+        <Alert severity="warning" className={styles.alert} onClose={() => setError(null)}>
+          {error}
+        </Alert>
+      )}
+      <div className={styles.body}>
+        {/* (Under an open skin's page the list keeps its place, out of reach.) */}
+        <div className={clsx(styles.lists, (open || listing) && styles.under)}>
+          {tab === "install" ? (
+            <InstallList
+              installed={installed}
+              busy={busy}
+              isFull={(which) => turnOn(which, skins, PPLUS.id) === "no"}
+              onOpen={(item) => setDetail({ listing: item })}
+              onInstall={(item) => install(item)}
+              onToggle={(which, on) => toggle(PPLUS.id, which, on)}
+              onError={setError}
+            />
+          ) : tab === "downloaded" ? (
+            <Downloaded
+              skins={skins}
+              ready={ready}
+              builds={builds}
+              disk={disk}
+              shown={shown}
+              art={art}
+              isChanged={isChanged}
+              onOpen={({ sha256 }) => setDetail({ sha256 })}
+              onToggle={toggle}
+              onReplace={replace}
+              onPlace={(skin) => setPlacing(skin.sha256)}
+              onRemove={remove}
+              onClearCache={() => void window.launcher.skins.clearCache().then(measure)}
+            />
+          ) : tab === "textures" ? (
+            <TexturePacks builds={builds} added={packs} />
+          ) : (
+            <MusicPage />
+          )}
+        </div>
+        {listing && (
+          <ListingDetails
+            key={sourceKey(listing.source, listing.id)}
+            item={listing}
+            have={have}
+            busy={busy.has(sourceKey(listing.source, listing.id))}
+            onBack={() => setDetail(null)}
+            onInstall={(shas) => install(listing, shas)}
+            onUninstall={remove}
+            onToggle={(which, on) => toggle(PPLUS.id, which, on)}
+          />
+        )}
+        {open && (
+          <SkinDetails
+            key={open.sha256}
+            skin={open}
+            skins={skins}
+            file={`${folder}/${open.sha256}.pac`}
+            thumb={thumbs[open.sha256]}
+            pictures={pictures[open.sha256]}
+            edit={art.edit(open)}
+            builds={builds}
+            isChanged={(build) => isChanged(build, open)}
+            onBack={() => setDetail(null)}
+            onToggle={(build, on) => toggle(build, [open], on)}
+            onReplace={(build, no) => replace(build, open, no)}
+            onPlace={() => setPlacing(open.sha256)}
+            onRemove={() => remove([open.sha256])}
+          />
+        )}
+      </div>
+      {toPlace && (
+        <CostumePicker
+          key={toPlace.sha256}
+          skin={toPlace}
+          skins={skins}
+          shown={shown}
+          onClose={() => setPlacing(null)}
+          onExtra={() => {
+            setPlacing(null);
+            makeExtra(toPlace);
+          }}
+          onReplace={(no) => {
+            setPlacing(null);
+            replace(PPLUS.id, toPlace, no);
+          }}
+        />
+      )}
+      {dropping && (
+        <div className={styles.drop}>
+          <UploadFileOutlinedIcon />
+          {Messages.import()}
+        </div>
+      )}
+    </div>
+  );
+};

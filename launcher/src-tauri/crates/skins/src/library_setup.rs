@@ -1,0 +1,1261 @@
+//! The Skins page's library endpoints (docs/design/skins-library.md): the player's own skins
+//! (library.rs), the Install list (listing.rs), thumbnails (thumbnail_service.rs), and the card list
+//! a Dolphin starts with (`card_list`; card_list.rs), with Project+'s overlay (`play_overlay`).
+
+use crate::art::{picture_of, KINDS};
+use crate::build_online::{online_in, slots_in, turn_on};
+use crate::card_list::{write_list, BuildCard, ListUse, PlayerFiles};
+use crate::checked::Checked;
+use crate::card_overlay::{play_room, write_play_overlay, CardFile};
+use crate::costume_slots::costume_file_no;
+use crate::extra_slots::{overlay_files, read_fighter, replace_pictures, ReplacedLook, SkinData, PPLUS_ROOT};
+use crate::fighters::{by_cosmetic, by_kind, missing_from, Fighter};
+use crate::import::{find_skins, ArchiveFile, Found};
+use crate::ipc::*;
+use crate::library::{ImportRefusal, ImportResult, Library, LibrarySkin, OnCostume, SkinSource, PPLUS};
+use crate::looked;
+use crate::texture_skins;
+use crate::stock_pictures::StockPictures;
+use crate::listing::{gamebanana_about, gamebanana_mod, readable_name, Gamebanana, ListingFile, ListingSort, SkinListing, GAMEBANANA, MAX_DOWNLOAD};
+use crate::online::{online_files, pictures, play_files};
+use crate::pack::DiscRead;
+use crate::portraits::portraits;
+use crate::replace::{default_slot, named_number, BuildCostumes, ReplaceSlot};
+use ppo_mod_pack::sources::{fetch_link, parse_source, OnBytes, SourceRef};
+use crate::thumbnail_service::{Photos, ThumbDeps, ThumbnailService};
+use base64::Engine;
+use ppo_core::Scope;
+use ppo_ipc::{Events, IpcError, Registry};
+use ppo_brawl_assets::fat32_writer::Fat32Volume;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::btree_map::{BTreeMap, Entry};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+const LOG: Scope = Scope::new("skins/library");
+
+/// Whether Play's Project+ gets the library's skins. On: the lock-in carries the stock slot an extra
+/// slot stands for, so another machine never looks for a costume it doesn't have, and a skin only
+/// this player has shows on this machine alone (harness test_skin_online.py: 0 desyncs).
+/// `PPO_SKINS_IN_GAME=0` turns it off.
+pub fn skins_in_game() -> bool {
+    std::env::var("PPO_SKINS_IN_GAME").map_or(true, |v| v != "0")
+}
+
+/// Writes the list of `builds`' cards a Dolphin starts with, for `use_` (card_list.rs), and answers its
+/// file. `more`: the player's other files for a build's card (their music).
+pub fn card_list(
+    user_data: &Path,
+    online_dir: &Path,
+    builds: &[BuildCard],
+    use_: ListUse,
+    more: &dyn Fn(&BuildCard) -> PlayerFiles,
+) -> Result<PathBuf, String> {
+    let pplus = |build: &BuildCard, out: &Path, more: &PlayerFiles| match use_ {
+        ListUse::Play { .. } => play_overlay(user_data, &build.card, online_dir, out, more),
+        _ => make_overlay(user_data, &build.card, out, more).map(|made| made.is_some()),
+    };
+    write_list(user_data, &open_library(user_data), builds, disc_of_settings().as_ref(), use_, &pplus, more)
+}
+
+/// The overlay Play starts Project+ with, written to `out`: the enabled
+/// skins in extra slots of `card` or in its costumes' places (while [`skins_in_game`]), and under the names the game plugin's tag
+/// records open online (online::play_files). `Online/skins.json` in `online_dir` tells the game of
+/// those slots. `more` goes on the card with them. False when there is nothing to add.
+pub fn play_overlay(user_data: &Path, card: &Path, online_dir: &Path, out: &Path, more: &PlayerFiles) -> Result<bool, String> {
+    let made = make_overlay(user_data, card, out, more);
+    // (Also without skins, or when they can't be used: the last start's slots go.)
+    let own = made.as_ref().ok().and_then(|m| m.as_ref()).map_or(&[][..], |own| own);
+    online_files::write_skins_file(online_dir, own).map_err(|e| format!("Could not write skins.json: {e}"))?;
+    Ok(made?.is_some())
+}
+
+/// Writes [`play_overlay`]'s file; the slots in it.
+fn make_overlay(user_data: &Path, card: &Path, out: &Path, more: &PlayerFiles) -> Result<Option<Vec<play_files::OwnSlot>>, String> {
+    let without_skins = || {
+        if more.is_empty() {
+            return Ok(None);
+        }
+        write_play_overlay(card, &more.files, &more.hosted, out).map(|()| Some(Vec::new()))
+    };
+    let mut library = open_library(user_data);
+    // Skins added before the card or the disc could show their skeleton, or under older rules.
+    match library.recheck(Some(card)) {
+        Ok(0) => {}
+        Ok(n) => LOG.info(format!("Play: {n} skins checked again")),
+        Err(e) => LOG.warn(format!("Play: skins not checked again: {e}")),
+    }
+    if !skins_in_game() || !library.all().iter().any(|s| s.enabled) {
+        return without_skins();
+    }
+    match library.drop_unplaced(card)? {
+        0 => {}
+        n => LOG.warn(format!("Play: no room for {n} skins, turned off")),
+    }
+    let (fighters, placements) = library.assign(card)?;
+    let vol = open_card(card)?;
+    let mut skins = Vec::new();
+    for p in &placements {
+        let pac = std::fs::read(library.pac_path(&p.sha256)).map_err(|e| e.to_string())?;
+        let [csp, stc, bp] = library.pictures(&p.sha256);
+        skins.push(SkinData { placement: p.clone(), pac, csp, stc, bp });
+    }
+    let mut files = overlay_files(&vol, PPLUS_ROOT, &fighters, &skins)?;
+    LOG.info(format!("Play: {} skins in extra slots ({} files)", skins.len(), files.len()));
+    replace_costumes(&library, &vol, &mut files)?;
+    if files.is_empty() {
+        return without_skins();
+    }
+    // The same skins under their marker names, for online matches, with CARD_MARGIN left for the game's own
+    // writes (or a quarter of what is free on a fuller card, one that can't be made larger).
+    let free = play_room(card)?;
+    let extra: u64 = files.iter().map(|f| f.data.len() as u64).sum();
+    let room = free.saturating_sub(extra + more.size() + play_files::CARD_MARGIN.min(free / 4));
+    let dir = pictures::pictures_dir(user_data);
+    library_pictures(&library, &dir);
+    let placed: Vec<_> = placements.into_iter().filter_map(|p| library.get(&p.sha256).cloned().map(|s| (p, s))).collect();
+    let play = play_files::plan(PPLUS_ROOT, &placed, &|sha| library.pac_path(sha), &|sha| pictures::host_path(&dir, sha), room);
+    files.extend(more.files.iter().cloned());
+    let hosted: Vec<_> = play.virtual_files.iter().chain(&more.hosted).cloned().collect();
+    write_play_overlay(card, &files, &hosted, out)?;
+    LOG.info(format!("Play: {} of {} skins show online", play.virtual_files.len(), play.own.len()));
+    Ok(Some(play.own))
+}
+
+/// Puts the skins that take the place of a costume of Project+'s in `files`, with their pictures. Everyone who
+/// plays that costume has the skin here, so only skins that may show online there do.
+fn replace_costumes(library: &Library, vol: &Fat32Volume, files: &mut Vec<CardFile>) -> Result<(), String> {
+    let mut looks = Vec::new();
+    let mut costumes: BTreeMap<u32, PplusCostumes> = BTreeMap::new();
+    for (skin, no) in library.replacing() {
+        let of = match costumes.entry(skin.kind) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(PplusCostumes::read(vol, skin.kind)?),
+        };
+        let pac = std::fs::read(library.pac_path(&skin.sha256)).map_err(|e| e.to_string())?;
+        match of.costumes.file_for(&pac, no) {
+            Some((file, true)) => {
+                files.push(file);
+                let [csp, stc, bp] = library.pictures(&skin.sha256);
+                looks.push(ReplacedLook { kind: skin.kind, slots: of.css_slots(no), csp, stc, bp });
+            }
+            _ => LOG.warn(format!("Play: {} can't replace costume {no} of {}", skin.name, of.costumes.describe())),
+        }
+    }
+    if !looks.is_empty() {
+        LOG.info(format!("Play: {} costumes replaced", looks.len()));
+    }
+    replace_pictures(vol, PPLUS_ROOT, files, &looks)
+}
+
+/// A fighter's costume files in Project+, and the CSS slots that load them.
+struct PplusCostumes {
+    costumes: BuildCostumes,
+    /// The number in the name of each CSS slot's file.
+    files: Vec<u32>,
+}
+
+impl PplusCostumes {
+    fn read(vol: &Fat32Volume, kind: u32) -> Result<PplusCostumes, String> {
+        let fighter = by_kind(kind).ok_or("Unknown fighter")?;
+        let list = read_fighter(vol, PPLUS_ROOT, kind)?.list;
+        let files: Vec<u32> = list.iter().map(|p| costume_file_no(kind, u32::from(p.1))).collect();
+        let only = files.iter().copied().collect();
+        let costumes = BuildCostumes::read(vol, PPLUS_ROOT, fighter, disc_of_settings().as_ref(), Some(&only))?;
+        Ok(PplusCostumes { costumes, files })
+    }
+
+    fn css_slots(&self, no: u32) -> Vec<u32> {
+        (0..).zip(&self.files).filter(|(_, n)| **n == no).map(|(slot, _)| slot).collect()
+    }
+}
+
+fn open_card(card: &Path) -> Result<Fat32Volume, String> {
+    Fat32Volume::open(card).map_err(|e| format!("Could not read the SD card: {e}"))
+}
+
+/// The pictures files for a match (online::pictures) of the skins turned on that have pictures and
+/// none yet, made at Play's start; those of skins no longer in the library go.
+fn library_pictures(library: &Library, dir: &Path) {
+    for skin in library.all() {
+        if !skin.enabled || pictures::has(dir, &skin.sha256, skin.pictures_at) {
+            continue;
+        }
+        let [csp, stc, bp] = library.pictures(&skin.sha256);
+        match pictures::pictures_file(csp.as_ref(), stc.as_ref(), bp.as_ref()) {
+            Ok(Some(file)) => {
+                if let Err(e) = pictures::write(dir, &skin.sha256, &file) {
+                    LOG.warn(format!("Could not write a skin's pictures file: {e}"));
+                }
+            }
+            // (Its last one was taken off.)
+            Ok(None) => pictures::remove(dir, &skin.sha256),
+            Err(e) => LOG.warn(format!("No pictures file for a skin: {e}")),
+        }
+    }
+    pictures::prune(dir, &library.all().iter().map(|s| s.sha256.clone()).collect());
+}
+
+/// Settings' disc image and DolphinTool, asked when a library is opened.
+pub type DiscSource = Arc<dyn Fn() -> Option<(String, String)> + Send + Sync>;
+
+pub struct LibrarySetup {
+    pub user_data: PathBuf,
+    /// The launcher's Project+ card.
+    pub card: Arc<dyn Fn() -> String + Send + Sync>,
+    /// The netplay Dolphin's User folder (texture_skins.rs keeps pictures in its textures).
+    pub netplay_user: Arc<dyn Fn() -> String + Send + Sync>,
+    /// The website's address (checked.rs).
+    pub website: String,
+    /// The other Brawl builds installed.
+    pub builds: BuildsSource,
+    pub launch_thumbs: crate::thumbnail_service::LaunchThumbs,
+    /// The render Dolphin is another's (a video being made, the live preview showing).
+    pub render_busy: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The Brawl disc and DolphinTool (Settings' disc image), for stock costumes the card leaves to
+    /// the disc.
+    pub disc: DiscSource,
+}
+
+/// [`LibrarySetup::disc`], for every library opened by the endpoints.
+static DISC: std::sync::OnceLock<DiscSource> = std::sync::OnceLock::new();
+
+/// The other Brawl builds installed, as asked now.
+pub type BuildsSource = Arc<dyn Fn() -> Vec<BuildCard> + Send + Sync>;
+
+/// Sets the disc for a tool that uses this module without the endpoints.
+pub fn use_disc(disc: DiscSource) {
+    let _ = DISC.set(disc);
+}
+
+fn disc_of_settings() -> Option<DiscRead> {
+    DISC.get().and_then(|d| d()).map(|(disc, tool)| crate::pack::disc_reader(&disc, Some(&tool)))
+}
+
+fn open_library(user_data: &Path) -> Library {
+    Library::open(user_data).with_disc(disc_of_settings())
+}
+
+/// The costumes of `fighter` that `build` has, `vol` being its card.
+pub(crate) fn build_costumes(vol: &Fat32Volume, build: &BuildCard, fighter: &'static Fighter, disc: Option<&DiscRead>) -> Result<BuildCostumes, String> {
+    BuildCostumes::read(vol, &format!("/{}", build.folder), fighter, disc, None)
+}
+
+/// The costumes of `build` that the skin `sha256` may replace, and the number its file is named after.
+fn replace_slots(library: &Library, build: &BuildCard, sha256: &str) -> Result<(Vec<ReplaceSlot>, Option<u32>), String> {
+    let skin = library.get(sha256).ok_or("No such skin")?;
+    let fighter = by_cosmetic(skin.fighter).ok_or("Unknown fighter")?;
+    if missing_from(&build.id).contains(&fighter.kind) {
+        return Ok((Vec::new(), None));
+    }
+    let pac = std::fs::read(library.pac_path(sha256)).map_err(|e| e.to_string())?;
+    let vol = open_card(&build.card)?;
+    let costumes = build_costumes(&vol, build, fighter, disc_of_settings().as_ref())?;
+    Ok((costumes.slots(&pac), named_number(skin.origin.as_deref(), fighter)))
+}
+
+/// The costumes of Project+ that the skin `sha256` may replace, in the order of the character select screen, each
+/// with the portraits of the CSS slots that load it.
+fn pplus_slots(library: &Library, card: &Path, stock: &StockPictures, sha256: &str) -> Result<Value, String> {
+    let skin = library.get(sha256).ok_or("No such skin")?;
+    let pac = std::fs::read(library.pac_path(sha256)).map_err(|e| e.to_string())?;
+    let of = PplusCostumes::read(&open_card(card)?, skin.kind)?;
+    let mut slots: Vec<(Vec<u32>, ReplaceSlot)> = of.costumes.slots(&pac).into_iter().map(|s| (of.css_slots(s.no), s)).collect();
+    slots.sort_by_key(|(css, _)| css.first().copied());
+    let all: Vec<(u32, u32)> = slots.iter().flat_map(|(css, _)| css).map(|s| (skin.kind, *s)).collect();
+    let pictures = stock.of(card, &all);
+    let portrait = |css: &u32| pictures.get(&(skin.kind, *css)).and_then(|p| p[0].as_ref()).map(|png| png_url(png));
+    let one = |(css, s): &(Vec<u32>, ReplaceSlot)| json!({ "no": s.no, "online": s.online, "css": css, "portraits": css.iter().filter_map(portrait).collect::<Vec<_>>() });
+    Ok(slots.iter().map(one).collect())
+}
+
+/// Whether the skin `sha256` may take the place of Project+'s costume `no`.
+fn may_replace(library: &Library, card: &Path, sha256: &str, no: u32) -> Result<bool, String> {
+    let skin = library.get(sha256).ok_or("No such skin")?;
+    let pac = std::fs::read(library.pac_path(sha256)).map_err(|e| e.to_string())?;
+    let of = PplusCostumes::read(&open_card(card)?, skin.kind)?;
+    Ok(of.costumes.file_for(&pac, no).is_some_and(|(_, online)| online))
+}
+
+
+#[derive(Deserialize)]
+struct EnablePayload {
+    sha256: String,
+    on: bool,
+}
+
+#[derive(Deserialize)]
+struct ShaPayload {
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+struct BuildPayload {
+    build: String,
+}
+
+#[derive(Deserialize)]
+struct ReplaceSlotsPayload {
+    sha256: String,
+    build: String,
+}
+
+#[derive(Deserialize)]
+struct TurnPayload {
+    shas: Vec<String>,
+    build: String,
+    on: bool,
+}
+
+#[derive(Deserialize)]
+struct ReplacePayload {
+    sha256: String,
+    build: String,
+    on: bool,
+    /// The costume's number; absent: the best one for the skin.
+    #[serde(default)]
+    no: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct ListingPayload {
+    /// gmCharacterKind; none: every fighter.
+    #[serde(default)]
+    kind: Option<u32>,
+    #[serde(default)]
+    search: Option<String>,
+    page: u32,
+    #[serde(default)]
+    sort: ListingSort,
+}
+
+#[derive(Deserialize)]
+struct InstallPayload {
+    id: String,
+    name: String,
+    #[serde(default)]
+    author: Option<String>,
+    /// Only these of its skins.
+    #[serde(default)]
+    shas: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct AboutPayload {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct ThumbsPayload {
+    shas: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct PicturesPayload {
+    shas: Vec<String>,
+    /// A mod looked at (looked.rs), whose skins they are.
+    #[serde(default)]
+    looked: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PicturePayload {
+    sha256: String,
+    kind: String,
+    /// The picture's file.
+    #[serde(default)]
+    path: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MakePayload {
+    wanted: Vec<Asked>,
+}
+
+#[derive(Deserialize)]
+struct Asked {
+    sha256: String,
+    kinds: Vec<String>,
+}
+
+/// The kinds of picture asked to be made of each skin (its sha256).
+type Wanted = Arc<std::sync::Mutex<BTreeMap<String, std::collections::BTreeSet<String>>>>;
+
+/// Skins photographed: the pictures `wanted` of each go in the library, and the page is told.
+fn photos_taken(wanted: &Wanted, lock: &Lock, user_data: &Path, events: &Events) -> Arc<dyn Fn(String, Option<Photos>) + Send + Sync> {
+    let (wanted, lock, user_data, events) = (wanted.clone(), lock.clone(), user_data.to_owned(), events.clone());
+    Arc::new(move |sha, photos| {
+        let kinds = wanted.lock().unwrap_or_else(|e| e.into_inner()).remove(&sha).unwrap_or_default();
+        let (lock, user_data, events) = (lock.clone(), user_data.clone(), events.clone());
+        tokio::spawn(async move {
+            let id = sha.clone();
+            let made = tokio::task::spawn_blocking(move || photos.as_ref().and_then(portraits)).await.ok().flatten();
+            let kept = match made {
+                Some(made) => {
+                    with_library(&lock, &user_data, move |lib| {
+                        let mut asked = KINDS.iter().zip(&made).filter(|(k, _)| kinds.contains(**k));
+                        asked.try_for_each(|(k, img)| lib.set_picture(&sha, k, img))
+                    })
+                    .await
+                }
+                None => Err(IpcError::new("nothing to make them of")),
+            };
+            if let Err(e) = &kept {
+                LOG.warn(format!("No pictures made of {id}: {}", e.message));
+            }
+            events.emit(SKINS_PICTURES_MADE, json!({ "sha256": id, "made": kept.is_ok() }));
+        });
+    })
+}
+
+fn png_url(png: &[u8]) -> String {
+    format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
+}
+
+/// The costumes and pictures of one archive (zip, RAR, 7z) or costume file.
+pub fn files_of(name: &str, data: Vec<u8>) -> Result<Vec<ArchiveFile>, String> {
+    let read = ppo_mod_pack::archive::read(&data, name, &crate::pack::wanted, ppo_mod_pack::archive::Limits::default())?;
+    Ok(read.entries.into_iter().map(|e| ArchiveFile { path: e.path, data: e.data }).collect())
+}
+
+/// The file of an entry to install: a readable one, the Project+ one first, then vBrawl's; last the ones
+/// with no costume in them by their name (a BrawlCrate CSS project, Dolphin textures).
+pub fn best_file(files: &[ListingFile]) -> Option<&ListingFile> {
+    let rank = |f: &ListingFile| {
+        let low = f.name.to_lowercase();
+        let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
+        if has(&["csproject", "cssproject", "css_project", "css-project", "dolphin", "texture"]) {
+            return 2;
+        }
+        i8::from(has(&["vbrawl", "brawl_", "vanilla"])) - i8::from(has(&["p+", "pplus", "project"]))
+    };
+    files.iter().filter(|f| f.readable).min_by_key(|f| rank(f))
+}
+
+/// What a link stands for, fetched: the file's bytes and name, where it came from, the mod's name
+/// and author when the source has them.
+struct Fetched {
+    bytes: Vec<u8>,
+    file_name: String,
+    source: SkinSource,
+    name: String,
+    author: Option<String>,
+}
+
+async fn fetch_source(src: &SourceRef) -> Result<Fetched, String> {
+    match src {
+        SourceRef::Gamebanana { mod_id, file_id } if *mod_id > 0 => {
+            let (name, author, files) = gamebanana_mod(*mod_id).await?;
+            let file = match file_id {
+                Some(id) => files.iter().find(|f| f.id == *id),
+                None => best_file(&files),
+            }
+            .ok_or("No file of this mod can be read")?;
+            let bytes = Gamebanana.download(file, MAX_DOWNLOAD, None).await?.bytes;
+            let source = Gamebanana.source_of(&mod_id.to_string(), file);
+            Ok(Fetched { bytes, file_name: file.name.clone(), source, name, author: Some(author) })
+        }
+        SourceRef::Gamebanana { file_id: Some(file), .. } => {
+            let got = fetch_link(&format!("https://gamebanana.com/dl/{file}")).await?;
+            let url = format!("https://gamebanana.com/dl/{file}");
+            Ok(Fetched { bytes: got.bytes, file_name: got.name, source: SkinSource::Url { url }, name: String::new(), author: None })
+        }
+        SourceRef::Url { url } => {
+            let got = fetch_link(url).await?;
+            let stem = Path::new(&got.name).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            Ok(Fetched { bytes: got.bytes, file_name: got.name, source: SkinSource::Url { url: url.clone() }, name: stem, author: None })
+        }
+        _ => Err("This link can't be fetched".into()),
+    }
+}
+
+/// How much of an entry's progress is its download; the rest is its costumes' checks.
+const DOWNLOAD_PART: f64 = 0.7;
+
+/// Tells the page how far an entry is (SKINS_LISTING_PROGRESS), once for each percent.
+struct Telling {
+    events: Events,
+    id: String,
+    /// The last one told.
+    percent: std::sync::atomic::AtomicU32,
+}
+
+impl Telling {
+    fn new(events: &Events, p: &InstallPayload) -> Arc<Telling> {
+        Arc::new(Telling { events: events.clone(), id: p.id.clone(), percent: 0.into() })
+    }
+
+    fn send(&self, progress: Option<f64>) {
+        self.events.emit(SKINS_LISTING_PROGRESS, json!({ "source": GAMEBANANA, "id": self.id, "progress": progress }));
+    }
+
+    /// `part` of the way there (never back: costumes are checked on several threads).
+    fn at(&self, part: f64) {
+        let percent = (part.clamp(0.0, 1.0) * 100.0) as u32;
+        if self.percent.fetch_max(percent, std::sync::atomic::Ordering::Relaxed) < percent {
+            self.send(Some(f64::from(percent) / 100.0));
+        }
+    }
+
+    fn downloaded(&self, here: u64, of: u64) {
+        if of > 0 {
+            self.at(DOWNLOAD_PART * here as f64 / of as f64);
+        }
+    }
+
+    fn checked(&self, done: usize, of: usize) {
+        self.at(DOWNLOAD_PART + (1.0 - DOWNLOAD_PART) * done as f64 / of.max(1) as f64);
+    }
+}
+
+/// Taken by whoever looks at an entry: an install pressed while its page is still looking at it waits for that and
+/// takes what it found, instead of downloading it a second time.
+fn turn_of(entry: &str) -> Arc<tokio::sync::Mutex<()>> {
+    type Turns = std::collections::BTreeMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>;
+    static TURNS: std::sync::Mutex<Turns> = std::sync::Mutex::new(Turns::new());
+    let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    turns.retain(|_, t| t.strong_count() > 0);
+    if let Some(turn) = turns.get(entry).and_then(std::sync::Weak::upgrade) {
+        return turn;
+    }
+    let turn = Arc::default();
+    turns.insert(entry.to_owned(), Arc::downgrade(&turn));
+    turn
+}
+
+/// The entry `id` of a list, downloaded and checked, or as it was found before (looked.rs): its key
+/// there, its library and what an install of all of it answers. The page is told how it goes.
+async fn look_at(events: &Events, u: &Path, card: String, p: &InstallPayload) -> Result<(String, Library, ImportResult), IpcError> {
+    let turn = turn_of(&p.id);
+    let _turn = turn.lock().await;
+    let tell = Telling::new(events, p);
+    let looked = look_at_now(&tell, u, card, p).await;
+    match &looked {
+        Ok(_) => tell.at(1.0),
+        Err(_) => tell.send(None),
+    }
+    looked
+}
+
+async fn look_at_now(tell: &Arc<Telling>, u: &Path, card: String, p: &InstallPayload) -> Result<(String, Library, ImportResult), IpcError> {
+    let files = Gamebanana.files(&p.id).await.map_err(IpcError::new)?;
+    let file = best_file(&files).ok_or_else(|| IpcError::new("This link only opens in a browser."))?.clone();
+    // (A new version of a mod is another file.)
+    let key = format!("{GAMEBANANA}-{}-{}", p.id, file.id);
+    let (u, card) = (u.to_owned(), PathBuf::from(card));
+    let before = {
+        let _turn = LOOKS.lock().await;
+        let (u, key, card) = (u.clone(), key.clone(), card.clone());
+        tokio::task::spawn_blocking(move || looked::kept(&u, &key, &card, disc_of_settings())).await.map_err(|e| IpcError::new(e.to_string()))?
+    };
+    if let Some((lib, result)) = before {
+        return Ok((key, lib, result));
+    }
+    tell.send(Some(0.0));
+    let (t, size) = (tell.clone(), file.size);
+    // (The host may not say the size; the list has it.)
+    let on_bytes: OnBytes = Arc::new(move |here, of| t.downloaded(here, if of > 0 { of } else { size }));
+    let got = Gamebanana.download(&file, MAX_DOWNLOAD, Some(on_bytes)).await.map_err(IpcError::new)?;
+    let bytes = got.bytes;
+    if !readable_name(&file.name) && ppo_mod_pack::archive::format_of(&bytes) == ppo_mod_pack::archive::Format::File {
+        return Err(IpcError::new("No costume of a fighter found."));
+    }
+    let (source, name, author, k) = (Gamebanana.source_of(&p.id, &file), p.name.clone(), p.author.clone(), key.clone());
+    let t = tell.clone();
+    let on_costume: OnCostume = Arc::new(move |done, of| t.checked(done, of));
+    let _turn = LOOKS.lock().await;
+    let (lib, result) = tokio::task::spawn_blocking(move || {
+        let found = find_skins(files_of(&file.name, bytes)?);
+        looked::look(&u, &k, found, &card, disc_of_settings(), source, &name, author.as_deref(), Some(on_costume))
+    })
+    .await
+    .map_err(|e| IpcError::new(e.to_string()))?
+    .map_err(IpcError::new)?;
+    Ok((key, lib, result))
+}
+
+/// The pictures of `skins`, of the library `lib`: each its own, else Project+'s of the costume it stands for. With
+/// one of the player's comes the one under it (`before`), which the page shows as soon as it is reset.
+fn pictures_json(lib: &Library, skins: &[LibrarySkin], stock: &StockPictures, card: &Path) -> Value {
+    let costumes: Vec<(u32, u32)> = skins.iter().filter(|s| !(s.has_csp && s.has_stc && s.has_bp && s.custom.is_empty())).map(|s| (s.kind, s.base_slot)).collect();
+    let stock = stock.of(card, &costumes);
+    let mut out = serde_json::Map::new();
+    for s in skins {
+        let base = stock.get(&(s.kind, s.base_slot));
+        let mut one = serde_json::Map::new();
+        for (i, (kind, has)) in [("csp", s.has_csp), ("stc", s.has_stc), ("bp", s.has_bp)].into_iter().enumerate() {
+            let kept = |kind: &str| lib.picture_path(&s.sha256, kind).and_then(|p| std::fs::read(p).ok());
+            let or_stock = |own: Option<Vec<u8>>| match (own, base.and_then(|b| b[i].as_ref())) {
+                (Some(png), _) => json!({ "url": png_url(&png), "own": true }),
+                (None, Some(png)) => json!({ "url": png_url(png), "own": false }),
+                (None, None) => Value::Null,
+            };
+            let mut picture = or_stock(has.then(|| kept(kind)).flatten());
+            if s.custom.iter().any(|k| k == kind) && picture.is_object() {
+                picture["custom"] = json!(true);
+                picture["before"] = or_stock(kept(&format!("{kind}.mod")));
+            }
+            one.insert(kind.into(), picture);
+        }
+        out.insert(s.sha256.clone(), Value::Object(one));
+    }
+    Value::Object(out)
+}
+
+/// Adds what was fetched to the library (and credits its author).
+async fn add_fetched(l: &Lock, u: &Path, card: String, got: Fetched) -> Result<ImportResult, IpcError> {
+    let Fetched { bytes, file_name, source, name, author } = got;
+    if !readable_name(&file_name) && ppo_mod_pack::archive::format_of(&bytes) == ppo_mod_pack::archive::Format::File {
+        return Err(IpcError::new("No costume of a fighter found."));
+    }
+    with_library(l, u, move |lib| {
+        let found = find_skins(files_of(&file_name, bytes)?);
+        let result = lib.add(found, Some(Path::new(&card)), source, &name)?;
+        if let Some(a) = author {
+            let shas: Vec<String> = result.added.iter().map(|s| s.sha256.clone()).collect();
+            lib.set_author(&shas, &a)?;
+        }
+        Ok(result)
+    })
+    .await
+}
+
+/// Serializes the library's changes (each a read, a change and a save of the manifest).
+type Lock = Arc<tokio::sync::Mutex<()>>;
+
+/// The library, for what is imported (bring_in.rs).
+#[derive(Clone)]
+pub struct Shelf {
+    lock: Lock,
+    user_data: PathBuf,
+    card: Arc<dyn Fn() -> String + Send + Sync>,
+    thumbs: Arc<ThumbnailService>,
+}
+
+impl Shelf {
+    /// Makes skins of the costumes the texture pack in `dir` repaints (texture_skins.rs).
+    pub async fn take_textures(&self, dir: PathBuf, name: String, netplay_user: String) -> Result<texture_skins::Added, IpcError> {
+        let card = PathBuf::from((self.card)());
+        let added =
+            with_library(&self.lock, &self.user_data, move |lib| texture_skins::add(lib, &dir, &name, &card, disc_of_settings().as_ref(), &netplay_user))
+                .await?;
+        self.thumbs.added(&added.result);
+        Ok(added)
+    }
+
+    /// Whether the texture pack in `dir` repaints costumes of Project+.
+    pub async fn repaints(&self, dir: PathBuf) -> Result<bool, IpcError> {
+        let card = PathBuf::from((self.card)());
+        tokio::task::spawn_blocking(move || !texture_skins::look(&dir, &card, disc_of_settings().as_ref()).skins.is_empty())
+            .await
+            .map_err(|e| IpcError::new(e.to_string()))
+    }
+
+    /// Adds the skins found in `from`, a file or a folder.
+    pub async fn add_found(&self, found: Vec<Found>, from: &Path) -> Result<ImportResult, IpcError> {
+        let card = (self.card)();
+        let name = if ppo_common::fs_stat::is_dir(from) { from.file_name() } else { from.file_stem() };
+        let name = name.unwrap_or_default().to_string_lossy().into_owned();
+        let result = with_library(&self.lock, &self.user_data, move |lib| lib.add(found, Some(Path::new(&card)), SkinSource::File, &name)).await?;
+        self.thumbs.added(&result);
+        Ok(result)
+    }
+
+    /// Fetches a link and adds the skins in it: the mod's name (else the file's), its bytes, and what was added.
+    pub async fn add_link(&self, url: &str) -> Result<(String, String, Vec<u8>, Result<ImportResult, IpcError>), IpcError> {
+        let src = parse_source(url).ok_or_else(|| IpcError::new("This link only opens in a browser."))?;
+        let got = fetch_source(&src).await.map_err(IpcError::new)?;
+        let file = Path::new(&got.file_name).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let name = if got.name.is_empty() { file } else { got.name.clone() };
+        let (file, bytes) = (got.file_name.clone(), got.bytes.clone());
+        let result = add_fetched(&self.lock, &self.user_data, (self.card)(), got).await;
+        if let Ok(result) = &result {
+            self.thumbs.added(result);
+        }
+        Ok((name, file, bytes, result))
+    }
+
+    /// A file of the launcher's to unpack from, for one import.
+    pub fn scratch(&self, what: &str) -> PathBuf {
+        let no = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+        self.user_data.join("skins").join(format!("{what}-{no}.tmp"))
+    }
+}
+
+/// Held while a mod is looked at (looked.rs): it has a library of its own, so the player's isn't kept waiting.
+static LOOKS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn with_library<T: Send + 'static>(
+    lock: &Lock,
+    user_data: &Path,
+    f: impl FnOnce(&mut Library) -> Result<T, String> + Send + 'static,
+) -> Result<T, IpcError> {
+    let _turn = lock.lock().await;
+    let user_data = user_data.to_path_buf();
+    tokio::task::spawn_blocking(move || f(&mut open_library(&user_data)))
+        .await
+        .map_err(|e| IpcError::new(e.to_string()))?
+        .map_err(IpcError::new)
+}
+
+/// The skins, each with the `room` Project+ has for more like it, and the folder their files are in
+/// (`<sha256>.pac`: the live preview tries one).
+fn skins_json(library: &Library, card: &str) -> Value {
+    let room = library.extra_room(Path::new(card));
+    let skins: Vec<Value> = library
+        .all()
+        .iter()
+        .map(|s| {
+            let mut one = json!(s);
+            if let Some(n) = room.get(&s.sha256) {
+                one["room"] = json!(n);
+            }
+            one
+        })
+        .collect();
+    json!({ "skins": skins, "folder": library.files().to_string_lossy() })
+}
+
+/// Registers the endpoints; answers the library for the imports'.
+pub fn setup(registry: &mut Registry, events: Events, deps: LibrarySetup) -> Shelf {
+    let _ = DISC.set(deps.disc.clone());
+    let lock: Lock = Arc::new(tokio::sync::Mutex::new(()));
+    let user_data = deps.user_data.clone();
+    let events_t = events.clone();
+    let wanted = Wanted::default();
+    let thumbs = ThumbnailService::new(ThumbDeps {
+        user_data: user_data.clone(),
+        card: deps.card.clone(),
+        launch: deps.launch_thumbs.clone(),
+        busy: deps.render_busy.clone(),
+        on_ready: Arc::new(move |sha, png| {
+            events_t.emit(SKINS_THUMB_READY, json!({ "sha256": sha, "url": png.as_deref().map(png_url) }));
+        }),
+        on_photos: photos_taken(&wanted, &lock, &user_data, &events),
+    });
+
+    let (l, u, card) = (lock.clone(), user_data.clone(), deps.card.clone());
+    registry.handle(SKINS_LIBRARY, move |_: ppo_ipc::Empty| {
+        let (l, u, card) = (l.clone(), u.clone(), card());
+        async move {
+            with_library(&l, &u, move |lib| {
+                // Once the card (or the disc) is there, skins added before it are checked again.
+                if let Err(e) = lib.recheck(Some(Path::new(&card))) {
+                    LOG.warn(format!("Skins not checked again: {e}"));
+                }
+                if let Err(e) = lib.drop_unplaced(Path::new(&card)) {
+                    LOG.warn(format!("Room for the skins not checked: {e}"));
+                }
+                Ok(skins_json(lib, &card))
+            })
+            .await
+        }
+    });
+
+    let (l, u, card) = (lock.clone(), user_data.clone(), deps.card.clone());
+    registry.handle(SKINS_LIBRARY_ENABLE, move |EnablePayload { sha256, on }| {
+        let (l, u, card) = (l.clone(), u.clone(), card());
+        async move {
+            with_library(&l, &u, move |lib| {
+                let extra = lib.get(&sha256).is_some_and(|s| s.enabled && !s.replaces.contains_key(PPLUS));
+                if on && !extra && lib.extra_room(Path::new(&card)).get(&sha256) == Some(&0) {
+                    return Err("There is no room for more skins of this fighter.".into());
+                }
+                lib.set_enabled(&sha256, on)?;
+                Ok(skins_json(lib, &card))
+            })
+            .await
+        }
+    });
+
+    let builds = deps.builds.clone();
+    registry.handle(SKINS_BUILDS, move |_: ppo_ipc::Empty| {
+        let builds = builds();
+        async move { Ok(json!({ "builds": builds.iter().map(|b| json!({ "id": b.id, "name": b.name, "without": missing_from(&b.id) })).collect::<Vec<_>>() })) }
+    });
+
+    let build_of = {
+        let builds = deps.builds.clone();
+        move |id: &str| builds().into_iter().find(|b| b.id == id && b.id != PPLUS).ok_or_else(|| IpcError::new("This game is not installed."))
+    };
+    let (u, of) = (user_data.clone(), build_of.clone());
+    registry.handle(SKINS_BUILD_ONLINE, move |BuildPayload { build }| {
+        let (u, build) = (u.clone(), of(&build));
+        async move {
+            let build = build?;
+            // (Without the library's turn: it only reads, and a switch isn't kept waiting.)
+            tokio::task::spawn_blocking(move || {
+                let lib = Library::open(&u);
+                let slots = slots_in(&lib, &build, disc_of_settings().as_ref())?;
+                let places: BTreeMap<&String, usize> = slots.iter().map(|(sha, of)| (sha, of.len())).collect();
+                Ok(json!({ "online": online_in(&lib, &build.id, &slots), "places": places }))
+            })
+            .await
+            .map_err(|e| IpcError::new(e.to_string()))?
+            .map_err(|e: String| IpcError::new(e))
+        }
+    });
+
+    let stock = Arc::new(StockPictures::default());
+    let (l, u, of, card, st) = (lock.clone(), user_data.clone(), build_of.clone(), deps.card.clone(), stock.clone());
+    registry.handle(SKINS_REPLACE_SLOTS, move |ReplaceSlotsPayload { sha256, build }| {
+        let pplus = build == PPLUS;
+        let (l, u, build, card, st) = (l.clone(), u.clone(), of(&build), card(), st.clone());
+        async move {
+            if pplus {
+                let slots = with_library(&l, &u, move |lib| pplus_slots(lib, Path::new(&card), &st, &sha256)).await?;
+                return Ok(json!({ "slots": slots }));
+            }
+            let build = build?;
+            let slots = with_library(&l, &u, move |lib| replace_slots(lib, &build, &sha256)).await?.0;
+            Ok(json!({ "slots": slots }))
+        }
+    });
+
+    let (l, u, of, card) = (lock.clone(), user_data.clone(), build_of.clone(), deps.card.clone());
+    registry.handle(SKINS_TURN, move |TurnPayload { shas, build, on }| {
+        let pplus = build == PPLUS;
+        let (l, u, build, card) = (l.clone(), u.clone(), of(&build), card());
+        async move {
+            if pplus {
+                return with_library(&l, &u, move |lib| {
+                    for sha in &shas {
+                        if !on || lib.extra_room(Path::new(&card)).get(sha) != Some(&0) {
+                            lib.set_enabled(sha, on)?;
+                        }
+                    }
+                    Ok(skins_json(lib, &card))
+                })
+                .await;
+            }
+            let build = build?;
+            with_library(&l, &u, move |lib| {
+                if on {
+                    let slots = slots_in(lib, &build, disc_of_settings().as_ref())?;
+                    turn_on(lib, &build.id, &slots, &shas)?;
+                } else {
+                    shas.iter().try_for_each(|sha| lib.set_replace(sha, &build.id, None))?;
+                }
+                Ok(skins_json(lib, &card))
+            })
+            .await
+        }
+    });
+
+    let (l, u, of, card) = (lock.clone(), user_data.clone(), build_of, deps.card.clone());
+    registry.handle(SKINS_REPLACE, move |ReplacePayload { sha256, build, on, no }| {
+        let pplus = build == PPLUS;
+        let (l, u, build, card) = (l.clone(), u.clone(), of(&build), card());
+        async move {
+            if let (true, true, Some(no)) = (pplus, on, no) {
+                return with_library(&l, &u, move |lib| {
+                    if !may_replace(lib, Path::new(&card), &sha256, no)? {
+                        return Err("Can't be used with this fighter.".into());
+                    }
+                    lib.set_replace(&sha256, PPLUS, Some(no))?;
+                    Ok(skins_json(lib, &card))
+                })
+                .await;
+            }
+            let build = build?;
+            with_library(&l, &u, move |lib| {
+                let no = if on {
+                    let (slots, named) = replace_slots(lib, &build, &sha256)?;
+                    let fighter = lib.get(&sha256).map_or(0, |s| s.fighter);
+                    let pick = match no {
+                        Some(no) => slots.iter().find(|s| s.no == no).map(|s| s.no),
+                        None => default_slot(&slots, named, &lib.replaced(&build.id, fighter, &sha256)),
+                    };
+                    Some(pick.ok_or("Can't be used with this fighter.")?)
+                } else {
+                    None
+                };
+                lib.set_replace(&sha256, &build.id, no)?;
+                Ok(skins_json(lib, &card))
+            })
+            .await
+        }
+    });
+
+    let (l, u, t, user, card) = (lock.clone(), user_data.clone(), thumbs.clone(), deps.netplay_user.clone(), deps.card.clone());
+    registry.handle(SKINS_LIBRARY_REMOVE, move |ShaPayload { sha256 }| {
+        let (l, u, t, user, card) = (l.clone(), u.clone(), t.clone(), user(), card());
+        async move {
+            t.forget(&sha256);
+            with_library(&l, &u, move |lib| {
+                lib.remove(&sha256)?;
+                texture_skins::prune(&user, lib);
+                Ok(skins_json(lib, &card))
+            })
+            .await
+        }
+    });
+
+    let checked = Arc::new(Checked::new(&deps.website, &user_data));
+    registry.handle(SKINS_LISTING, move |ListingPayload { kind, search, page, sort }| {
+        let checked = checked.clone();
+        async move {
+            let fighter = match kind {
+                Some(k) => Some(u32::from(by_kind(k).ok_or_else(|| IpcError::new("Unknown fighter"))?.cosmetic)),
+                None => None,
+            };
+            let mut page = Gamebanana.list(fighter, search.as_deref().unwrap_or(""), page, sort).await.map_err(IpcError::new)?;
+            page.checked = checked.mark(&mut page.items, &Gamebanana).await;
+            Ok(json!({ "page": page }))
+        }
+    });
+
+    registry.handle(SKINS_ABOUT_MOD, |AboutPayload { id }| async move {
+        let id = id.parse().map_err(|_| IpcError::new("Not a GameBanana mod"))?;
+        Ok(json!({ "about": gamebanana_about(id).await.map_err(IpcError::new)? }))
+    });
+
+    let (u, card, e) = (user_data.clone(), deps.card.clone(), events.clone());
+    registry.handle(SKINS_LISTING_LOOK, move |p: InstallPayload| {
+        let (u, card, e) = (u.clone(), card(), e.clone());
+        async move {
+            let (key, lib, result) = look_at(&e, &u, card, &p).await?;
+            LOG.info(format!("Looked at {key}: {} skins ({} refused)", result.added.len(), result.refused.len()));
+            for r in &result.refused {
+                if let ImportRefusal::NotACostume { path, detail } = r {
+                    LOG.info(format!("Refused {path}: {detail}"));
+                }
+            }
+            Ok(json!({ "key": key, "folder": lib.files().to_string_lossy(), "result": result }))
+        }
+    });
+
+    let (l, u, card, e, t) = (lock.clone(), user_data.clone(), deps.card.clone(), events.clone(), thumbs.clone());
+    registry.handle(SKINS_LISTING_INSTALL, move |p: InstallPayload| {
+        let (l, u, card, e, t) = (l.clone(), u.clone(), card(), e.clone(), t.clone());
+        async move {
+            let (key, from, mut result) = look_at(&e, &u, card, &p).await?;
+            result.added = with_library(&l, &u, move |lib| lib.take(&from, p.shas.as_deref())).await?;
+            LOG.info(format!("Installed {key}: {} skins ({} refused)", result.added.len(), result.refused.len()));
+            t.added(&result);
+            Ok(json!({ "result": result }))
+        }
+    });
+
+    let (l, u, card) = (lock.clone(), user_data.clone(), deps.card.clone());
+    registry.handle(SKINS_PICTURE_SET, move |PicturePayload { sha256, kind, path }| {
+        let (l, u, card) = (l.clone(), u.clone(), card());
+        async move {
+            with_library(&l, &u, move |lib| {
+                let file = std::fs::read(path.unwrap_or_default()).map_err(|e| format!("Could not read the picture: {e}"))?;
+                lib.set_picture(&sha256, &kind, &picture_of(&file, &kind)?)?;
+                Ok(skins_json(lib, &card))
+            })
+            .await
+        }
+    });
+
+    let (l, u, card) = (lock.clone(), user_data.clone(), deps.card.clone());
+    registry.handle(SKINS_PICTURE_RESET, move |PicturePayload { sha256, kind, .. }| {
+        let (l, u, card) = (l.clone(), u.clone(), card());
+        async move {
+            with_library(&l, &u, move |lib| {
+                lib.reset_picture(&sha256, &kind)?;
+                Ok(skins_json(lib, &card))
+            })
+            .await
+        }
+    });
+
+    let t = thumbs.clone();
+    registry.handle(SKINS_PICTURES_MAKE, move |MakePayload { wanted: asked }| {
+        let shas: Vec<String> = asked.iter().map(|a| a.sha256.clone()).collect();
+        let mut all = wanted.lock().unwrap_or_else(|e| e.into_inner());
+        for Asked { sha256, kinds } in asked {
+            all.entry(sha256).or_default().extend(kinds);
+        }
+        drop(all);
+        t.photograph(&shas);
+        async move { Ok(ppo_ipc::Success::OK) }
+    });
+
+    let t = thumbs.clone();
+    registry.handle(SKINS_THUMBS, move |ThumbsPayload { shas }| {
+        let t = t.clone();
+        async move {
+            let made = t.request(&shas);
+            let urls: serde_json::Map<String, Value> = made.into_iter().map(|(sha, png)| (sha, json!(png_url(&png)))).collect();
+            Ok(json!({ "thumbs": urls }))
+        }
+    });
+
+    let (u, card) = (user_data.clone(), deps.card.clone());
+    registry.handle(SKINS_LIBRARY_PICTURES, move |PicturesPayload { shas, looked }| {
+        let (u, card, stock) = (u.clone(), card(), stock.clone());
+        async move {
+            let pictures = tokio::task::spawn_blocking(move || {
+                let lib = Library::open(&looked.map_or(u.clone(), |key| looked::dir_of(&u, &key)));
+                let skins: Vec<LibrarySkin> = shas.iter().filter_map(|s| lib.get(s).cloned()).collect();
+                pictures_json(&lib, &skins, &stock, Path::new(&card))
+            })
+            .await
+            .map_err(|e| IpcError::new(e.to_string()))?;
+            Ok(json!({ "pictures": pictures }))
+        }
+    });
+
+    let (l, u, t, user, card) = (lock.clone(), user_data.clone(), thumbs.clone(), deps.netplay_user.clone(), deps.card.clone());
+    registry.handle(SKINS_LIBRARY_CLEAR, move |ThumbsPayload { shas }| {
+        let (l, u, t, user, card) = (l.clone(), u.clone(), t.clone(), user(), card());
+        async move {
+            for sha in &shas {
+                t.forget(sha);
+            }
+            with_library(&l, &u, move |lib| {
+                lib.remove_all(&shas)?;
+                texture_skins::prune(&user, lib);
+                Ok(skins_json(lib, &card))
+            })
+            .await
+        }
+    });
+
+    let u = user_data.clone();
+    registry.handle(SKINS_DISK, move |_: ppo_ipc::Empty| {
+        let u = u.clone();
+        async move {
+            let (skins, cache) = tokio::task::spawn_blocking(move || {
+                let size = |dir: PathBuf| crate::texture_packs::measure(&dir).1;
+                let skins = u.join("skins");
+                (size(skins.join("library")), size(skins.join("thumbs")) + size(looked::looked_dir(&u)))
+            })
+            .await
+            .map_err(|e| IpcError::new(e.to_string()))?;
+            Ok(json!({ "skins": skins, "cache": cache }))
+        }
+    });
+
+    let (l, u, t) = (lock.clone(), user_data.clone(), thumbs.clone());
+    registry.handle(SKINS_CLEAR_CACHE, move |_: ppo_ipc::Empty| {
+        let (l, u, t) = (l.clone(), u.clone(), t.clone());
+        async move {
+            let (_turn, _looks) = (l.lock().await, LOOKS.lock().await);
+            t.clear();
+            let _ = tokio::fs::remove_dir_all(looked::looked_dir(&u)).await;
+            Ok(ppo_ipc::Success::OK)
+        }
+    });
+
+    Shelf { lock, user_data, card: deps.card, thumbs }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_goes_from_the_download_to_the_checks_and_never_back() {
+        let sent = Arc::new(ppo_ipc::RecordedEvents::default());
+        let p: InstallPayload = serde_json::from_value(json!({ "id": "5", "name": "Mario" })).unwrap();
+        let tell = Telling::new(&Events::new(sent.clone()), &p);
+        tell.downloaded(10, 0); // A host that doesn't say how much there is.
+        tell.downloaded(500, 1000);
+        tell.downloaded(501, 1000); // (The same percent.)
+        tell.downloaded(1000, 1000);
+        tell.checked(2, 2);
+        tell.checked(1, 2);
+        let told: Vec<Value> = sent.take().into_iter().map(|(channel, v)| {
+            assert_eq!((channel.as_str(), &v["source"], &v["id"]), (SKINS_LISTING_PROGRESS, &json!("gamebanana"), &json!("5")));
+            v["progress"].clone()
+        }).collect();
+        assert_eq!(told, [json!(0.35), json!(0.7), json!(1.0)]);
+    }
+
+    /// A frame of the live view: a fighter on the key colour.
+    fn photo() -> crate::extra_slots::Image {
+        let (w, h) = (320, 240);
+        let inside = |i: u32| (130..190).contains(&(i % w)) && (60..180).contains(&(i / w));
+        let rgba = (0..w * h).flat_map(|i| if inside(i) { [20, 200, 40, 255] } else { [crate::thumbnails::KEY[0], crate::thumbnails::KEY[1], crate::thumbnails::KEY[2], 255] });
+        crate::extra_slots::Image { width: w, height: h, rgba: rgba.collect() }
+    }
+
+    #[tokio::test]
+    async fn a_photographed_skin_gets_the_pictures_asked_for_and_the_page_is_told() {
+        let dir = crate::online::testing::temp_dir("photos-taken");
+        let sha = "a".repeat(64);
+        ppo_common::fs_stat::create_dir_all(dir.join("skins").join("library")).unwrap();
+        let skin = json!({
+            "sha256": sha, "size": 1, "build": "pplus", "fighter": 11, "kind": 11, "baseSlot": 0, "enabled": true, "name": "Sans",
+            "source": { "kind": "file" }, "addedAt": 1, "checks": { "bones": "same", "unpacked": 1, "fits": true },
+        });
+        std::fs::write(dir.join("skins").join("library.json"), json!({ "v": 1, "skins": [skin] }).to_string()).unwrap();
+        let sent = ppo_ipc::RecordedEvents::new();
+        let (wanted, lock) = (Wanted::default(), Lock::default());
+        let taken = photos_taken(&wanted, &lock, &dir, &Events::new(sent.clone()));
+        let told = |sent: Arc<ppo_ipc::RecordedEvents>| async move {
+            for _ in 0..500 {
+                let got = sent.take();
+                if !got.is_empty() {
+                    return got;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            panic!("the page was told nothing");
+        };
+
+        wanted.lock().unwrap().insert(sha.clone(), ["bp", "stc"].map(String::from).into());
+        taken(sha.clone(), Some(Photos { body: vec![photo()], head: vec![] }));
+        assert_eq!(told(sent.clone()).await, [(SKINS_PICTURES_MADE.to_owned(), json!({ "sha256": sha, "made": true }))]);
+        let skin = open_library(&dir).get(&sha).unwrap().clone();
+        assert_eq!((skin.has_csp, skin.has_stc, skin.has_bp, skin.custom.len()), (false, true, true, 2));
+
+        taken(sha.clone(), None);
+        assert_eq!(told(sent).await[0].1["made"], json!(false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_entry_has_one_turn_at_a_time() {
+        let (a, b) = (turn_of("gamebanana-5"), turn_of("gamebanana-5"));
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(!Arc::ptr_eq(&a, &turn_of("gamebanana-6")));
+        let _held = a.try_lock().unwrap();
+        assert!(b.try_lock().is_err());
+    }
+
+    /// A Project+ card with Mario's costumes 00 and 06 (another skeleton) and Game & Watch's 0, 1 and 20.
+    fn card(dir: &Path) -> PathBuf {
+        use crate::stock::tests::stock_file;
+        use ppo_brawl_assets::testing::fat_image::{make_empty_fat32_image, EmptyFat32};
+        let card = dir.join("sd.raw");
+        make_empty_fat32_image(&card, EmptyFat32::default()).unwrap();
+        let mut vol = Fat32Volume::open_with(&card, true).unwrap();
+        let masq = |list: &[u8]| {
+            let mut m = [list, &[0x0c, 0]].concat();
+            m.resize(102, 0);
+            m
+        };
+        let image = |c: u8| crate::extra_slots::Image { width: 32, height: 32, rgba: [c, 0, 0, 255].repeat(32 * 32) };
+        let textures = |names: &[&str]| {
+            let of = |n: &&str| crate::brres_edit::NewTexture { name: n.to_string(), source: image(0).pixels(32, 32) };
+            crate::brres_edit::new_brres(&names.iter().map(of).collect::<Vec<_>>()).unwrap()
+        };
+        for (path, data) in [
+            ("pf/info/costumeslots/00.masq", masq(&[0, 0, 9, 6])),
+            ("pf/fighter/mario/FitMario00.pac", stock_file(0)),
+            ("pf/fighter/mario/FitMario06.pac", stock_file(1)),
+            ("pf/info/costumeslots/18.masq", masq(&[0, 0, 1, 1, 2, 20])),
+            ("pf/fighter/gamewatch/FitGameWatch00.pac", stock_file(0)),
+            ("pf/fighter/gamewatch/FitGameWatch01.pac", stock_file(0)),
+            ("pf/menu/common/char_bust_tex/MenSelchrFaceB000.brres", textures(&["MenSelchrFaceB.001", "MenSelchrFaceB.002"])),
+            ("pf/menu/common/StockFaceTex.brres", textures(&["InfStc.0001", "InfStc.0002"])),
+            ("pf/info/portrite/InfFace0002.brres", textures(&["InfFace.0002"])),
+        ] {
+            vol.write_file(&format!("/Project+/{path}"), &data).unwrap();
+        }
+        vol.close().unwrap();
+        card
+    }
+
+    fn library(dir: &Path, card: &Path, file: &str, count: u8) -> (Library, Vec<String>) {
+        let mut lib = Library::open(dir);
+        let mut shas = Vec::new();
+        for i in 1..=count {
+            let found = find_skins(vec![ArchiveFile { path: format!("{file}.pac"), data: crate::stock::tests::skin_file(0, i) }]);
+            shas.extend(lib.add(found, Some(card), SkinSource::File, "Skin").unwrap().added.into_iter().map(|s| s.sha256));
+        }
+        (lib, shas)
+    }
+
+    #[test]
+    fn game_and_watch_has_room_for_two_and_a_third_takes_a_costumes_place() {
+        let dir = crate::online::testing::temp_dir("room");
+        let card = card(&dir);
+        let (mut lib, shas) = library(&dir, &card, "FitGameWatch00", 3);
+        assert_eq!(shas.len(), 3);
+        let room = |lib: &Library| lib.extra_room(&card)[&shas[2]];
+        assert_eq!(room(&lib), 2);
+        lib.set_enabled(&shas[0], true).unwrap();
+        lib.set_enabled(&shas[1], true).unwrap();
+        assert_eq!(room(&lib), 0);
+        assert_eq!(skins_json(&lib, &card.to_string_lossy())["skins"][2]["room"], json!(0));
+        // His first two costumes share their file.
+        let of = PplusCostumes::read(&open_card(&card).unwrap(), 0x14).unwrap();
+        assert_eq!((of.css_slots(0), of.css_slots(1)), (vec![0, 1], vec![2]));
+        // One turned on all the same is off again: it isn't in the game. In a costume's place it is.
+        lib.set_enabled(&shas[2], true).unwrap();
+        assert_eq!(lib.drop_unplaced(&card).unwrap(), 1);
+        assert!(!lib.get(&shas[2]).unwrap().enabled);
+        lib.set_replace(&shas[2], PPLUS, Some(1)).unwrap();
+        assert_eq!(lib.drop_unplaced(&card).unwrap(), 0);
+        assert!(lib.get(&shas[2]).unwrap().enabled && room(&lib) == 0);
+        assert_eq!(lib.assign(&card).unwrap().1.len(), 2);
+        // An extra one put in a costume's place makes room; another skin there is off then.
+        lib.set_replace(&shas[0], PPLUS, Some(1)).unwrap();
+        assert_eq!(room(&lib), 1);
+        assert!(!lib.get(&shas[2]).unwrap().enabled);
+        lib.set_enabled(&shas[0], false).unwrap();
+        assert!(lib.replacing().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_skin_takes_the_place_of_a_project_plus_costume_with_its_pictures() {
+        use ppo_brawl_assets::formats::brres::parse_brres;
+        let dir = crate::online::testing::temp_dir("replace-pplus");
+        let card = card(&dir);
+        let (mut lib, shas) = library(&dir, &card, "FitMario00", 1);
+        let vol = open_card(&card).unwrap();
+        // Everyone in that costume has it here, so only one with the same skeleton can be replaced.
+        let slots = pplus_slots(&lib, &card, &StockPictures::default(), &shas[0]).unwrap();
+        let one = |i: usize| (slots[i]["no"].clone(), slots[i]["online"].clone(), slots[i]["css"].clone(), slots[i]["portraits"].as_array().unwrap().len());
+        assert_eq!([one(0), one(1)], [(json!(0), json!(true), json!([0]), 1), (json!(6), json!(false), json!([1]), 1)]);
+        assert!(may_replace(&lib, &card, &shas[0], 0).unwrap() && !may_replace(&lib, &card, &shas[0], 6).unwrap());
+        let replaced = |lib: &Library, vol: &Fat32Volume| {
+            let mut files = Vec::new();
+            replace_costumes(lib, vol, &mut files).unwrap();
+            files
+        };
+        lib.set_replace(&shas[0], PPLUS, Some(6)).unwrap();
+        assert!(replaced(&lib, &vol).is_empty());
+        lib.set_replace(&shas[0], PPLUS, Some(0)).unwrap();
+        let files = replaced(&lib, &vol);
+        assert!(files.len() == 1 && files[0].path == "/Project+/pf/fighter/mario/FitMario00.pac");
+        assert!(files[0].data == std::fs::read(lib.pac_path(&shas[0])).unwrap());
+        // Nor one another tool changed: the other players have Project+'s.
+        let mut w = Fat32Volume::open_with(&card, true).unwrap();
+        w.write_file(crate::stock::CODESET, b"x").unwrap();
+        w.close().unwrap();
+        let vol = open_card(&card).unwrap();
+        assert!(replaced(&lib, &vol).is_empty());
+
+        // Costume 06 is CSS slot 1: its portrait, stock icon and battle portrait, and nobody else's.
+        let red = crate::extra_slots::Image { width: 32, height: 32, rgba: [255, 0, 0, 255].repeat(32 * 32) };
+        let of = PplusCostumes::read(&vol, 0).unwrap();
+        let mut files = Vec::new();
+        let look = ReplacedLook { kind: 0, slots: of.css_slots(6), csp: Some(red.clone()), stc: Some(red.clone()), bp: Some(red) };
+        replace_pictures(&vol, PPLUS_ROOT, &mut files, &[look]).unwrap();
+        let tex = |data: &[u8], name: &str| parse_brres(data).unwrap().files.into_iter().find(|f| f.tag == "TEX0" && f.name == name).unwrap().data;
+        assert_eq!(files.len(), 3);
+        for f in &files {
+            let old = vol.read_file(&f.path).unwrap();
+            match f.path.rsplit('/').next().unwrap() {
+                "InfFace0002.brres" => assert_eq!(f.data.len(), old.len()),
+                "StockFaceTex.brres" => assert!(tex(&f.data, "InfStc.0001") == tex(&old, "InfStc.0001") && f.data.len() > old.len()),
+                _ => assert!(tex(&f.data, "MenSelchrFaceB.001") == tex(&old, "MenSelchrFaceB.001") && tex(&f.data, "MenSelchrFaceB.002") != tex(&old, "MenSelchrFaceB.002")),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_file_with_the_costume_is_installed() {
+        let best = |names: &[&str]| {
+            let files: Vec<ListingFile> = names
+                .iter()
+                .map(|n| ListingFile { id: 0, name: n.to_string(), size: 1, url: String::new(), readable: !n.ends_with(".txt"), md5: String::new() })
+                .collect();
+            best_file(&files).map(|f| f.name.clone())
+        };
+        assert_eq!(best(&["mario_vbrawl.zip", "mario.zip", "mario_projectm.zip"]).as_deref(), Some("mario_projectm.zip"));
+        assert_eq!(best(&["shellmet_mario_csproject.zip", "shellmet_mario.zip"]).as_deref(), Some("shellmet_mario.zip"));
+        assert_eq!(best(&["icemario_blue_dolphin.zip", "iceflowermariowii.zip"]).as_deref(), Some("iceflowermariowii.zip"));
+        assert_eq!(best(&["notes.txt"]), None);
+    }
+}

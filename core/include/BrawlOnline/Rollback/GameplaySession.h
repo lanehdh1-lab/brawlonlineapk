@@ -458,6 +458,8 @@ struct LinkRoundTrip
   u32 samples = 0;
 };
 LinkRoundTrip GetLinkRoundTrip();
+// Another player has answered one of this session's pings: the link works both ways. No lock.
+bool PeerAnswered();
 
 // A player's cursor on an online stage select (the game's LOCAL ownCursor, PPOM v10; Sarah's
 // board, 2026-10-29: the players see each other's cursors where several are on it at once: a room
@@ -595,6 +597,11 @@ struct GameResult
   u32 frames = 0;  // game frames the match ran
   // Desync: the session's last one allowed (SetDesyncLimit): not played again, the set is over.
   bool cancelled = false;
+  // A stock match's time-out under a ledge grab limit (MatchRules::ledge_grab_limit): the limit,
+  // each port's ledge grabs (the game's count) and the ports over it (bits). 0 limit otherwise.
+  u8 ledge_grab_limit = 0;
+  std::array<u32, MAX_LOBBY_PLAYERS> ledge_grabs{};
+  u8 ledge_grab_over = 0;
 };
 // Called on the CPU thread for every such game; must not block. nullptr removes it.
 void SetGameResultCallback(std::function<void(const GameResult&)> callback);
@@ -672,10 +679,30 @@ LinkHealth GetLinkHealth();
 // `room_watch`: a room's game watched from the room CSS (Online/RoomWatch.h): GameBridge keeps the
 // room in LOCAL and SESSION and marks the replay's SESSION RF_WATCH instead of asking the game for a
 // playback; it is a live playback otherwise.
+// `preview`: a match the launcher made up (a skin preview: one fighter walking, docs/design/skins.md),
+// never a recording. Its setup needs only the SESSION, ports and frames: no setup key, sync block
+// or task lists are compared or applied (the game plays its own boot's state), and no frame's
+// checksum is compared. Only the launcher's comm file asks for it, never a replay file.
+// `preview_loop` (a preview only; -1: none): the Skins tab's live view (docs/design/skins.md §3.5).
+// Past its last frame the file's inputs go on again from its frame `preview_loop` (a frame index,
+// 0 the file's first), so the match never ends; no keyframes are taken (it is never sought).
 constexpr size_t LIVE_JOIN_CATCH_UP_FRAMES = 20 * 60;
 std::optional<std::string> ArmPlayback(std::shared_ptr<const Replay::File> file, bool play_anyway,
                                        bool hold_at_end = false, bool live = false,
-                                       bool catch_up = false, bool room_watch = false);
+                                       bool catch_up = false, bool room_watch = false,
+                                       bool preview = false, s64 preview_loop = -1);
+// A preview playing (ArmPlayback's `preview`): port `port`'s fighter becomes `kind` in costume
+// `costume` (gmCharacterKind, the CSS's costume index). Written into the match's setup
+// (gmGlobalModeMelee's player `port`) at the next loop top; the game itself then takes the fighter
+// out and puts the new one in where the match started it (about 25 frames; P+'s debug "On the
+// Fly Character Switcher" writes the same bytes).
+void SetPreviewFighter(int port, u8 kind, u8 costume);
+// A live preview's P1 stands where the match put it instead of walking (a skin thumbnail).
+void SetPreviewStill(bool still);
+// A live preview (ArmPlayback's `preview_loop`) has reached its first shown frame: the frames
+// before it ran unseen and unthrottled, and from it the match runs at the console's speed. Its
+// picture starts from here (the countdown and the fighters' entrance are never shown).
+bool PreviewShown();
 // A live playback's file as read again: its frames past those already known are added, and its
 // ENDG once there. `hold_at_end` replaces the armed value (a set's next game arrived: the game
 // ends its match and the next one plays). `cut`: the stream says the rest of the game won't come

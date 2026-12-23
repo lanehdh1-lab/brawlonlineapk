@@ -14,7 +14,9 @@
       "@brawl_assets/*": ["brawl_assets/*"],
       "@game_assets/*": ["game_assets/*"],
       "@social/*": ["social/*"],
-      "@spectate/*": ["spectate/*"]
+      "@spectate/*": ["spectate/*"],
+      "@music/*": ["music/*"],
+      "@skins/*": ["skins/*"]
     },
     "baseUrl": "./src",
     "outDir": "release/app/dist",

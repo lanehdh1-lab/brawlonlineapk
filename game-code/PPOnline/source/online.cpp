@@ -28,8 +28,10 @@
 #include "online_menu.h"
 #include "netmenu.h"
 #include "ppom.h"
+#include "random_filter.h"
 #include "sss_cursors.h"
 #include "sss_strike_hint.h"
+#include "skins.h"
 #include "sss_portraits.h"
 #include "stage_legal.h"
 
@@ -185,6 +187,7 @@ namespace Online {
         useOwnTracklists();
         Build::soloPokemonModules();
         Build::publish();
+        RandomFilter::tick();
         OnlineMenu::tick();
         StageLegal::tick();
         SssPortraits::tick();
@@ -317,8 +320,10 @@ namespace Online {
         api->syReplaceFunc(0x8021A558, reinterpret_cast<void*>(hkWpadControlMotor), (void**)&s_origWpadControlMotor);
         NetMenu::install(api);
         OnlineMenu::install(api);
+        RandomFilter::install(api);
         StageLegal::install(api);
         SssPortraits::install(api);
+        Skins::install(api);
         AnyoneMenu::install(api);
         BootMenu::install(api);
         LocalAspect::install(api);

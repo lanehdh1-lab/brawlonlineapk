@@ -38,6 +38,8 @@ ppo-dolphin-install = { path = "../crates/dolphin_install" }
 ppo-dolphin-mods = { path = "../crates/dolphin_mods" }
 ppo-dolphin-games = { path = "../crates/dolphin_games" }
 ppo-project-punch = { path = "../crates/project_punch" }
+ppo-skins = { path = "../crates/skins" }
+ppo-music = { path = "../crates/music" }
 ppo-emissary = { path = "../crates/emissary" }
 ppo-game-assets = { path = "../crates/game_assets" }
 # Random bytes for the update engine (the version ppo-main uses).
@@ -68,6 +70,8 @@ snap = "1"
 # The web view's own settings and events, which Tauri does not pass on (src/webview_windows.rs).
 # The versions are the ones tauri's own web view layer (wry) uses.
 [target.'cfg(windows)'.dependencies]
+# The GameCube adapter (Wii U mode, 057e:0337), read for the launcher's controller mode (src/gamecube_adapter.rs).
+nusb = "0.1"
 webview2-com = "0.39"
 windows-version = "0.1"
 # For `#[implement]` (src/file_drag.rs), which names this crate.

@@ -167,8 +167,10 @@ launcher never starts a mod in one (section 4).
 ```
 
 - The first entry is the default, P+. No `game` (every build before the field) is P+, and so is
-  any codeset in P+'s folder: players' own P+ codesets played before this, at their own risk, and
-  still do. Nothing changes for P+.
+  any codeset in P+'s folder: the server does not look at which. The launcher does (since
+  2026-12-23): Play refuses a P+ card whose `NETPLAY.GCT` or `NETBOOST.GCT` is not the pinned
+  release's ("This is not the correct P+ build", `dolphin_install/src/pplus_builds.rs`), so a
+  community build of P+ in P+'s folder no longer meets P+ players. Files under `pf/` are not checked.
 - A mod must be listed with the exact hash of its release (`codes`: one per boot file, the Netplay
   and the Offline Launcher's). Anything else is refused at `hello` and at a ticket: "This version
   of Cobalt can't play online here yet." A new release of a mod plays once its entry is added, as
@@ -662,6 +664,15 @@ waits for good: Cobalt X 1.35.2's Zero has `FitZeroAltZ.pac` and Etc files 00-16
 a Ranked game froze before GO on both machines once Zero's player held Z on the lock-in. `altEtcFix` gives the copy
 the fighter's first Etc file under the missing name. Nothing for a fighter with one `Fit<Name>Etc.pac` for every
 costume, or without the alt costume. Of Cobalt X 1.35.2's fighters only Zero needs it.
+
+**Break the Targets without a list per fighter** (`dolphin_mods/src/target_stages.rs`, bug reports #672, #937 and
+#938). `StageFiles.asm` reads a stage's list from `stageslot/<kind>.asl`, but for Break the Targets (kind 0x38) from
+`stageslot/tBreak/<Fighter>.asl`, and never checks the read. vBrawl runs that code and has only `38.asl`: the last
+stage's param is read as the list, with a count of 0, so a loop runs 2^32 times (a freeze of 10 s and more on Dolphin,
+a crash on EmissaryRecomp), then the last stage loads again without targets. `target_stage_fix` gives the copy
+`38.asl` under the name of each fighter without a list: Brawl's, and the card's own (`fighter/<name>/Fit<Name>.pac`).
+Only for a card whose codes read those lists: vBrawl (all of them) and Cobalt X (its newcomers). P+ has them all;
+REX's codes do not read them. Other Games' offline boot keeps these files too.
 
 With Settings > Game > "Play Project+ with: EmissaryRecomp", Cobalt, Project+ Ex and REX play in
 the recomp instead, as Play does (`_launchEmissary`): the same card copy as its `sd.raw`, the

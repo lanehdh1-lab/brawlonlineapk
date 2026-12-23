@@ -1,0 +1,45 @@
+[package]
+name = "ppo-skins"
+description = "The Skins tab (docs/design/skins.md): a fighter's costumes previewed by the game itself in the render Dolphin, a costume file tried through a card overlay, and the Project+ HD textures in one click"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ppo-core.workspace = true
+ppo-ipc.workspace = true
+ppo-common = { path = "../common" }
+# fat32_writer: Masquerade's lists read, the tried costume written into an overlay.
+ppo-brawl-assets = { path = "../brawl_assets" }
+# RenderDolphin, CardOverlay, ReplayPlaybackStatus.
+ppo-dolphin-base = { path = "../dolphin_base" }
+# remote_zip: the HD pack's textures read out of the GitHub release; AbortController.
+ppo-dolphin-install = { path = "../dolphin_install" }
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+sha2 = "0.11"
+# Skins' own portraits and stock icons (PNG of any kind), the thumbnails written.
+png = "0.18"
+# Texture packs' .dds pictures (BC1 to BC7), and the hashes in their files' names.
+bcdec_rs = "0.2"
+twox-hash = { version = "2", default-features = false, features = ["xxhash64"] }
+# The live view's JPEG frames, keyed into thumbnails (as the app reads JPEG).
+mozjpeg = { version = "0.10", default-features = false }
+# Thumbnails to the page as data: URLs.
+base64 = "0.22"
+flate2 = { version = "1", features = ["zlib-rs"] }
+crc32fast = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+# The checks of a costume file: what the game's memory holds, bounds, the skeleton.
+skin_check = { path = "../skin_check" }
+# Mods' archives (zip, RAR, 7z), their sources, the report of a check.
+ppo-mod-pack = { path = "../mod_pack" }
+
+[dev-dependencies]
+# examples/check_mods.rs: GameBanana says each file's MD5.
+md-5 = "0.11"
+skin_check = { path = "../skin_check", features = ["fixtures"] }
+tokio = { workspace = true, features = ["test-util"] }

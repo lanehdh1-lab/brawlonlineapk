@@ -16,6 +16,8 @@ add_dolphin_test(ESFormatsTest IOS/ES/FormatsTest.cpp)
 
 add_dolphin_test(FileSystemTest IOS/FS/FileSystemTest.cpp)
 
+add_dolphin_test(SDCardOverlayTest IOS/SDCardOverlayTest.cpp)
+
 add_dolphin_test(SkylandersTest IOS/USB/SkylandersTest.cpp)
 
 if(_M_X86_64)
@@ -107,6 +109,8 @@ add_dolphin_test(JobPoolTest Rollback/JobPoolTest.cpp)
 add_dolphin_test(MachineCodesTest Rollback/MachineCodesTest.cpp)
 # Replay files (Core/Rollback/ReplayFile): round trip, cut and damaged files, hostile sizes.
 add_dolphin_test(ReplayFileTest Rollback/ReplayFileTest.cpp)
+# What a gameplay rollback must not put back beside the region set's ranges (GameplayRollback).
+add_dolphin_test(RegionSetTest Rollback/RegionSetTest.cpp)
 # Spectating: the uploader's pacing, backoff and roles (Core/Online/Spectate).
 add_dolphin_test(SpectateTest Online/SpectateTest.cpp)
 # 3-4 player matches: teams and who picks the next stage (Core/Online/GameSetup).
@@ -125,6 +129,8 @@ add_dolphin_test(MatchQoSTest Online/MatchQoSTest.cpp)
 add_dolphin_test(MatchRulesTest Online/MatchRulesTest.cpp)
 add_dolphin_test(GameBuildTest Online/GameBuildTest.cpp)
 add_dolphin_test(SpecialAssetsTest Online/SpecialAssetsTest.cpp)
+# Who sends first when a P2P connect is tried again (BrawlOnline/Online/ConnectOrder).
+add_dolphin_test(ConnectOrderTest Online/ConnectOrderTest.cpp)
 # Sets: the stage steps of a set's format (Core/Online/SetFormat).
 add_dolphin_test(SetFormatTest Online/SetFormatTest.cpp)
 # Chat: the text cleaner, the crypto, and the chat state against hostile messages (Core/Online/Chat*),

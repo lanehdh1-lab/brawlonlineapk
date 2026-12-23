@@ -1,4 +1,5 @@
 import AlbumOutlinedIcon from "@mui/icons-material/AlbumOutlined";
+import CheckroomOutlinedIcon from "@mui/icons-material/CheckroomOutlined";
 import HistoryIcon from "@mui/icons-material/History";
 import LeaderboardOutlinedIcon from "@mui/icons-material/LeaderboardOutlined";
 import LiveTvIcon from "@mui/icons-material/LiveTv";
@@ -22,6 +23,7 @@ import { ModsTab } from "@/pages/home/mods/mods_tab";
 import { Spectate } from "@/pages/home/spectate/spectate";
 import { LeaderboardPage } from "@/pages/leaderboard/leaderboard_page";
 import { NotFoundPage } from "@/pages/not_found/not_found_page";
+import { HomeLaunchButton } from "@/pages/play/launch_button";
 import { PlayPage } from "@/pages/play/play_page";
 import { createQuickStartPage } from "@/pages/quick_start/create";
 import { useQuickStartStore } from "@/pages/quick_start/use_quick_start";
@@ -29,14 +31,18 @@ import { createReplaysPage } from "@/pages/replays/create";
 import { useHighlightNavigation } from "@/pages/replays/replay_file_stats/highlights/highlight_playlist";
 import { RulesetsPage } from "@/pages/rulesets/rulesets_page";
 import { createSettingsPage } from "@/pages/settings/create";
+import { SkinsPage } from "@/pages/skins/skins_page";
 import { createServiceProvider } from "@/services";
 import type { Services } from "@/services/types";
 
 import type { MainMenuItem } from "./app";
 import { App as AppImpl } from "./app";
+import { ControllerHost } from "./controller/controller_host";
 import { CreateAppMessages as Messages } from "./create.messages";
-import { OtherGamesBadge, SpectateBadge } from "./shell/nav_badges";
+import { BetaBadge, OtherGamesBadge, SpectateBadge } from "./shell/nav_badges";
 import { ShellMessages } from "./shell/shell.messages";
+
+const SkinsRoute = () => <SkinsPage launch={<HomeLaunchButton />} />;
 
 export function createApp({ services }: { services: Services }): {
   App: React.ComponentType;
@@ -86,6 +92,14 @@ export function createApp({ services }: { services: Services }): {
       title: () => Messages.rulesets(),
       Component: RulesetsPage,
       Icon: RuleOutlinedIcon,
+    },
+    {
+      // docs/design/skins.md: costume previews rendered by the game, the Project+ HD textures.
+      subpath: "skins",
+      title: () => Messages.skins(),
+      Component: SkinsRoute,
+      Icon: CheckroomOutlinedIcon,
+      Badge: BetaBadge,
     },
   ];
 
@@ -147,6 +161,8 @@ export function createApp({ services }: { services: Services }): {
         <ThemeColorPicker />
         {/* Settings > Changelog's popup. */}
         <LatestChangelogDialog />
+        {/* The menus moved with a controller, while the sidebar's button has it on. */}
+        <ControllerHost />
       </>
     );
   };

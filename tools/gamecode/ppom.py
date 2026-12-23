@@ -845,3 +845,30 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# SKINS (game-code ppom.h Skins): the player's own skins in the match. The header names it at +0x20
+# (offset) / +0x22 (size), words that were reserved: 0 in a plugin from before.
+H_SKINS_OFF = 0x20
+
+
+def read_skins(c: HarnessClient, b: Block) -> dict | None:
+    """{"seq", "own_slot", "map": [(kind, slot, base_slot, shown online)], "pics_base",
+    "pics_want" [4], "pics_have" [4]}, or None when the plugin has no SKINS."""
+    off, size = struct.unpack(">HH", c.read_mem(b.addr + H_SKINS_OFF, 4))
+    if off < 0x24 or size < 0x244 or off + size > b.size:
+        return None
+    d = c.read_mem(b.addr + off, 0x244)
+    return {"seq": struct.unpack_from(">I", d, 0)[0], "own_slot": d[0x15],
+            "map": [struct.unpack_from(">BBB?4x", d, 0x20 + 8 * i) for i in range(min(d[0x16], 64))],
+            "pics_base": struct.unpack_from(">I", d, 0x220)[0],
+            "pics_want": list(struct.unpack_from(">4I", d, 0x224)),
+            "pics_have": list(struct.unpack_from(">4I", d, 0x234))}
+
+
+SKIN_PICS_OWN = 0x80000000
+
+
+def own_skin_hex(slot: int) -> str:
+    """The `$<hex>` part of an own skin's costume path (Fit<Name>$<hex>.pac), by its CSS slot."""
+    return f"E001{0xE000 | slot:04X}"

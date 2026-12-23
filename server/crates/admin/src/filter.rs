@@ -508,8 +508,9 @@ async fn corpus(pool: &PgPool) -> anyhow::Result<Vec<Entry>> {
         Option<String>,
     );
     let socials: Vec<Socials> = sqlx::query_as(
-        "SELECT u.connect_code, p.discord, p.twitter, p.twitch, p.youtube, p.tiktok, p.instagram
-           FROM profiles p JOIN users u USING (uid)",
+        "SELECT u.connect_code, COALESCE(l.username, p.discord), p.twitter, p.twitch, p.youtube, p.tiktok, p.instagram
+           FROM users u LEFT JOIN profiles p USING (uid) LEFT JOIN discord_links l USING (uid)
+          WHERE p.uid IS NOT NULL OR l.uid IS NOT NULL",
     )
     .fetch_all(pool)
     .await?;
@@ -530,6 +531,7 @@ async fn corpus(pool: &PgPool) -> anyhow::Result<Vec<Entry>> {
             "user.set_code" => (What::CodeStart, from.split_once('#').map_or(from.as_str(), |(p, _)| p)),
             "user.room-name" => (What::RoomName, from.as_str()),
             "chat.filtered" => (What::ChatMessage, from.as_str()),
+            "user.name-tag" => (What::NameTag, from.as_str()),
             _ => (What::DisplayName, from.as_str()),
         };
         if let Some(e) = put(&mut by_key, what, text, None) {

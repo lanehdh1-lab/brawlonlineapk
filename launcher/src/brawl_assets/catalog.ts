@@ -193,6 +193,21 @@ export const SOUND_ROLES: SoundRole[] = [
       "about 1.1 s): the sparkle when a fighter flies into the background, not the voice. Played for an invite.",
     candidates: soundBoth("snd_se_common_Damage_hoshikie"),
   },
+  {
+    role: "match-found",
+    description:
+      'The siren under Brawl\'s "Challenger Approaching" screen, snd_se_Dispay_challenger_siren in snd_group_menu ' +
+      "(ADPCM 16000 Hz, about 4.4 s; P+ keeps it as it is). Played when a search finds a match while the game " +
+      "isn't focused (bug report #950).",
+    candidates: soundBoth("snd_se_Dispay_challenger_siren"),
+  },
+  {
+    role: "room-joined",
+    description:
+      'Brawl\'s Wi-Fi "connected" jingle, snd_se_menu_wifi_connect_success in snd_group_menu (ADPCM 24000 Hz, about ' +
+      "0.8 s; P+ keeps it as it is). Played when a player joins the player's room while the game isn't focused.",
+    candidates: soundBoth("snd_se_menu_wifi_connect_success"),
+  },
 ];
 
 // ---------------------------------------------------------------------------------------------------------------

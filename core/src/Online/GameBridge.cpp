@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "BrawlOnline/Online/GameBridge.h"
+#include "BrawlOnline/Online/Skins.h"
 #include "BrawlOnline/Online/GameBuild.h"
 #include "BrawlOnline/Online/GameSwitchKept.h"
 #include "BrawlOnline/Online/SearchGames.h"
@@ -45,6 +46,7 @@
 #include "BrawlOnline/Online/Ranked.h"
 #include "BrawlOnline/Online/RecentCodes.h"
 #include "BrawlOnline/Online/Rooms.h"
+#include "BrawlOnline/Online/TagCheck.h"
 #include "Core/Online/SpecialAssets.h"
 #include "BrawlOnline/Online/User.h"
 #include "Core/PowerPC/MMU.h"
@@ -159,6 +161,18 @@ constexpr u32 L_POTATO = 0xF0;
 // before a match's rules (2026-12-10), 0x13C with the hand's rects on a room's own-placed cards
 // (2026-12-12). A group is written only into a LAYOUT that holds it.
 constexpr u32 H_LAYOUT_OFF = 0x1C, H_LAYOUT_SIZE = 0x1E;
+// SKINS (ppom.h Skins; the header words were reserved, 0 in a plugin without it): the player's own
+// skins in the match (Online/Skins.h). +0 a counter bumped with each write of the map, +0x15 the
+// game's own extra slot of its lock-in, +0x16 the map's entries, +0x20 the map (kind, slot, base
+// slot, flags, a reserved word); the rest is reserved.
+constexpr u32 H_SKINS_OFF = 0x20, H_SKINS_SIZE = 0x22;
+constexpr u32 SK_SEQ = 0x00, SK_COUNT = 0x16, SK_MAP = 0x20, SK_ENTRY = 8, SK_MAP_SIZE = 64;
+constexpr u32 SKINS_SIZE = SK_MAP + SK_ENTRY * SK_MAP_SIZE;  // 0x220
+// SKINS' pictures (a plugin with them has the larger section): picsBase (the plugin's: where its
+// four 64 KB buffers are, 0 none this boot), picsWant[4] (the plugin's: each port's skin key,
+// Online::Skins::PicturesFor), picsHave[4] (ours: the key whose pictures are in that port's buffer).
+constexpr u32 SK_PICS_BASE = 0x220, SK_PICS_WANT = 0x224, SK_PICS_HAVE = 0x234, SKINS_SIZE_PICS = 0x244;
+constexpr u32 PICS_SIZE = 0x10000;
 constexpr u32 LAYOUT_SEQ = 0x00, LAYOUT_SET = 0x04, LAYOUT_VALUES = 0x08;
 constexpr u32 LAYOUT_MIN_SIZE = LAYOUT_VALUES + 4 * static_cast<u32>(GameBuild::Layout::SSS_CARDS_AT);
 static_assert(LAYOUT_MIN_SIZE == 0xD0);
@@ -251,6 +265,11 @@ constexpr u32 SPX_ASL_HIGH = 0x25, S_ASL_HIGH = S_SPECIAL + SPX_ASL_HIGH;
 // Special's next reserved bytes (0 from a core without them): Brawl's score display and damage
 // gauge (MatchRules BrawlRulesBytes; ppom.h Special.scoreDisplay, hideDamage).
 constexpr u32 SPX_BRAWL_RULES = 0x26;
+// The next: the rules' ledge grab limit (MatchRules::ledge_grab_limit; ppom.h
+// Special.ledgeGrabLimit; SESSION_LEDGE_GRAB_LIMIT).
+constexpr u32 SPX_LEDGE_GRAB_LIMIT = 0x29;
+static_assert(SPX_BRAWL_RULES + BRAWL_RULES_SIZE <= SPX_LEDGE_GRAB_LIMIT &&
+              0x2C0 + SPX_LEDGE_GRAB_LIMIT == SESSION_LEDGE_GRAB_LIMIT);
 // v9: ppom.h PortExtra per in-game port (Gprb::Session::PortExtra's first PX_V9 bytes).
 constexpr u32 S_EXTRA = 0x300;
 // v13: ppom.h RosterMore per in-game port (the rest of Gprb::Session::PortExtra).
@@ -459,6 +478,8 @@ struct Located
   u32 build_size = 0;
   u32 layout = 0;  // LAYOUT, 0 when the plugin has none
   u32 layout_size = 0;
+  u32 skins = 0;  // SKINS, 0 when the plugin has none
+  u32 skins_size = 0;
 };
 
 std::mutex s_mutex;
@@ -467,6 +488,7 @@ std::optional<Located> s_located;
 u32 s_build_seq = 0;
 u32 s_banned_serial = 0;  // GameBuild's banned kinds serial last written into the plugin's BUILD
 u32 s_layout_serial = 0;  // GameBuild's layout serial last written into the plugin's LAYOUT
+u32 s_skins_serial = ~0u;  // Online::Skins' serial last written into the plugin's SKINS map
 u64 s_frames = 0;
 u64 s_locate_attempts = 0;
 int s_locate_wait = 0;
@@ -828,9 +850,15 @@ std::optional<Located> Locate(const Core::CPUThreadGuard& guard)
           const u32 la_size = R16(guard, a + H_LAYOUT_SIZE);
           const bool has_layout = la_off >= HEADER_SIZE && la_size >= LAYOUT_MIN_SIZE &&
                                   la_off + la_size <= block_size;
+          // SKINS, likewise.
+          const u32 sk_off = R16(guard, a + H_SKINS_OFF);
+          const u32 sk_size = R16(guard, a + H_SKINS_SIZE);
+          const bool has_skins = sk_off >= HEADER_SIZE && sk_size >= SKINS_SIZE &&
+                                 sk_off + sk_size <= block_size;
           return Located{a, a + mb_off, a + lo_off, a + se_off, module, version,
                          has_build ? a + bu_off : 0, has_build ? bu_size : 0,
-                         has_layout ? a + la_off : 0, has_layout ? la_size : 0};
+                         has_layout ? a + la_off : 0, has_layout ? la_size : 0,
+                         has_skins ? a + sk_off : 0, has_skins ? sk_size : 0};
         }
       }
       return std::nullopt;
@@ -936,6 +964,7 @@ Response OnlineStatusResponse()
     WriteU16Text(r.payload, OS_CODE, info.connect_code, CODE_LEN);
   }
   const std::u16string& tag = LastTag();
+  TagCheck::MayShow(tag);  // asked ahead: the CSS picks this tag, and the lock-in needs the answer
   for (size_t k = 0; k < tag.size(); ++k)
   {
     r.payload[OS_LAST_TAG + 2 * k] = static_cast<u8>(tag[k] >> 8);
@@ -1430,6 +1459,29 @@ void Record(u32 seq, u8 cmd, const std::string& request, const Response* respons
   }
 }
 
+// The session is over because the other player is gone, as `ms` reads it.
+bool PeerGone(const Client::MatchState& ms)
+{
+  const auto d = ms.session.detail.find("disconnected");
+  return ms.handoff == "started" && d != ms.session.detail.end() && d->second.is<bool>() &&
+         d->second.get<bool>();
+}
+
+// Tells Ranked how the session ended without this player leaving: aborted for its match quality,
+// or the opponent gone. Before every Client::Cleanup of a session that ended so: Ranked takes a
+// cleanup of a set nobody left yet as this player's own leave. The network thread can end the
+// session between a frame's SyncSession and its Service, and then the GET_MATCH_STATE cleanup came
+// first and reported "left" for the player who had stayed (bug report #983). Ranked takes the
+// first end of a set and ignores the rest.
+void TellRankedPeerGone(const Gprb::Session::Lobby& lobby)
+{
+  if (lobby.quality_aborted)
+    Ranked::OnQualityAbort(lobby.quality_cause, lobby.early);
+  else if (!GameSetup::LostLinkEndsPingCheck())
+    // (Ranked's ping check can end the set as declined instead: GET_MATCH_STATE.)
+    Ranked::OnPeerGone(lobby.early);
+}
+
 void Service(const Core::CPUThreadGuard& guard, u32 mailbox, u16 version)
 {
   const u32 wr = R32(guard, mailbox + MB_REQ_WRITE);
@@ -1534,9 +1586,10 @@ void Service(const Core::CPUThreadGuard& guard, u32 mailbox, u16 version)
         }
       }
       // Ranked's ping check ended the set (GameSetup.h: a player cancelled at a high round trip,
-      // or left before it was decided): void, nobody's fault. The connection closes and the game
-      // reads IDLE with the line in the error text and `percent` 1, as a 2v2 group's end: it
-      // searches again by itself, and that search keeps away from this opponent for a while.
+      // or left while leaving was free: LostLinkEndsPingCheck): void, nobody's fault. The
+      // connection closes and the game reads IDLE with the line in the error text and `percent` 1,
+      // as a 2v2 group's end: it searches again by itself, and that search keeps away from this
+      // opponent for a while.
       if (s_search_mode == u8(Matchmaking::Mode::Ranked) && ms.handoff == "started")
       {
         const auto d = ms.session.detail.find("disconnected");
@@ -1582,12 +1635,11 @@ void Service(const Core::CPUThreadGuard& guard, u32 mailbox, u16 version)
       // Slippi: the next GET_MATCH_STATE after the peer left or timed out cleans up and reads
       // as IDLE (EXI_DeviceSlippi.cpp handleConnectionCleanup); the CSS goes back to its idle
       // prompt without an error (docs/backend-design.md 5.6).
-      const auto d = ms.session.detail.find("disconnected");
-      if (ms.handoff == "started" && d != ms.session.detail.end() && d->second.is<bool>() &&
-          d->second.get<bool>())
+      if (PeerGone(ms))
       {
         NOTICE_LOG_FMT(NETPLAY, "GameBridge: the opponent is gone ({}); cleaning up",
                        ms.session.error);
+        TellRankedPeerGone(Gprb::Session::GetLobby());
         Client::Cleanup();
         ms = Client::GetMatchState();
       }
@@ -1609,6 +1661,9 @@ void Service(const Core::CPUThreadGuard& guard, u32 mailbox, u16 version)
       // The game left the online CSS (or cancelled): the match's chat ends too. Not on the other
       // Cleanups: after a ranked set, the players can still say gg (docs/chat-protocol.md §2).
       Chat::LeaveMatchGroup();
+      // (The opponent left first, this frame: their leave, not this player's.)
+      if (PeerGone(Client::GetMatchState()))
+        TellRankedPeerGone(Gprb::Session::GetLobby());
       Client::Cleanup();
       break;
     case CMD_FETCH_CODE_SUGGESTION:
@@ -2482,6 +2537,7 @@ std::vector<u8> PlaybackSession(const std::vector<u8>& rec, u16 version)
     out[S_SPECIAL + SPX_ROWS + 8] = type >= 1 && type <= STAMINA_TYPES ? type : 1;
     for (u32 k = 0; k < BRAWL_RULES_SIZE; ++k)
       out[S_SPECIAL + SPX_BRAWL_RULES + k] = rec[S_SPECIAL + SPX_BRAWL_RULES + k] == 1 ? 1 : 0;
+    out[S_SPECIAL + SPX_LEDGE_GRAB_LIMIT] = rec[S_SPECIAL + SPX_LEDGE_GRAB_LIMIT];
     for (int i = 0; i < SESSION_PLAYERS; ++i)
     {
       if (!out[S_PLAYERS + i * SP_SIZE + SP_PRESENT])
@@ -2637,6 +2693,68 @@ bool SyncRoomWatch(const Core::CPUThreadGuard& guard, const Located& loc,
   return true;
 }
 
+// SKINS (Online/Skins.h): this machine's extra CSS slots (the map, whenever the launcher's file
+// changed and no match runs).
+void PutSkinMap(const Core::CPUThreadGuard& guard, const Located& loc)
+{
+  if (loc.skins == 0)
+    return;
+  u32 serial = 0;
+  const auto own = Online::Skins::OwnSlots(&serial);
+  if (serial == s_skins_serial)
+    return;
+  s_skins_serial = serial;
+  const u32 n = static_cast<u32>(std::min<size_t>(own.size(), SK_MAP_SIZE));
+  for (u32 i = 0; i < SK_MAP_SIZE; ++i)
+  {
+    const Online::Skins::Own o = i < n ? own[i] : Online::Skins::Own{};
+    W32(guard, u32(o.kind) << 24 | u32(o.slot) << 16 | u32(o.base_slot) << 8 | (o.online ? 1u : 0u),
+        loc.skins + SK_MAP + SK_ENTRY * i);
+  }
+  PowerPC::MMU::HostWrite<u8>(guard, static_cast<u8>(n), loc.skins + SK_COUNT);
+  W32(guard, R32(guard, loc.skins + SK_SEQ) + 1, loc.skins + SK_SEQ);
+}
+
+// A skin's pictures (docs/design/skins-library.md §8): when the plugin asks for a port's (picsWant,
+// at the match's setup), the skin's pictures file goes into that port's buffer and picsHave says
+// so. Only drawing reads them (the plugin's HUD hook), outside every saved region, so a machine
+// without the file only shows the stock pictures. A file not there yet is tried again when the
+// launcher's skins.json changes (each second at most).
+std::array<u32, SESSION_PLAYERS> s_pics_done{};
+std::array<u32, SESSION_PLAYERS> s_pics_have{};  // what we wrote to picsHave (a new boot has 0)
+std::array<std::string, SESSION_PLAYERS> s_pics_path{};
+
+void SyncSkinPictures(const Core::CPUThreadGuard& guard, const Located& loc)
+{
+  if (loc.skins == 0 || loc.skins_size < SKINS_SIZE_PICS)
+    return;
+  const u32 base = R32(guard, loc.skins + SK_PICS_BASE);
+  if (base == 0 || (base & 0x1F) != 0 || !IsRam(guard, base, PICS_SIZE * SESSION_PLAYERS))
+    return;
+  for (u32 p = 0; p < SESSION_PLAYERS; ++p)
+  {
+    const u32 want = R32(guard, loc.skins + SK_PICS_WANT + 4 * p);
+    const std::string path = want ? Online::Skins::PicturesFor(want) : std::string();
+    if (want == s_pics_done[p] && path == s_pics_path[p] &&
+        R32(guard, loc.skins + SK_PICS_HAVE + 4 * p) == s_pics_have[p])
+      continue;
+    s_pics_done[p] = want;
+    s_pics_path[p] = path;
+    std::string bytes;
+    bool ok = !path.empty() && File::ReadFileToString(path, bytes) && bytes.size() >= 0x40 &&
+              bytes.size() <= PICS_SIZE && bytes.compare(0, 4, "bres") == 0;
+    const u32 at = base + p * PICS_SIZE;
+    if (ok)
+      guard.GetSystem().GetMemory().CopyToEmu(at, bytes.data(), bytes.size());
+    else
+      W32(guard, 0, at);
+    s_pics_have[p] = ok ? want : 0;
+    W32(guard, s_pics_have[p], loc.skins + SK_PICS_HAVE + 4 * p);
+    if (want)
+      INFO_LOG_FMT(NETPLAY, "Skins: port {} pictures {} ({} bytes)", p + 1, ok ? "in" : "none", ok ? bytes.size() : 0);
+  }
+}
+
 // The SESSION and LOCAL blocks (design 5.2): the game's lock-in to the gameplay session, the
 // session's lobby and match setup back to the game.
 void SyncSession(const Core::CPUThreadGuard& guard, const Located& loc)
@@ -2685,6 +2803,19 @@ void SyncSession(const Core::CPUThreadGuard& guard, const Located& loc)
     l.local_pad = R8(guard, loc.local + L_LOCK_PAD);
     // Set from the controller itself, whatever the game wrote there.
     l.port_values[PV_CONTROLLER] = l.local_pad >= 4 && l.local_pad < 8 ? PV_WII : 0;
+    // The tag's name, which goes out only once the server has seen it is no slur (TagCheck.h);
+    // its controls always do.
+    std::u16string tag;
+    for (int i = 0; (l.port_values[0] & 1) && i < TAG_CHARS; ++i)
+    {
+      const u16 c = static_cast<u16>(l.port_values[PV_TAG_NAME + 2 * i] << 8 |
+                                     l.port_values[PV_TAG_NAME + 2 * i + 1]);
+      if (c == 0)
+        break;
+      tag.push_back(static_cast<char16_t>(c));
+    }
+    if (!TagCheck::MayShow(tag))
+      std::fill_n(l.port_values.begin() + PV_TAG_NAME, 2 * TAG_CHARS, u8{0});
     // v9: the special-mode picks (the stamina HP, the All-Star roster), checked as a peer's are.
     if (loc.version >= 9)
     {
@@ -2716,21 +2847,7 @@ void SyncSession(const Core::CPUThreadGuard& guard, const Located& loc)
     {
       s_lock_seq = lock_seq;
       if (l.ready)
-      {
-        std::u16string tag;
-        if (l.port_values[0] & 1)
-        {
-          for (int i = 0; i < TAG_CHARS; ++i)
-          {
-            const u16 c = static_cast<u16>(l.port_values[PV_TAG_NAME + 2 * i] << 8 |
-                                           l.port_values[PV_TAG_NAME + 2 * i + 1]);
-            if (c == 0)
-              break;
-            tag.push_back(static_cast<char16_t>(c));
-          }
-        }
         SetLastTag(tag);
-      }
       std::lock_guard lk(s_mutex);
       if (l.ready && Gprb::PeerData::ValidCharKind(l.char_kind))
         s_last_lock_kind = l.char_kind;
@@ -2747,7 +2864,19 @@ void SyncSession(const Core::CPUThreadGuard& guard, const Located& loc)
     }
   }
 
-  const Gprb::Session::Lobby lobby = Gprb::Session::GetLobby();
+  Gprb::Session::Lobby lobby = Gprb::Session::GetLobby();
+  // Tests (PPR_TEST_LATE_PEER_GONE=1): the opponent's leave is seen here a frame late, as when it
+  // arrives between this read and the frame's Service (bug report #983).
+  static const bool s_test_late_gone = std::getenv("PPR_TEST_LATE_PEER_GONE") != nullptr;
+  static bool s_test_gone_before = false;
+  if (s_test_late_gone)
+  {
+    const bool gone = lobby.disconnected;
+    lobby.disconnected = gone && s_test_gone_before;
+    if (gone && !s_test_gone_before)
+      WARN_LOG_FMT(NETPLAY, "GameBridge: PPR_TEST_LATE_PEER_GONE: the leave is seen next frame");
+    s_test_gone_before = gone;
+  }
   std::vector<std::string> names(SESSION_PLAYERS), codes(SESSION_PLAYERS);
   std::string peer_name;
   s_port_names = {};
@@ -2860,13 +2989,8 @@ void SyncSession(const Core::CPUThreadGuard& guard, const Located& loc)
       // message); the set is void, or the loss of the player whose own PC or connection it was.
       OSD::AddMessage(Gprb::Session::QUALITY_ABORT_TEXT, 15000, OSD::Color::RED);
       Chat::AddNotice(Gprb::Session::QUALITY_ABORT_TEXT);
-      Ranked::OnQualityAbort(lobby.quality_cause, lobby.early);
     }
-    else if (!GameSetup::PingCheckPending())
-    {
-      // (In Ranked's ping check the set ends as declined instead: GET_MATCH_STATE.)
-      Ranked::OnPeerGone(lobby.early);
-    }
+    TellRankedPeerGone(lobby);
     s_hud_wait = s_was_in_match ? HUD_WAIT_FRAMES : -1;
   }
   if (s_hud_wait >= 0)
@@ -2904,6 +3028,8 @@ void SyncSession(const Core::CPUThreadGuard& guard, const Located& loc)
   PutCodes(local, true);
   PutLayout(guard, loc);
   PutBannedKinds(guard, loc);
+  if (!lobby.in_match)
+    PutSkinMap(guard, loc);
   if (local.size() >= L_READY_PORTS + 1)
   {
     local[L_READY_SECONDS] = lobby.twos ? lobby.ready_seconds : 0;
@@ -3120,6 +3246,7 @@ void SyncSession(const Core::CPUThreadGuard& guard, const Located& loc)
     std::copy(special.begin(), special.end(), session.begin() + S_SPECIAL + SPX_ROWS);
     const auto brawl = BrawlRulesBytes(rules);
     std::copy(brawl.begin(), brawl.end(), session.begin() + S_SPECIAL + SPX_BRAWL_RULES);
+    session[S_SPECIAL + SPX_LEDGE_GRAB_LIMIT] = rules ? rules->ledge_grab_limit : 0;
     if (in_room && !party_session)
       PutRoomSpecial(session, room, lobby);
   }
@@ -3411,6 +3538,7 @@ void OnFrameEnd(const Core::CPUThreadGuard& guard)
     return;
   FreshSeedsOutsideSessions(guard);
   SyncSession(guard, *located);
+  SyncSkinPictures(guard, *located);
   Service(guard, located->mailbox, located->version);
 }
 

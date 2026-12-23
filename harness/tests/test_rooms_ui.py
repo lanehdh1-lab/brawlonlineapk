@@ -929,6 +929,57 @@ def test_rules_button(rules_game: Game) -> None:
     g.shot("09-room-again")
 
 
+def test_a_late_rules_archive_writes_nothing(rules_game: Game) -> None:
+    """Bug report #988 (REX): the character select was left within a frame or two of asking Dolphin
+    for its rules menu's archive (everyone ready at once), and Dolphin's answer went into the
+    buffer after it was freed, over the fighter module loaded there: "gfModule::create Error : Can't
+    Alloc Heap Buffer", and the game closed. Dolphin writes only where the request's magic and nonce
+    still are, so a character select that goes must take the magic away. Here the answer is held
+    back and the room left. (A build whose character select has the rules menu never asks.)"""
+    import special_bundle
+    g = rules_game
+    g.c.game_bridge_config(enabled=False)
+    held: list[bytes] = []
+    answer: list = []
+
+    def hold(pl: bytes) -> bytes | None:
+        if struct.unpack_from(">I", pl, 4)[0] == 0:
+            return answer[0](pl)   # (the first request, for the size alone)
+        held.append(pl)
+        return None
+
+    real_init = roomsim.RoomSim.__init__
+
+    def init(self, *a, **k) -> None:
+        real_init(self, *a, **k)
+        answer.append(self.menu_archive)
+        self.menu_archive = hold
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(roomsim.RoomSim, "__init__", init)
+        create_room(g)
+    g.wait(60)
+    if not held:
+        pytest.skip("this build's character select has its own rules menu")
+    addr, _cap, nonce = struct.unpack_from(">III", held[-1], 0)
+    request = struct.pack(">II", special_bundle.MENU_MAGIC, nonce)
+    assert g.c.read_mem(addr, 8) == request, "the buffer waits for the answer"
+    # Hold B leaves the room, a frame at a time: the buffer is freed and something else
+    # is in it 3 or 4 frames later, so what its head was last with the request's nonce is looked at.
+    g.c.pad_script(0, [PadInput(buttons=["B"], hold=120), PadInput(hold=6)])
+    g.c.pause()
+    heads: list[int] = []
+    for _ in range(600):
+        magic, word = struct.unpack(">2I", g.c.read_mem(addr, 8))
+        if word != nonce:
+            break
+        heads.append(magic)
+        g.c.frame_advance()
+    g.c.resume()
+    assert word != nonce, "the character select did not go"
+    assert heads[-1] == 0, f"the freed buffer still asks for the archive ({heads[-1]:#x})"
+
+
 @pytest.fixture
 def rules_game_4_3(dolphin_exe):
     g = Game("rules-button-4x3", art=RULES_ART, config_args=("SYSCONF.IPL.AR=0",))
@@ -1845,6 +1896,72 @@ def test_team_room_costumes_on_a_joiners_panel(game: Game) -> None:
     shown = plate_colours(g, "22-teams-p4-A-team")
     assert shown == [team_colour[m.team] for m in sim.room.members], (shown, sim.room.members)
 
+
+
+def test_a_hand_that_does_not_obey_is_logged(game: Game) -> None:
+    """Bug report #966 (2026-12-22): "cursor can sometimes lock making you unable to change
+    characters", never reproduced, and the log had nothing of the hand. The plugin writes the hand,
+    the token and the controllers to the log when a stick is held and the hand stays where it is, when the
+    hand waits on its token for 2 s, and when the token in the hand is not under it; each once per
+    visit to the character select, and nothing while the hand is used as it should be."""
+    g = game
+    g.c.game_bridge_config(enabled=False)
+    create_room(g)
+    log = g.inst.user_dir / "Logs" / "dolphin.log"
+
+    def told(what: str) -> int:
+        time.sleep(0.5)
+        return log.read_text(encoding="utf-8", errors="replace").count(f"css hand {what}: mode")
+
+    def put(a: int, v: int) -> None:
+        g.c.write_mem(a, struct.pack(">I", v))
+
+    # Used as it should be: across the grid, the token put down and taken back, a stick held against
+    # the edge.
+    g.hand_to(*FOX, tol=0.6)
+    g.tap("A")
+    g.wait(60)
+    g.tap("B")
+    g.wait(60)
+    g.c.pad_set(0, main=(255, 128))
+    g.wait(150)
+    g.c.pad_set(0)
+    g.wait(10)
+    assert (told("still"), told("busy"), told("apart")) == (0, 0, 0)
+
+    area = g.area(0)
+    hand, coin = g.u32(area + 0x1A8), g.u32(area + 0x1AC)
+    assert g.u32(hand + 0xA0) == coin, "the token is not in the hand"
+    g.hand_to(0.0, 10.0, tol=2.5)
+    # The hand on a controller nobody holds, while another one's stick is held.
+    g.c.pad_set(1)
+    g.c.pad_set(0, main=(255, 128))
+    g.wait(3)
+    put(area + 0x1DC, 1)
+    g.wait(120)
+    assert told("still") == 1
+    put(area + 0x1DC, 0)
+    g.c.pad_set(0)
+    g.wait(10)
+    # The panel made another kind (+0 = 1): Brawl moves neither its hand nor its token then.
+    put(area, 1)
+    at = g.u32(coin + 4)
+    x = struct.unpack(">f", g.c.read_mem(at + 0x3C, 4))[0]
+    g.c.write_mem(at + 0x3C, struct.pack(">f", x + 20.0))
+    g.wait(120)
+    assert told("apart") == 1
+    put(hand + 0xA4, 1)
+    g.wait(300)
+    assert told("busy") == 1
+    put(hand + 0xA4, 0)
+    put(area, 0)
+    g.wait(30)
+    assert (told("still"), told("busy"), told("apart")) == (1, 1, 1)
+    x0 = g.hand()[0]
+    g.c.pad_set(0, main=(1, 128))
+    g.wait(10)
+    g.c.pad_set(0)
+    assert g.hand()[0] < x0 - 3, "the hand does not move any more"
 
 
 SLOT_COLOUR_LINES = 0x804E02F4      # P+'s slot colour lines (online_menu.cpp): value +8, default +0x10

@@ -1,15 +1,16 @@
 //! The playback Dolphin: replays, highlights, spectated games and renders.
 
 use super::closing::from_dolphin;
-use super::{error_text, map_delete, map_get, map_set, DolphinManager, Inner, ManagerResult, MessageBoxOptions, PlaybackEngine, LOG};
+use super::{error_text, CardListUse, map_delete, map_get, map_set, DolphinManager, Inner, ManagerResult, MessageBoxOptions, PlaybackEngine, LOG};
 use crate::instance::{random_command_id, start_now, PlaybackDolphinInstance, SpawnOptions};
 use futures::future::BoxFuture;
 use futures::FutureExt;
+use ppo_common::online_games::PPLUS_ONLINE_GAME;
 use ppo_common::file_exists::file_exists;
 use ppo_common::node_path;
 use ppo_common::test_mode::TestModeOptions;
 use ppo_dolphin_base::error::{DolphinError, DolphinResult};
-use ppo_dolphin_base::netplay_args::{build_playback_dolphin_args, build_render_dolphin_args, build_render_input_display_args, NetplayArgsInput, NetplayTestMode, PlaybackArgsInput, RenderDolphinSettings};
+use ppo_dolphin_base::netplay_args::{build_playback_dolphin_args, build_render_dolphin_args, build_render_input_display_args, card_overlay_args, CardOverlay, NetplayArgsInput, NetplayTestMode, PlaybackArgsInput, RenderDolphinSettings, SkinPreview};
 use ppo_dolphin_base::playback_textures::{find_playback_textures, GfxTextureSettings, PlaybackTextures};
 use ppo_dolphin_base::render_queue::{RenderDolphin, RenderKey};
 use ppo_dolphin_base::types::{
@@ -49,9 +50,16 @@ impl GfxTextureSettings for GfxSettings {
     }
 }
 
-/// `JSON.stringify(render)`: `{"music":...,"resolution":...}`.
-fn render_text(render: &RenderDolphinSettings) -> String {
-    format!("{{\"music\":{},\"resolution\":{}}}", render.music, render.resolution)
+/// `JSON.stringify(render)`: `{"music":...,"resolution":...}`, and for a skin preview its card
+/// overlay's key (null: none): another overlay, or a preview after a render, is another command line.
+fn render_text(render: &RenderDolphinSettings, preview: Option<&SkinPreview>) -> String {
+    match preview {
+        Some(p) => {
+            let key = p.overlay.as_ref().map_or(Value::Null, |o| Value::String(o.key.clone()));
+            format!("{{\"music\":{},\"resolution\":{},\"preview\":{key}}}", render.music, render.resolution)
+        }
+        None => format!("{{\"music\":{},\"resolution\":{}}}", render.music, render.resolution),
+    }
 }
 
 /// `mkdir(dirname(file), { recursive: true })` then `writeFile(file, text)`.
@@ -65,6 +73,8 @@ pub(crate) async fn write_file_p(file: &str, text: &str) -> ManagerResult<()> {
 struct RenderHandle {
     manager: Weak<Inner>,
     key: RenderKey,
+    /// A skin preview's (launch_skin_preview_dolphin).
+    preview: Option<SkinPreview>,
 }
 
 const RENDER_ID: &str = "render";
@@ -81,7 +91,7 @@ impl RenderDolphin for RenderHandle {
             let manager = self.manager()?;
             let render = RenderDolphinSettings { music: self.key.music, resolution: self.key.resolution };
             manager
-                .launch_playback_dolphin(RENDER_ID, comm, self.key.release.clone(), Some(render))
+                .launch_playback_dolphin_with(RENDER_ID, comm, self.key.release.clone(), Some(render), self.preview.clone())
                 .await
                 .map_err(|err| DolphinError::new(err.message))
         }
@@ -99,7 +109,13 @@ impl RenderDolphin for RenderHandle {
     fn close(&self) -> BoxFuture<'_, DolphinResult<()>> {
         async move {
             let manager = self.manager()?;
-            let instance = map_get(&manager.state().playback_dolphin_instances, RENDER_ID).cloned();
+            let render = RenderDolphinSettings { music: self.key.music, resolution: self.key.resolution };
+            let instance = {
+                let state = manager.state();
+                // (Another's by now, started in the place of this one: not this one's to close.)
+                let ours = map_get(&state.render_settings, RENDER_ID).is_none_or(|s| *s == render_text(&render, self.preview.as_ref()));
+                map_get(&state.playback_dolphin_instances, RENDER_ID).filter(|_| ours).cloned()
+            };
             if let Some(instance) = instance {
                 manager.stop_playback(RENDER_ID, &instance).await;
             }
@@ -263,18 +279,49 @@ impl DolphinManager {
         pplus_release: Option<String>,
         render: Option<RenderDolphinSettings>,
     ) -> ManagerResult<()> {
+        self.launch_playback_dolphin_with(id, replay_comm, pplus_release, render, None).await
+    }
+
+    /// [`Self::launch_playback_dolphin`] for a skin preview (a render Dolphin's only).
+    async fn launch_playback_dolphin_with(
+        &self,
+        id: &str,
+        replay_comm: Map<String, Value>,
+        pplus_release: Option<String>,
+        render: Option<RenderDolphinSettings>,
+        preview: Option<SkinPreview>,
+    ) -> ManagerResult<()> {
         let current = self.pplus_versions()?.current_release().to_owned();
         let release = pplus_release.filter(|r| !r.is_empty() && *r != current);
         // A second request waits, then finds the Dolphin the first one opened.
         let _turn = self.0.sd_card_starts.lock().await;
-        self.launch_playback_dolphin_inner(id, replay_comm, release, render).await
+        self.launch_playback_dolphin_inner(id, replay_comm, release, render, preview.filter(|_| render.is_some())).await
     }
 
     /// The render Dolphin (render_queue): the playback Dolphin with no window (`-b --render`),
     /// started by the first request, in its own User folder (`<userData>/render/User`) so that it never
     /// shares a NAND or a log with a playback Dolphin open at the same time.
     pub fn launch_render_dolphin(&self, key: RenderKey) -> Arc<dyn RenderDolphin> {
-        Arc::new(RenderHandle { manager: self.weak(), key })
+        Arc::new(RenderHandle { manager: self.weak(), key, preview: None })
+    }
+
+    /// The render Dolphin of the Skins tab's previews (ppo-skins, docs/design/skins.md): no music,
+    /// 480 lines, the launcher's Project+ card, read through `overlay` when a costume is tried.
+    pub fn launch_skin_preview_dolphin(&self, overlay: Option<CardOverlay>) -> Arc<dyn RenderDolphin> {
+        let key = RenderKey { release: None, music: false, play_anyway: true, resolution: 480 };
+        Arc::new(RenderHandle { manager: self.weak(), key, preview: Some(SkinPreview { overlay }) })
+    }
+
+    /// The render Dolphin making library skins' thumbnails (ppo-skins thumbnail_service.rs): a skin
+    /// preview's at the resolution pictures of `lines` need, reading the card through `overlay`.
+    pub fn launch_skin_thumbs_dolphin(&self, overlay: CardOverlay, lines: u32) -> Arc<dyn RenderDolphin> {
+        let key = RenderKey { release: None, music: false, play_anyway: true, resolution: lines };
+        Arc::new(RenderHandle { manager: self.weak(), key, preview: Some(SkinPreview { overlay: Some(overlay) }) })
+    }
+
+    /// A render of the queue runs (its render Dolphin is the queue's).
+    pub fn render_busy(&self) -> bool {
+        self.state().render_queue.as_ref().is_some_and(|queue| queue.busy())
     }
 
     fn render_installation(&self) -> LocalDolphinInstallation {
@@ -298,6 +345,7 @@ impl DolphinManager {
         mut replay_comm: Map<String, Value>,
         release: Option<String>,
         render: Option<RenderDolphinSettings>,
+        preview: Option<SkinPreview>,
     ) -> ManagerResult<()> {
         let playback_installation = if render.is_some() { self.render_installation() } else { self.get_installation(DolphinLaunchType::Playback) };
         self.assert_not_moving()?;
@@ -356,7 +404,7 @@ impl DolphinManager {
         }
         if let (Some(instance), Some(render)) = (playback_instance.clone(), render.as_ref()) {
             let open_settings = map_get(&self.state().render_settings, id).cloned();
-            if open_settings.as_deref() != Some(render_text(render).as_str()) {
+            if open_settings.as_deref() != Some(render_text(render, preview.as_ref()).as_str()) {
                 // (Its music and resolution are on its command line.)
                 instance.set_replaced(true);
                 self.stop_playback(id, &instance).await;
@@ -366,7 +414,7 @@ impl DolphinManager {
         let playback_instance = match playback_instance {
             Some(instance) => instance,
             None => {
-                self.start_playback_instance(id, &playback_installation, &netplay_installation, &dolphin_path, release, render, engine, mod_card).await?
+                self.start_playback_instance(id, &playback_installation, &netplay_installation, &dolphin_path, release, render, preview.as_ref(), engine, mod_card).await?
             }
         };
 
@@ -427,6 +475,7 @@ impl DolphinManager {
         dolphin_path: &str,
         release: Option<String>,
         render: Option<RenderDolphinSettings>,
+        preview: Option<&SkinPreview>,
         engine: PlaybackEngine,
         mod_card: Option<(ppo_dolphin_mods::types::ModBuild, ppo_dolphin_mods::plus_family::PlusFamilyCard)>,
     ) -> ManagerResult<PlaybackDolphinInstance> {
@@ -527,8 +576,20 @@ impl DolphinManager {
             Some((m, _)) => find_mod_textures(m.launcher_path.as_deref(), m.sd_path.as_deref(), m.game_id.clone().flatten().as_deref(), playback_installation.user_folder())
                 .await
                 .map(|t| PlaybackTextures { load_path: t.load_path, prefetch: None }),
+            None => None,
+        };
+        let textures = match textures {
+            Some(own) => Some(own),
             None => find_playback_textures(netplay_installation.user_folder(), playback_installation.user_folder(), &GfxSettings).await,
         };
+        // Each build's own textures in that folder.
+        let own_card = sd_card_image.clone().filter(|_| textures.is_some()).and_then(|sd| {
+            let id = match &mod_card {
+                Some((_, card)) => card.build.catalog_id.clone()?,
+                None => PPLUS_ONLINE_GAME.to_owned(),
+            };
+            Some((id, sd))
+        });
         let test_mode = self.test_mode()?;
         let mut params = build_playback_dolphin_args(&PlaybackArgsInput {
             input: NetplayArgsInput {
@@ -540,6 +601,9 @@ impl DolphinManager {
             textures,
         })
         .map_err(from_dolphin)?;
+        if own_card.is_some() {
+            params.extend(self.build_cards_args(CardListUse::Textures, own_card).await);
+        }
         // A Multiview cell renders at its window's size (Auto, which follows a zoom), not at the player's
         // internal resolution: four games at it, each shown in a quarter of the window, loaded the PC (§2.7).
         if id.starts_with("multiview-") {
@@ -547,8 +611,18 @@ impl DolphinManager {
         }
         if let Some(render) = &render {
             params.extend(build_render_dolphin_args(*render));
-            params.extend(build_render_input_display_args(self.0.settings.get_input_display()));
-            map_set(&mut self.state().render_settings, id, render_text(render));
+            if preview.is_some() {
+                // (The Skins tab's live view: unthrottled as a render up to its first shown frame,
+                // where Dolphin goes to the game's own speed; the player's controller is not in it.)
+                params.extend(["-C".to_owned(), "Dolphin.Online.InputDisplay=False".to_owned()]);
+            } else {
+                params.extend(build_render_input_display_args(self.0.settings.get_input_display()));
+            }
+            map_set(&mut self.state().render_settings, id, render_text(render, preview));
+        }
+        if let (Some(overlay), Some(card)) = (preview.and_then(|p| p.overlay.as_ref()), sd_card_image.as_ref().filter(|c| !c.is_empty())) {
+            let file = (overlay.write)(card.clone()).await.map_err(InstallError::new)?;
+            params.extend(card_overlay_args(&file));
         }
         // The playback NAND must have a Brawl save, or P+ asks to create one before every first replay
         self.check_brawl_save(playback_installation, &store_dir).await;

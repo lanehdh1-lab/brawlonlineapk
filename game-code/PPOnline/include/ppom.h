@@ -859,7 +859,10 @@ namespace PPOM {
         // The rules' MK stage clause (1 on; vBrawl's, in its DAMAGE GAUGE line: layout mkClause).
         // Still v15: reserved before, 0 from a core without it.
         u8 mkClause;      // +0x28
-        u8 _reserved[0x17];
+        // The rules' ledge grab limit (0 off; Dolphin's gameplay session reads it at a time-out).
+        // Still v15: reserved before, 0 from a core without it.
+        u8 ledgeGrabLimit;   // +0x29
+        u8 _reserved[0x16];
     };                    // 0x40
 
     struct Session {
@@ -1030,6 +1033,48 @@ namespace PPOM {
         f32 finalSmashGuard[1];   // +0x140
     };                            // 0x144
 
+    // SKINS (docs/design/skins-library.md §8): the player's own skins in the match, on their machine
+    // only. Named by the header's skinsOff / skinsSize, which were reserved, and the block's last
+    // section: no version change, and no size or offset of the other sections changed. A skin reaches
+    // the game through P+'s Tag Based Costumes: the match setup lends the player's port a tag record
+    // whose name is a marker, and P+'s loader opens Fit<Name>$<the name in hex>.pac, a file the
+    // launcher put on the card (a virtual file of its overlay), or keeps the plain costume when the
+    // card has none.
+    //   - map (Dolphin, from the launcher's Online/skins.json): this machine's extra CSS slots, each
+    //     standing in for a slot of the stock list (baseSlot). The lock-in carries baseSlot as its
+    //     costume, never the extra slot.
+    //   - ownSlot (game, with the lock-in, its seq covers it): the extra slot locked in with, 0 none.
+    // The reserved words are where skins every player sees would go (branch skins).
+    const int SKIN_MAP = 64;
+    const u16 SKIN_MARK_LOCAL = 0xE001;     // name: E001, E000|slot
+    // A skin that passed the launcher's online checks (the stock skeleton): shown on this player's own
+    // port online. Without it the port shows the stock slot here too.
+    const u8 SKIN_SHOWN_ONLINE = 1;
+    const u32 SKIN_PICS_OWN = 0x80000000;   // picsWant: this | kind << 8 | the skin's CSS slot
+    struct SkinSlot {
+        u8 kind;          // gmCharacterKind
+        u8 slot;          // this machine's CSS slot of it (the costume number the CSS shows)
+        u8 baseSlot;      // the slot of the stock list it stands in for
+        u8 flags;         // SKIN_SHOWN_ONLINE
+        u32 _reserved;
+    };                    // 8
+    struct Skins {
+        u32 seq;              // Dolphin: bumped after each write of the map
+        u32 _reserved0[SESSION_PLAYERS];   // +0x04
+        u8 _reserved1;        // +0x14
+        u8 ownSlot;           // +0x15
+        u8 count;             // +0x16, entries of map
+        u8 _pad;
+        u32 _reserved2[2];    // +0x18
+        SkinSlot map[SKIN_MAP];   // +0x20
+        // Pictures (skins.cpp):
+        u32 picsBase;         // +0x220 game: its four 64 KB picture buffers (port p's at + p * 64 KB), 0 none
+        u32 picsWant[SESSION_PLAYERS];   // +0x224 game, at the match's setup: each port's skin
+                                         // (SKIN_PICS_OWN | kind << 8 | its slot), 0 none
+        u32 picsHave[SESSION_PLAYERS];   // +0x234 Dolphin: the key whose pictures file is in that
+                                         // port's buffer, 0 none
+    };                        // 0x244
+
     // Offsets are from the header's own address.
     struct Header {
         u32 magic;
@@ -1041,7 +1086,7 @@ namespace PPOM {
         u16 debugOff, debugSize;
         u16 buildOff, buildSize;   // BUILD (0 in a plugin without it); these were reserved
         u16 layoutOff, layoutSize; // LAYOUT (0 in a plugin without it); these were reserved
-        u32 _reserved;
+        u16 skinsOff, skinsSize;   // SKINS (0 in a plugin without it); these were reserved
     };                        // 0x24
 
     struct Block {
@@ -1055,6 +1100,7 @@ namespace PPOM {
         Debug debug;
         Build build;
         Layout layout;
+        Skins skins;
     };
 
     // The lock-in (LOCAL): write it and bump its sequence.

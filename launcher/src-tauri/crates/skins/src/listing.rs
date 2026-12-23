@@ -1,0 +1,405 @@
+//! Where the Skins page's Install list comes from (docs/design/skins-library.md §3, §10.1):
+//! GameBanana's public API (apiv11, no key), Super Smash Bros. Brawl's Skins > Costumes section, one
+//! category a fighter. A source is a [`SkinListing`].
+
+use crate::fighters::FIGHTERS;
+use futures::future::BoxFuture;
+use ppo_mod_pack::sources::{get_telling, Fetched, OnBytes};
+use serde::Serialize;
+use serde_json::Value;
+
+/// One entry of the list.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListingItem {
+    /// Which source: [`GAMEBANANA`].
+    pub source: &'static str,
+    /// The source's id of it (GameBanana's mod id).
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    /// The fighter it is for (gmCharacterKind), when the source says.
+    pub kind: Option<u8>,
+    /// Its picture (one of the source's own smaller ones), if any.
+    pub thumb: Option<String>,
+    /// Its screenshots, the first one first.
+    pub shots: Vec<ListingShot>,
+    /// Its page on the source's site (credit, and what it says about itself).
+    pub page: String,
+    pub downloads: u64,
+    pub likes: u64,
+    /// Seconds since 1970.
+    pub updated: u64,
+    /// What our own check of it found (checked.rs), of the file it has now.
+    pub checked: Option<crate::checked::Standing>,
+}
+
+/// A screenshot: a small one for a strip of them, and the whole picture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListingShot {
+    pub small: String,
+    pub full: String,
+}
+
+/// (Some mods have fifty.)
+const MAX_SHOTS: usize = 12;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListingPage {
+    pub items: Vec<ListingItem>,
+    /// There are more pages.
+    pub more: bool,
+    /// There is a list of checked mods, and the items say what it knows of them.
+    pub checked: bool,
+}
+
+/// A file of an entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListingFile {
+    pub id: u64,
+    pub name: String,
+    pub size: u64,
+    /// Where it downloads from.
+    pub url: String,
+    /// An archive or costume the launcher reads (.zip, .rar, .7z, .pac, .pcs) from a host it can
+    /// fetch from.
+    pub readable: bool,
+    /// The source's MD5 of it, or empty.
+    pub md5: String,
+}
+
+/// How the list is sorted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ListingSort {
+    #[default]
+    Popular,
+    New,
+}
+
+pub trait SkinListing: Send + Sync {
+    /// The skins of the fighter with Masquerade id `fighter` (None: of every fighter) with `search` in their
+    /// name (empty: all of them), page `page` (from 1).
+    fn list(&self, fighter: Option<u32>, search: &str, page: u32, sort: ListingSort) -> BoxFuture<'_, Result<ListingPage, String>>;
+    /// An entry's files.
+    fn files(&self, id: &str) -> BoxFuture<'_, Result<Vec<ListingFile>, String>>;
+    /// A file's bytes (at most `max`), `on_bytes` told how it goes.
+    fn download(&self, file: &ListingFile, max: u64, on_bytes: Option<OnBytes>) -> BoxFuture<'_, Result<Fetched, String>>;
+    /// The page an entry's skins credit (`SkinSource`'s `page`).
+    fn page(&self, id: &str) -> String;
+    /// Where an installed skin of entry `id`, file `file`, came from.
+    fn source_of(&self, id: &str, file: &ListingFile) -> crate::library::SkinSource;
+}
+
+/// GameBanana's Brawl costume category of each fighter (Masquerade id); the Pokémon Trainer's
+/// three share one.
+pub fn gamebanana_category(fighter: u32) -> Option<u64> {
+    Some(match fighter {
+        0 => 10133,  // Mario
+        1 => 10134,  // Donkey Kong
+        2 => 10135,  // Link
+        3 => 10136,  // Samus
+        4 => 10137,  // Zero Suit Samus
+        5 => 10138,  // Yoshi
+        6 => 10139,  // Kirby
+        7 => 10140,  // Fox
+        8 => 10132,  // Pikachu
+        9 => 10157,  // Luigi
+        10 => 10159, // Captain Falcon
+        11 => 10155, // Ness
+        12 => 10141, // Bowser
+        13 => 10142, // Peach
+        14 => 10144, // Zelda
+        15 => 10145, // Sheik
+        16 => 10143, // Ice Climbers
+        17 => 10156, // Marth
+        18 => 10163, // Mr. Game & Watch
+        19 => 10158, // Falco
+        20 => 10162, // Ganondorf
+        21 => 10147, // Wario
+        22 => 10151, // Meta Knight
+        23 => 10146, // Pit
+        24 => 10154, // Olimar
+        25 => 10152, // Lucas
+        26 => 10150, // Diddy Kong
+        28 => 10172, // Charizard
+        29 => 10180, // Squirtle
+        30 => 10171, // Ivysaur
+        31 => 10153, // King Dedede
+        32 => 10160, // Lucario
+        33 => 10148, // Ike
+        34 => 10161, // R.O.B.
+        35 => 10164, // Jigglypuff
+        36 => 10165, // Toon Link
+        37 => 10166, // Wolf
+        38 => 10167, // Snake
+        39 => 10168, // Sonic
+        40 => 11866, // Mewtwo
+        41 => 11867, // Roy
+        42 => 12259, // Knuckles
+        _ => return None,
+    })
+}
+
+/// GameBanana's category of every fighter's costumes; each fighter's is in it, beside some that are
+/// no fighter's of Project+.
+const GAMEBANANA_COSTUMES: u64 = 10131;
+
+/// The fighter (gmCharacterKind) whose category an entry is in.
+fn gamebanana_kind(record: &Value) -> Option<u8> {
+    let url = record.pointer("/_aSubCategory/_sProfileUrl")?.as_str()?;
+    let category: u64 = url.rsplit('/').next()?.parse().ok()?;
+    FIGHTERS.iter().find(|f| gamebanana_category(u32::from(f.cosmetic)) == Some(category)).map(|f| f.kind)
+}
+
+const API: &str = "https://gamebanana.com/apiv11";
+/// (The most GameBanana gives.)
+pub const PER_PAGE: u32 = 50;
+/// A file larger than this is not downloaded (a costume pack is a few MB).
+pub const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
+
+/// What GameBanana is called in items, keys and events.
+pub const GAMEBANANA: &str = "gamebanana";
+
+/// GameBanana's apiv11.
+pub struct Gamebanana;
+
+pub(crate) async fn get(url: &str, max: u64) -> Result<Vec<u8>, String> {
+    ppo_mod_pack::sources::get(url, max).await.map(|f| f.bytes)
+}
+
+fn str_of(v: &Value, k: &str) -> String {
+    v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+fn num_of(v: &Value, k: &str) -> u64 {
+    v.get(k).and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// GameBanana's answer to `Mod/Index`.
+pub fn parse_gamebanana_index(json: &Value) -> ListingPage {
+    let items: Vec<ListingItem> = json
+        .get("_aRecords")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|r| r.get("_sModelName").and_then(Value::as_str) == Some("Mod"))
+        .filter_map(|r| {
+            let id = r.get("_idRow")?.as_u64()?;
+            let images = r.pointer("/_aPreviewMedia/_aImages").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+            // (The first one comes in 530 and 220 px too, the others only whole and 100 px wide.)
+            let url = |img: &Value, sizes: &[&str]| {
+                let base = img.get("_sBaseUrl")?.as_str()?;
+                let file = sizes.iter().find_map(|k| img.get(*k)?.as_str())?;
+                Some(format!("{base}/{file}")).filter(|u| u.starts_with("https://images.gamebanana.com/"))
+            };
+            let thumb = images.first().and_then(|i| url(i, &["_sFile530", "_sFile220", "_sFile"]));
+            let shots = images
+                .iter()
+                .filter_map(|i| Some(ListingShot { small: url(i, &["_sFile220", "_sFile100", "_sFile"])?, full: url(i, &["_sFile"])? }))
+                .take(MAX_SHOTS)
+                .collect();
+            Some(ListingItem {
+                source: GAMEBANANA,
+                id: id.to_string(),
+                name: str_of(r, "_sName"),
+                author: r.pointer("/_aSubmitter/_sName").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                kind: gamebanana_kind(r),
+                thumb,
+                shots,
+                page: format!("https://gamebanana.com/mods/{id}"),
+                downloads: num_of(r, "_nDownloadCount"),
+                likes: num_of(r, "_nLikeCount"),
+                updated: num_of(r, "_tsDateModified").max(num_of(r, "_tsDateAdded")),
+                checked: None,
+            })
+        })
+        .collect();
+    let more = !json.pointer("/_aMetadata/_bIsComplete").and_then(Value::as_bool).unwrap_or(true);
+    ListingPage { items, more, checked: false }
+}
+
+/// GameBanana's answer to `Mod/<id>?_csvProperties=_aFiles`.
+pub fn parse_gamebanana_files(json: &Value) -> Vec<ListingFile> {
+    json.get("_aFiles")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|f| {
+            let id = f.get("_idRow")?.as_u64()?;
+            let name = str_of(f, "_sFile");
+            Some(ListingFile {
+                id,
+                readable: readable_name(&name),
+                name,
+                size: num_of(f, "_nFilesize"),
+                md5: str_of(f, "_sMd5Checksum").to_lowercase(),
+                url: format!("https://gamebanana.com/dl/{id}"),
+            })
+        })
+        .collect()
+}
+
+impl SkinListing for Gamebanana {
+    fn list(&self, fighter: Option<u32>, search: &str, page: u32, sort: ListingSort) -> BoxFuture<'_, Result<ListingPage, String>> {
+        let search = search.trim().to_owned();
+        Box::pin(async move {
+            let category = match fighter {
+                Some(f) => gamebanana_category(f).ok_or("No skins of this fighter")?,
+                None => GAMEBANANA_COSTUMES,
+            };
+            let named = if search.is_empty() {
+                String::new()
+            } else {
+                // (A comma would end the word: GameBanana takes "contains,<word>".)
+                format!("&_aFilters%5BGeneric_Name%5D=contains%2C{}", ppo_mod_pack::sources::url_part(&search.replace(',', " ")))
+            };
+            let sort = match sort {
+                ListingSort::Popular => "Generic_MostDownloaded",
+                ListingSort::New => "Generic_Newest",
+            };
+            let url = format!(
+                "{API}/Mod/Index?_nPage={}&_nPerpage={PER_PAGE}&_aFilters%5BGeneric_Category%5D={category}{named}&_sSort={sort}",
+                page.max(1)
+            );
+            let body = get(&url, 4 * 1024 * 1024).await?;
+            let json: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+            let mut page = parse_gamebanana_index(&json);
+            if fighter.is_none() {
+                page.items.retain(|i| i.kind.is_some());
+            }
+            Ok(page)
+        })
+    }
+
+    fn files(&self, id: &str) -> BoxFuture<'_, Result<Vec<ListingFile>, String>> {
+        let id = id.to_owned();
+        Box::pin(async move {
+            let body = get(&format!("{API}/Mod/{id}?_csvProperties=_aFiles"), 1024 * 1024).await?;
+            let json: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+            Ok(parse_gamebanana_files(&json))
+        })
+    }
+
+    fn download(&self, file: &ListingFile, max: u64, on_bytes: Option<OnBytes>) -> BoxFuture<'_, Result<Fetched, String>> {
+        let url = file.url.clone();
+        Box::pin(async move {
+            if !url.starts_with("https://gamebanana.com/dl/") {
+                return Err("Not a GameBanana file".into());
+            }
+            get_telling(&url, max, on_bytes.as_ref()).await
+        })
+    }
+
+    fn page(&self, id: &str) -> String {
+        format!("https://gamebanana.com/mods/{id}")
+    }
+
+    fn source_of(&self, id: &str, file: &ListingFile) -> crate::library::SkinSource {
+        crate::library::SkinSource::Gamebanana { mod_id: id.parse().unwrap_or(0), file_id: file.id, page: self.page(id) }
+    }
+}
+
+/// A file name the launcher can read.
+pub fn readable_name(name: &str) -> bool {
+    let low = name.to_lowercase();
+    [".zip", ".rar", ".7z", ".pac", ".pcs"].iter().any(|e| low.ends_with(e))
+}
+
+/// GameBanana's mod: its name, submitter and files (`Mod/<id>`).
+pub async fn gamebanana_mod(id: u64) -> Result<(String, String, Vec<ListingFile>), String> {
+    let body = get(&format!("{API}/Mod/{id}?_csvProperties=_sName,_aSubmitter,_aFiles"), 1024 * 1024).await?;
+    let json: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    let author = json.pointer("/_aSubmitter/_sName").and_then(Value::as_str).unwrap_or_default().to_owned();
+    Ok((str_of(&json, "_sName"), author, parse_gamebanana_files(&json)))
+}
+
+/// What a mod's own page says of it, that the list doesn't.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AboutMod {
+    /// The page of who made it.
+    pub author_page: Option<String>,
+    /// What they wrote about it, as GameBanana has it: HTML (the page shows its text only).
+    pub description: String,
+}
+
+fn parse_about(json: &Value) -> AboutMod {
+    let member = json.pointer("/_aSubmitter/_idRow").and_then(Value::as_u64);
+    AboutMod { author_page: member.map(|id| format!("https://gamebanana.com/members/{id}")), description: str_of(json, "_sText") }
+}
+
+/// What GameBanana says of its mod `id`.
+pub async fn gamebanana_about(id: u64) -> Result<AboutMod, String> {
+    let body = get(&format!("{API}/Mod/{id}?_csvProperties=_aSubmitter,_sText"), 1024 * 1024).await?;
+    Ok(parse_about(&serde_json::from_slice(&body).map_err(|e| e.to_string())?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fighters::FIGHTERS;
+    use serde_json::json;
+
+    #[test]
+    fn every_fighter_has_a_category() {
+        for f in FIGHTERS.iter() {
+            assert!(gamebanana_category(u32::from(f.cosmetic)).is_some(), "{}", f.name);
+        }
+    }
+
+    #[test]
+    fn reads_an_index() {
+        let json = json!({
+            "_aMetadata": { "_nRecordCount": 120, "_bIsComplete": false, "_nPerpage": 30 },
+            "_aRecords": [
+                { "_idRow": 247084, "_sModelName": "Mod", "_sName": "Metal Mario", "_tsDateAdded": 100,
+                  "_tsDateModified": 200, "_nLikeCount": 7, "_nDownloadCount": 900,
+                  "_aSubmitter": { "_sName": "someone" },
+                  "_aSubCategory": { "_sProfileUrl": "https://gamebanana.com/mods/cats/10156" },
+                  "_aPreviewMedia": { "_aImages": [
+                    { "_sBaseUrl": "https://images.gamebanana.com/img/ss/mods",
+                      "_sFile": "a.jpg", "_sFile220": "220-90_a.jpg", "_sFile530": "530-90_a.jpg" },
+                    { "_sBaseUrl": "https://images.gamebanana.com/img/ss/mods", "_sFile": "b.jpg", "_sFile100": "100-90_b.jpg" },
+                    { "_sBaseUrl": "https://elsewhere.example", "_sFile": "c.jpg" }] } },
+                { "_idRow": 5, "_sModelName": "Wip", "_sName": "not a mod" },
+                { "_idRow": 6, "_sModelName": "Mod", "_sName": "No picture",
+                  "_aPreviewMedia": { "_aImages": [{ "_sBaseUrl": "https://elsewhere.example", "_sFile": "x.jpg" }] } }
+            ]
+        });
+        let page = parse_gamebanana_index(&json);
+        assert!(page.more);
+        assert_eq!(page.items.len(), 2);
+        let m = &page.items[0];
+        assert_eq!((m.id.as_str(), m.name.as_str(), m.author.as_str()), ("247084", "Metal Mario", "someone"));
+        assert_eq!(m.kind, Some(0x13), "Marth's category");
+        assert_eq!(m.thumb.as_deref(), Some("https://images.gamebanana.com/img/ss/mods/530-90_a.jpg"));
+        let shots: Vec<_> = m.shots.iter().map(|s| (s.small.rsplit('/').next().unwrap(), s.full.rsplit('/').next().unwrap())).collect();
+        assert_eq!(shots, [("220-90_a.jpg", "a.jpg"), ("100-90_b.jpg", "b.jpg")]);
+        assert_eq!((m.downloads, m.likes, m.updated), (900, 7, 200));
+        assert_eq!(page.items[1].thumb, None, "pictures only from GameBanana's own image host");
+    }
+
+    #[test]
+    fn reads_what_a_mod_says_of_itself() {
+        let about = parse_about(&json!({ "_aSubmitter": { "_idRow": 1740524, "_sName": "SJS" }, "_sText": "Gold.<br>Shiny." }));
+        assert_eq!(about.author_page.as_deref(), Some("https://gamebanana.com/members/1740524"));
+        assert_eq!(about.description, "Gold.<br>Shiny.");
+        assert_eq!(parse_about(&json!({})), AboutMod { author_page: None, description: String::new() });
+    }
+
+    #[test]
+    fn reads_files() {
+        let json = json!({ "_aFiles": [
+            { "_idRow": 489230, "_sFile": "metal_mario.zip", "_nFilesize": 1234 },
+            { "_idRow": 2, "_sFile": "pack.7z", "_nFilesize": 5 },
+            { "_idRow": 3, "_sFile": "notes.txt", "_nFilesize": 5 }
+        ]});
+        let files = parse_gamebanana_files(&json);
+        assert_eq!(files[0].url, "https://gamebanana.com/dl/489230");
+        assert!(files[0].readable && files[1].readable && !files[2].readable);
+    }
+}

@@ -597,6 +597,7 @@
 .featuredStock {
   width: 28px;
   height: 28px;
+  object-fit: contain;
 }
 
 .sideP1 .name {
@@ -765,6 +766,10 @@
   overflow: hidden;
   border-radius: 6px;
   background-color: black;
+}
+
+.cardWatchable {
+  cursor: pointer;
 }
 
 /* Brawl's stage pictures (128 x 112) have an 8 px dark frame: scaled so the frame is outside the card, centered

@@ -25,11 +25,14 @@ add_library(brawl_online_core STATIC
   include/BrawlOnline/Online/RoomMessages.h
   include/BrawlOnline/Online/RoomWatch.h
   include/BrawlOnline/Online/Rooms.h
+  include/BrawlOnline/Online/ConnectOrder.h
   include/BrawlOnline/Online/SetFormat.h
   include/BrawlOnline/Online/Spectate.h
   include/BrawlOnline/Online/SearchGames.h
+  include/BrawlOnline/Online/Skins.h
   include/BrawlOnline/Online/GameSwitchKept.h
   include/BrawlOnline/Online/SpectatorChat.h
+  include/BrawlOnline/Online/TagCheck.h
   include/BrawlOnline/Online/Timeouts.h
   include/BrawlOnline/Online/User.h
   include/BrawlOnline/Rollback/GameplayRollback.h
@@ -59,11 +62,13 @@ add_library(brawl_online_core STATIC
   src/Online/RoomMessages.cpp
   src/Online/RoomWatch.cpp
   src/Online/SearchGames.cpp
+  src/Online/Skins.cpp
   src/Online/GameSwitchKept.cpp
   src/Online/Rooms.cpp
   src/Online/SetFormat.cpp
   src/Online/Spectate.cpp
   src/Online/SpectatorChat.cpp
+  src/Online/TagCheck.cpp
   src/Online/User.cpp
   src/Rollback/GameplayRollback.cpp
   src/Rollback/GameplaySession.cpp

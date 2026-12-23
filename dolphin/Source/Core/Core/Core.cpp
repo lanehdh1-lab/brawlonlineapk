@@ -72,6 +72,7 @@
 #include "Core/NetPlayProto.h"
 #include "BrawlOnline/Online/GameAlive.h"
 #include "Core/Rollback/DolphinEngine.h"
+#include "Core/Rollback/GameplayOnlineBackend.h"
 #include "Core/Rollback/MachineSDCard.h"
 #include "BrawlOnline/Rollback/GameplaySession.h"
 #include "Core/Rollback/MachineSession.h"
@@ -597,6 +598,23 @@ static void EmuThread(Core::System& system, std::unique_ptr<BootParameters> boot
     INFO_LOG_FMT(CORE, "SD card: a machine session plays the session's card; its writes are "
                        "thrown away");
   }
+  else if (system.IsWii() && !Config::Get(Config::MAIN_WII_SD_CARD_OVERLAY).empty())
+  {
+    // The launcher's skin preview (docs/design/skins.md): the card with some files replaced.
+    std::string error;
+    const std::string overlay = Config::Get(Config::MAIN_WII_SD_CARD_OVERLAY);
+    if (auto storage = IOS::HLE::SDCardOverlayStorage::Open(
+            File::GetUserPath(F_WIISDCARDIMAGE_IDX), overlay, &error))
+    {
+      INFO_LOG_FMT(CORE, "SD card: {} ranges replaced from {} (read only)", storage->RangeCount(),
+                   overlay);
+      sd_card_session = std::move(storage);
+    }
+    else
+    {
+      ERROR_LOG_FMT(CORE, "SD card: overlay {} not used: {}", overlay, error);
+    }
+  }
   bool sync_sd_folder = !sd_card_session && system.IsWii() &&
                         Config::Get(Config::MAIN_WII_SD_CARD) &&
                         Config::Get(Config::MAIN_WII_SD_CARD_ENABLE_FOLDER_SYNC);
@@ -621,7 +639,10 @@ static void EmuThread(Core::System& system, std::unique_ptr<BootParameters> boot
   }};
 
   IOS::HLE::SetSDCardSessionStorage(sd_card_session);
-  Common::ScopeGuard sd_card_session_guard{[] { IOS::HLE::SetSDCardSessionStorage(nullptr); }};
+  Common::ScopeGuard sd_card_session_guard{[] {
+    IOS::HLE::SetSDCardSessionStorage(nullptr);
+    IOS::HLE::CloseListedSDCards();
+  }};
 
   // A stop while this thread was still starting (a session reads its whole SD card here, seconds
   // the first time) found no CPU to stop: HW::Init powers the CPU up again, and the game booted
@@ -979,7 +1000,6 @@ void Callback_NewField(Core::System& system)
   }
 
   AchievementManager::GetInstance().DoFrame();
-  Machine::OnViField();
 }
 
 void UpdateTitle(Core::System& system)
@@ -1099,6 +1119,13 @@ void DoFrameStep(Core::System& system)
   if (AchievementManager::GetInstance().IsHardcoreModeActive())
   {
     OSD::AddMessage("Frame stepping is disabled in RetroAchievements hardcore mode");
+    return;
+  }
+
+  // (It pauses first: MainWindow::Pause.)
+  if (Gprb::InOnlineSession())
+  {
+    OSD::AddMessage("Pausing is disabled in an online session");
     return;
   }
 

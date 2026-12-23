@@ -190,6 +190,7 @@ pub fn install(registry: &mut Registry, events: Events, s: &Arc<HostServices>, f
 
     // The update engine, and the app updater over it.
     let urls = ppo_accounts::config::resolve_service_urls(&*env);
+    let website = urls.website.clone();
     let engine = ppo_main::update_engine::AutoUpdater::new(
         ppo_main::update_engine::EngineEnv {
             platform: s.platform(),
@@ -248,6 +249,7 @@ pub fn install(registry: &mut Registry, events: Events, s: &Arc<HostServices>, f
             async move { updater.assert_up_to_date().await.map_err(adapters::launch_gate_error) }.boxed()
         }));
     }
+    let brawl_builds = crate::skin_cards::brawl_builds(&dolphin);
     // The updater asks the Dolphin manager whether it is busy.
     {
         let dolphin = dolphin.clone();
@@ -447,6 +449,24 @@ pub fn install(registry: &mut Registry, events: Events, s: &Arc<HostServices>, f
     };
     // Game assets.
     let game_assets = install_game_assets(registry, &events, s, &settings, &dolphin, &mods, Arc::new(check_iso.clone()));
+    // The Music tab (docs/design/music.md).
+    let music = crate::music_tab::music(&dolphin, PathBuf::from(&user_data), PathBuf::from(game_assets.cache_dir()), brawl_builds.clone());
+    ppo_music::setup::setup(registry, &music);
+    // The Skins page (docs/design/skins.md): costume previews by the render Dolphin, the Project+ HD textures, and what is
+    // brought in there, songs too.
+    ppo_skins::setup::setup(
+        registry,
+        events.clone(),
+        ppo_skins::setup::SkinsSetup {
+            dolphin: Arc::new(dolphin.clone()),
+            user_data: user_data.clone(),
+            builds: brawl_builds.clone(),
+            website,
+            songs: Some(Arc::new(ppo_music::setup::PageSongs(music.clone()))),
+        },
+    );
+    // The Brawl builds read their cards through the player's own skins and music (ppo-skins card_list.rs).
+    dolphin.set_build_cards(Arc::new(crate::skin_cards::SkinCards::new(PathBuf::from(&user_data), &dolphin, brawl_builds, music)));
     // EmissaryRecomp.
     let emissary = ppo_emissary::setup::setup(
         registry,
@@ -726,6 +746,8 @@ fn install_game_assets(
 /// The game's card: the first build that is there, has a card, and whose card the card check
 /// says is `game`. (`game` as the page sent it: one that is no text matches no card.)
 async fn find_game_card(builds: Vec<serde_json::Map<String, Value>>, boot: &str, game: &Value) -> Option<ppo_game_assets::game_stage_icons::GameCard> {
+    // Else the card of another release that uses the same tables (Cobalt 1.35's for a replay of it, with 1.35.2 here).
+    let mut same_tables = None;
     for build in builds {
         if adapters::truthy(build.get("missing").unwrap_or(&Value::Null)) || !adapters::truthy(build.get("sdPath").unwrap_or(&Value::Null)) {
             continue;
@@ -733,11 +755,17 @@ async fn find_game_card(builds: Vec<serde_json::Map<String, Value>>, boot: &str,
         let sd_path = build.get("sdPath").and_then(Value::as_str).map(str::to_owned);
         let launcher_path = build.get("launcherPath").and_then(Value::as_str).map(str::to_owned);
         let card = ppo_dolphin_mods::plus_family::identify_plus_family_card(&ppo_dolphin_mods::plus_family::PlusFamilyGame { sd_path: sd_path.clone(), launcher_path }, boot).await;
-        if let Some(card) = card.filter(|card| game.as_str() == Some(card.build.id.as_str())) {
-            return Some(ppo_game_assets::game_stage_icons::GameCard { sd_path: sd_path.unwrap_or_default(), folder: card.build.folder });
+        let (Some(card), Some(game)) = (card, game.as_str()) else { continue };
+        let found = ppo_game_assets::game_stage_icons::GameCard { sd_path: sd_path.unwrap_or_default(), folder: card.build.folder };
+        if card.build.id == game {
+            return Some(found);
+        }
+        use ppo_common::games_catalog::tables_of;
+        if tables_of(&card.build.id) == tables_of(game) {
+            same_tables.get_or_insert(found);
         }
     }
-    None
+    same_tables
 }
 
 /// What the modules do at quit, phase by phase, in the order they run.
