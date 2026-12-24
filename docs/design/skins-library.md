@@ -92,6 +92,11 @@ Project+ has 44 Masquerade lists, `pf/info/costumeslots/<cosmetic:02>.masq`. Eac
     Ganondorf, Pit, Dedede, R.O.B. and Knuckles) is asked for by the costume's number or by the first of its ten,
     so it is copied for both (`beside_body`). Until 2026-12-23 it was not, and a skin of these fighters never
     finished loading.
+  - **The effects in it.** Sonic's, Knuckles' and R.O.B.'s `Etc` files also hold the fighter's effects, a set for
+    each costume named after its number (`ef_sonicX05`), and Project+ looks the set up by the number of the costume
+    being played (`EffectsEX.asm`). The copy's set gets the copy's number (`name_effects`). Until 2026-12-24 it kept
+    the first one's, and offline a skin in a new slot had none of them: no trail or glow on Sonic's spin dash (bug
+    report #1018). Online the skin plays under its base costume's number, so they showed.
   - Two fighters that carry each other's files never get the same number: a Samus skin's copy for Zero Suit Samus
     would otherwise overwrite a Zero Suit Samus skin (`place`, by folder).
 - The overlay also carries:
@@ -417,8 +422,10 @@ started with a list, `[Core] WiiSDCardList`:
 
 - Dolphin looks up each card it opens (`OpenListedSDCard`). A card not in the list, or whose size or
   time is not the listed one, is read as it is.
-- The files are in `<userData>/skins/cards/`: `play.json` (a game's start), `snapshot.json` (the
-  snapshot makers), `textures.json` (replays and room games: textures only), `<build>.overlay`,
+- The files are in `<userData>/skins/cards/`: `play.json` (a game's start, Training Mode's too), `replays.json`
+  (replays and watched games) and `renders.json` (their videos) with `<build>.replays.overlay` and
+  `<build>.renders.overlay`, as Play may write its own meanwhile, `snapshot.json` (the snapshot makers),
+  `textures.json` (skin previews, an older release's replays and room games: textures only), `<build>.overlay`,
   `<build>.writes`.
 - An overlay has no dates of its own (`MADE`), so the same skins on the same card make the same
   bytes. A game-switch snapshot's fingerprint has the overlay's hash: a snapshot made with other
@@ -453,7 +460,13 @@ started with a list, `[Core] WiiSDCardList`:
   (`recomp_list`). It gets `BRAWL_SD_CARD_LIST` (that file) and `BRAWL_SD_CARD` (the card it starts
   on, which it opens as `UserData/sd.raw`). What the game writes on a card is dropped when it closes,
   as it was without skins, so its `.writes` file stays empty: it only tells the launcher that the
-  card's overlay is in use.
+  card's overlay is in use. Not in Training Mode: with `BRAWL_SD_KEEP_WRITES=1` the recomp fills the
+  `.writes` file as Dolphin does. A release without it plays Training Mode without skins (its writes go
+  on the card itself, which has the card's own file tables; the feature `keepsCardWrites`).
+
+- **Training Mode** (`ListUse::Training`, bug report #1019; none until 2026-12-24) has the skins, stages and music of
+  Play in Project+ on its own card. Its settings go through `.writes`, so the launcher puts them on the card when it
+  closes, and before it changes the card itself (an update, the replays it copies there).
 
 ### 7.2 Skins in other builds (`replace.rs`)
 
@@ -581,6 +594,12 @@ costume every machine has, and a skin shown online has the stock skeleton (§10.
 - **Another game.** The extra slots are Project+'s. In a game switched to in place
   (`docs/design/game-switch.md`) the map is empty; that game's own skins are in its card's overlay
   (§7.2).
+- **In the logs** (for bug reports). The launcher's main.log has the skins of each game start when they changed
+  (`skins_text`): fighter, slot, name, GameBanana mod and file, and whether it shows online or why not. The game's log
+  has each slot at its start, the skin of each lock-in (`Skins: locked in 0x16 slot 18 (159923262718)`) and of each
+  port that plays one, with whether its pictures came. The digits in brackets are the same in both logs. A skin that
+  plays offline only says so: the plugin leaves its slot in SKINS `offlineSlot` (+0x14, reserved before), which
+  nothing else reads.
 - `PPO_SKINS_IN_GAME=0` turns the whole Play overlay off.
 
 Not built: the stage select's cards, the results screen's and the pause's pictures of a skinned port;
@@ -617,7 +636,13 @@ in whichever slot it has it there. A player without it sees the stock costume, a
 - **A skin in the place of a costume** has its file on the card under a marker too, with a slot number from 0x80 that no CSS slot
   has, for a player who has the skin as an extra costume.
 - **Not shown:** on RANDOM, with P+'s alt costumes, and in team colours that give the player another costume.
-- **Replays and watched games** show the skins that the watching machine has on.
+- **Replays and watched games** show the skins that the watching machine has on (`ListUse::Replays`, `Renders`; until
+  2026-12-24 the launcher gave them no skins, bug report #1019). Nothing is picked there, so their overlay has no extra
+  slots: only the marker files, the skins in a costume's place and the stages that are safe online, with a `skins.json` in
+  the playback (or render) Dolphin's own `Online` folder. Music stays Project+'s. A replay from before the ids (2026-12-23)
+  doesn't say who played in which skin, so there only the ones in a costume's place show. While a
+  playback Dolphin has the card open, a second one (Multiview) gets the same overlay. An older Project+ release's replay
+  plays on that release's card, whose costumes the skins were not checked against: textures only.
 
 ## 9. Tests
 
@@ -641,7 +666,7 @@ in whichever slot it has it there. A player without it sees the stock costume, a
   `cargo test -p skin_check` and `-p ppo-mod-pack`.
 - `harness/tests/test_skin_online.py` (slow, in game): an own skin in a Direct and an Unranked game
   (§10.5); a switch from Project+ to Cobalt with skins in both; the card left as it is
-  with a skin on; vBrawl alone with a skin in a costume's place. `test_skins_shared.py`: players who have the same
+  with a skin on; vBrawl alone with a skin in a costume's place; a replay of a game played in a skin. `test_skins_shared.py`: players who have the same
   skin on (§8.1), in Unranked, a room, Ranked and 2v2, and a room's watcher. `test_skin_big_online.py`: the largest skins (§11.1).
 - `pages/skins/skins_page.test.tsx` (vitest) covers:
   - the list, and which skins' pictures are asked for

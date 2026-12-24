@@ -7,6 +7,10 @@ to the match.
   the file it goes on at its start. The card's file is not written.
 - test_only_the_owner_hears_it_online: an Unranked game where one player has it, and a skin on as well: their
   game plays it and shows the skin, the other's plays the stage's own, and the confirmed frames agree.
+- test_the_waiting_room_plays_the_players_songs: two songs for the online waiting room (bug #1021), whose stage keeps its own:
+  the room draws one of the two, by the odds in the stage's file.
+- test_a_list_too_long_leaves_the_fighters_commands_alone: more songs on Battlefield than the game has room for, as an
+  older launcher let a player add (bug #1017): P+'s commands after the list are whole, and wavedashes over the edges end.
 - test_an_own_song_on_a_mod: the menu's one track on a mod of P+ (PPHARNESS_MOD_FOLDER).
 
 Either engine: with PPHARNESS_RECOMP the instances PPHARNESS_RECOMP_NAMES matches (music, mus-a, musmod) are
@@ -153,6 +157,75 @@ def test_an_own_song_plays_and_loops(dolphin: Callable[..., DolphinInstance], gp
     assert card.stat().st_mtime_ns == stamp and card.stat().st_size == size
 
 
+EDGE_COMMANDS = (0x8053FF00, 0x100)   # P+ 3.2.1's Edge.asm: landing at an edge
+
+
+def test_a_list_too_long_leaves_the_fighters_commands_alone(dolphin: Callable[..., DolphinInstance], gpu_backend: str,
+                                                            tmp_path: Path) -> None:
+    user_data = tmp_path / "launcher"
+    cards = user_data / "skins" / "cards" / "play.json"
+    inst = dolphin("muslong", config=InstanceConfig(cpu_thread=True, video_backend=gpu_backend,
+                                                    dolphin_ini={"Core": {"WiiSDCardList": str(cards)}}), client_timeout=60.0, boot="netplay")
+    card = inst.create() / "Wii" / "sd.raw"
+    if PLUGIN.exists():
+        patch_sd.patch_image(card, [(PLUGIN.read_bytes(), patch_sd.plugin_sd_path(PLUGIN))])
+    t = np.arange(RATE) / RATE
+    waves = [_wav(tmp_path / f"{i:02} A song with a name.wav", 0.4 * np.sin(2 * np.pi * (300 + 10 * i) * t)) for i in range(56)]
+    setup = (user_data, inst.user_dir / "Online", "offline", ("pplus", "Project+"), card)
+    got = music_setup(*setup, *(f"import:{w}" for w in waves), {"op": "add", "lists": ["Battlefield"], "key": "c:$1"})
+    # As a launcher that let more on the list wrote it.
+    changes = user_data / "music" / "pplus.json"
+    now = json.loads(changes.read_text(encoding="utf-8"))
+    now["lists"]["Battlefield"]["added"] = [f"c:{s[0]}" for s in got["songs"]]
+    changes.write_text(json.dumps(now), encoding="utf-8")
+    music_setup(*setup)
+
+    inst.launch()
+    inst.connect()
+    c: Any = inst.client
+    c.wait_state("running", timeout=120)
+    B.wait_scene(c, [B.Scene.MAIN_MENU], 60 * 90)
+    B.step(c, 120)
+    for buttons in (["B"], ["DUP"], ["A"], ["A"]):        # the ONLINE page -> main menu -> Versus
+        B.tap(c, 0, buttons, hold=4, release=4)
+        B.step(c, 60)
+    B.wait_scene(c, [B.Scene.CSS], 60 * 20)
+    B.step(c, 60)
+    before = c.read_mem(*EDGE_COMMANDS)
+    assert any(before)
+    B.start_match_local(c, {0: "mario", 1: "mario"}, stage="battlefield", stocks=4, minutes=3, force_rules=True)
+    count = c.read_u32(0x8053F204)
+    size = c.read_u16(0x8053F208)
+    whole = c.read_mem(*EDGE_COMMANDS) == before
+    print("list", count, "songs", size, "bytes; edge commands whole:", whole)
+    B.step(c, 120)
+
+    def me() -> Any:
+        return next(p for p in B.read_match_state(c.read_mem).players if p.port == 0)
+
+    # Wavedashes to the left until the stage's edge is behind: a landing (0x19) always ends.
+    longest, seen = 0, []
+    for _ in range(14):
+        B.tap(c, 0, ["X"], hold=2, release=2)
+        c.pad_set(0, buttons=["L"], main=(20, 75), l=255)
+        B.step(c, 4)
+        c.pad_clear(0)
+        landing = 0
+        for _ in range(40):
+            B.step(c, 1)
+            landing = landing + 1 if me().action == 0x19 else 0
+            longest = max(longest, landing)
+        p = me()
+        seen.append((p.action, round(p.x or 0, 1), round(p.y or 0, 1)))
+        if (p.y or 0) < -10:
+            break
+    print("wavedashes", seen, "longest landing", longest)
+    c.screenshot(str(tmp_path / "match.png"))
+    inst.stop()
+    assert whole and count > 40
+    assert longest < 30, seen
+
+
 @pytest.fixture(scope="module")
 def backend(tmp_path_factory: pytest.TempPathFactory) -> Iterator[OnlineBackend]:
     yield from _backend(tmp_path_factory)   # Unranked on Smashville and Dream Land
@@ -204,6 +277,43 @@ def test_only_the_owner_hears_it_online(backend: OnlineBackend, dolphin: Callabl
     for g in (a, b):
         g.c.mm_cancel()
     assert f"bo/{songs[0]}" in streams[0] and not any(s.startswith("bo/") for s in streams[1]), streams
+
+
+@pytest.mark.server
+def test_the_waiting_room_plays_the_players_songs(backend: OnlineBackend, dolphin: Callable[..., DolphinInstance],
+                                                  gpu_backend: str, tmp_path: Path) -> None:
+    user_data = tmp_path / "launcher"
+    songs: list[str] = []
+    room = ["Waiting_Room"]
+    t = np.arange(4 * RATE) / RATE
+    other = _wav(tmp_path / "other.wav", 0.4 * np.sin(2 * np.pi * 500 * t))
+
+    def own(d: Path) -> None:
+        got = music_setup(user_data, d / "Online", "play", ("pplus", "Project+"), d / "Wii" / "sd.raw",
+                          f"import:{_tones(tmp_path / 'tones.wav')}", f"import:{other}",
+                          {"op": "add", "lists": room, "key": "c:$1"}, {"op": "add", "lists": room, "key": "c:$2"},
+                          {"op": "on", "lists": room, "key": "d:26ff", "on": False})
+        songs.extend(s[0] for s in got["songs"])
+
+    cards = user_data / "skins" / "cards" / "play.json"
+    a = _boot(dolphin, "mus-a", backend, backend.create_user("musr", "MUSR"), gpu_backend, "music-room", "gameplay", tmp_path,
+              before_launch=own, dolphin_ini={"Core": {"WiiSDCardList": str(cards)}})
+    a.to_main_menu()
+    a.to_online_page()
+    a.to_css("unranked")
+    _search_unranked(a)
+    t0 = time.monotonic()
+    while a.scene() != "scMelee" and time.monotonic() - t0 < 40:
+        time.sleep(0.2)
+    time.sleep(3)
+    streams = _streams(game_output(a.inst))
+    count = a.c.read_u32(0x8053F204)
+    odds = [a.c.read_mem(0x8053F20C + 16 * i + 7, 1)[0] for i in range(count)]
+    a.shot("waiting-room")
+    a.c.mm_cancel()
+    print("room", streams[-3:], "odds", odds)
+    assert a.scene() == "scMelee" and streams[-1] in {f"bo/{s}" for s in songs}, streams
+    assert odds == [40] * 7 + [0, 0]   # a match on Training Room has its own seven
 
 
 @pytest.mark.mods_only

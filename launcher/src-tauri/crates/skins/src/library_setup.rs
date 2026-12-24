@@ -55,6 +55,7 @@ pub fn card_list(
 ) -> Result<PathBuf, String> {
     let pplus = |build: &BuildCard, out: &Path, more: &PlayerFiles| match use_ {
         ListUse::Play { .. } => play_overlay(user_data, &build.card, online_dir, out, more),
+        ListUse::Replays { .. } | ListUse::Renders => replay_overlay(user_data, &build.card, online_dir, out, more),
         _ => make_overlay(user_data, &build.card, out, more).map(|made| made.is_some()),
     };
     write_list(user_data, &open_library(user_data), builds, disc_of_settings().as_ref(), use_, &pplus, more)
@@ -65,7 +66,23 @@ pub fn card_list(
 /// records open online (online::play_files). `Online/skins.json` in `online_dir` tells the game of
 /// those slots. `more` goes on the card with them. False when there is nothing to add.
 pub fn play_overlay(user_data: &Path, card: &Path, online_dir: &Path, out: &Path, more: &PlayerFiles) -> Result<bool, String> {
-    let made = make_overlay(user_data, card, out, more);
+    tell_game(make_overlay(user_data, card, out, more), online_dir)
+}
+
+/// [`play_overlay`] for replays and watched games: nothing is picked there, so the skins get no extra slots, only
+/// the files the game opens for a player who played in one (§8.1), and those in a costume's place.
+fn replay_overlay(user_data: &Path, card: &Path, online_dir: &Path, out: &Path, more: &PlayerFiles) -> Result<bool, String> {
+    let library = open_library(user_data).only_read();
+    let made = if skins_in_game() && library.all().iter().any(|s| s.enabled) {
+        skins_overlay(user_data, card, out, more, library, false)
+    } else {
+        without_skins(card, out, more)
+    };
+    tell_game(made, online_dir)
+}
+
+/// Writes `Online/skins.json` in `online_dir` for the overlay `made`. False when there is none.
+fn tell_game(made: Result<Option<play_files::PlayFiles>, String>, online_dir: &Path) -> Result<bool, String> {
     // (Also without skins, or when they can't be used: the last start's slots go.)
     let none = play_files::PlayFiles::default();
     let told = made.as_ref().ok().and_then(|m| m.as_ref()).unwrap_or(&none);
@@ -73,14 +90,16 @@ pub fn play_overlay(user_data: &Path, card: &Path, online_dir: &Path, out: &Path
     Ok(made?.is_some())
 }
 
+/// An overlay with `more` alone; None when that is nothing.
+fn without_skins(card: &Path, out: &Path, more: &PlayerFiles) -> Result<Option<play_files::PlayFiles>, String> {
+    if more.is_empty() {
+        return Ok(None);
+    }
+    write_play_overlay(card, &more.files, &more.hosted, out).map(|()| Some(play_files::PlayFiles::default()))
+}
+
 /// Writes [`play_overlay`]'s file; the skins in it.
 fn make_overlay(user_data: &Path, card: &Path, out: &Path, more: &PlayerFiles) -> Result<Option<play_files::PlayFiles>, String> {
-    let without_skins = || {
-        if more.is_empty() {
-            return Ok(None);
-        }
-        write_play_overlay(card, &more.files, &more.hosted, out).map(|()| Some(play_files::PlayFiles::default()))
-    };
     let mut library = open_library(user_data);
     // Skins added before the card or the disc could show their skeleton, or under older rules.
     match library.recheck(Some(card)) {
@@ -89,25 +108,40 @@ fn make_overlay(user_data: &Path, card: &Path, out: &Path, more: &PlayerFiles) -
         Err(e) => LOG.warn(format!("Play: skins not checked again: {e}")),
     }
     if !skins_in_game() || !library.all().iter().any(|s| s.enabled) {
-        return without_skins();
+        return without_skins(card, out, more);
     }
     match library.drop_unplaced(card)? {
         0 => {}
         n => LOG.warn(format!("Play: no room for {n} skins, turned off")),
     }
+    skins_overlay(user_data, card, out, more, library, true)
+}
+
+/// Writes the overlay with the skins of `library` that are on; `extra_slots`: they can be picked too.
+fn skins_overlay(
+    user_data: &Path,
+    card: &Path,
+    out: &Path,
+    more: &PlayerFiles,
+    mut library: Library,
+    extra_slots: bool,
+) -> Result<Option<play_files::PlayFiles>, String> {
     let (fighters, placements) = library.assign(card)?;
     let vol = open_card(card)?;
-    let mut skins = Vec::new();
-    for p in &placements {
-        let pac = std::fs::read(library.pac_path(&p.sha256)).map_err(|e| e.to_string())?;
-        let [csp, stc, bp] = library.pictures(&p.sha256);
-        skins.push(SkinData { placement: p.clone(), pac, csp, stc, bp });
+    let mut files = Vec::new();
+    if extra_slots {
+        let mut skins = Vec::new();
+        for p in &placements {
+            let pac = std::fs::read(library.pac_path(&p.sha256)).map_err(|e| e.to_string())?;
+            let [csp, stc, bp] = library.pictures(&p.sha256);
+            skins.push(SkinData { placement: p.clone(), pac, csp, stc, bp });
+        }
+        files = overlay_files(&vol, PPLUS_ROOT, &fighters, &skins)?;
+        LOG.info(format!("Play: {} skins in extra slots ({} files)", skins.len(), files.len()));
     }
-    let mut files = overlay_files(&vol, PPLUS_ROOT, &fighters, &skins)?;
-    LOG.info(format!("Play: {} skins in extra slots ({} files)", skins.len(), files.len()));
     let replaced = replace_costumes(&library, &vol, &mut files)?;
-    if files.is_empty() {
-        return without_skins();
+    if files.is_empty() && placements.is_empty() {
+        return without_skins(card, out, more);
     }
     // The same skins under their marker names, for online matches, with CARD_MARGIN left for the game's own
     // writes (or a quarter of what is free on a fuller card, one that can't be made larger).
@@ -122,7 +156,50 @@ fn make_overlay(user_data: &Path, card: &Path, out: &Path, more: &PlayerFiles) -
     let hosted: Vec<_> = play.virtual_files.iter().chain(&more.hosted).cloned().collect();
     write_play_overlay(card, &files, &hosted, out)?;
     LOG.info(format!("Play: {} of {} skins show online", play.virtual_files.len(), play.own.len() + replaced.len()));
+    log_skins(out, skins_text(&library, &play));
     Ok(Some(play))
+}
+
+/// The skins of a game start, one a line, for bug reports: the fighter, the slot, the name, where it came from, and
+/// whether it shows online (else why not). The game's own log names a skin by its slot and the first part of its ids.
+fn skins_text(library: &Library, play: &play_files::PlayFiles) -> Vec<String> {
+    let line = |kind: u32, ids: &str, place: String, online: bool| {
+        // (Only its ids are in `play`, which start with the file's hash.)
+        let skin = library.all().iter().find(|s| s.kind == kind && s.ids() == ids)?;
+        let fighter = by_kind(kind).map_or("?", |f| f.name);
+        let from = match &skin.source {
+            SkinSource::Gamebanana { mod_id, file_id, .. } => format!("GameBanana mod {mod_id} file {file_id}"),
+            SkinSource::File => "a file".to_string(),
+            SkinSource::Url { .. } => "a link".to_string(),
+        };
+        let shows = match (online, skin.checks.online()) {
+            (true, _) => "online".to_string(),
+            (false, true) => "offline only: no room on the card".to_string(),
+            (false, false) => format!("offline only: {}", skin.checks.findings.join(", ")),
+        };
+        let id: String = ids.chars().take(12).collect();
+        Some(format!("{fighter} {place} ({id}) \"{}\", {from}, {shows}", skin.name))
+    };
+    let own = play.own.iter().filter_map(|o| line(o.kind, &o.ids, format!("slot {}", o.slot), o.online));
+    let replaced = play.replaced.iter().filter_map(|r| {
+        line(r.kind, &r.ids, format!("slot {} in the place of costumes {:?}", r.slot, r.costumes), true)
+    });
+    own.chain(replaced).collect()
+}
+
+/// `lines` in the log for the overlay `out`, when they aren't what it had last. Warnings, as the log file of a release
+/// keeps nothing below.
+fn log_skins(out: &Path, lines: Vec<String>) {
+    static LAST: std::sync::Mutex<BTreeMap<PathBuf, Vec<String>>> = std::sync::Mutex::new(BTreeMap::new());
+    let mut last = LAST.lock().unwrap();
+    if last.get(out) == Some(&lines) {
+        return;
+    }
+    LOG.warn(format!("{} skins in the game ({})", lines.len(), out.file_stem().unwrap_or_default().to_string_lossy()));
+    for line in &lines {
+        LOG.warn(format!("  {line}"));
+    }
+    last.insert(out.to_path_buf(), lines);
 }
 
 /// Puts the skins that take the place of a costume of Project+'s in `files`, with their pictures. Everyone who
@@ -1277,6 +1354,59 @@ mod tests {
         assert!(!lib.get(&shas[2]).unwrap().enabled);
         lib.set_enabled(&shas[0], false).unwrap();
         assert!(lib.replacing().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nothing is picked in a replay: no extra slot, but the file for a player who played in the skin, whose game
+    /// is told of it in the playback Dolphin's folder. The library stays as it is.
+    #[test]
+    fn a_replays_card_has_the_skins_that_are_on_and_no_extra_slots() {
+        let dir = crate::online::testing::temp_dir("replay-overlay");
+        let card = card(&dir);
+        let (mut lib, shas) = library(&dir, &card, "FitMario00", 1);
+        let (out, online) = (dir.join("a.overlay"), dir.join("Online"));
+        let builds = [BuildCard { id: PPLUS.into(), name: "Project+".into(), card: card.clone(), folder: "Project+".into() }];
+        let write = |use_| card_list(&dir, &online, &builds, use_, &|_| PlayerFiles::default()).unwrap();
+        let told = || std::fs::read_to_string(online.join("skins.json")).unwrap();
+        // None on: no overlay.
+        assert!(!replay_overlay(&dir, &card, &online, &out, &PlayerFiles::default()).unwrap());
+        lib.set_enabled(&shas[0], true).unwrap();
+        let library = std::fs::read(dir.join("skins/library.json")).unwrap();
+        for use_ in [ListUse::Replays { running: false }, ListUse::Renders] {
+            write(use_);
+            assert!(told().contains(&shas[0][..12]), "{}", told());
+            std::fs::remove_file(online.join("skins.json")).unwrap();
+        }
+        assert!(std::fs::read(dir.join("skins/library.json")).unwrap() == library);
+        let overlay = std::fs::read(dir.join("skins/cards/pplus.replays.overlay")).unwrap();
+        let has = |overlay: &[u8], text: &str| overlay.windows(text.len()).any(|w| w == text.as_bytes());
+        // (The library's file is read where it is; the new number's file and the CSS's lists are Play's alone.)
+        assert!(has(&overlay, &format!("{}.pac", shas[0])));
+        write(ListUse::Training);
+        let training = std::fs::read(dir.join("skins/cards/pplus.overlay")).unwrap();
+        let slots = |overlay: &[u8]| overlay.windows(6).filter(|w| *w == [0, 0, 9, 6, 0, 50]).count();
+        assert_eq!((slots(&overlay), slots(&training)), (0, 1));
+        // Training Mode has no online game to tell.
+        assert!(!online.join("skins.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_log_names_the_skins_of_a_start_and_why_one_is_offline_only() {
+        let dir = crate::online::testing::temp_dir("skins-text");
+        let card = card(&dir);
+        let (mut lib, shas) = library(&dir, &card, "FitMario00", 2);
+        for sha in &shas {
+            lib.set_enabled(sha, true).unwrap();
+        }
+        let mut play = make_overlay(&dir, &card, &dir.join("a.overlay"), &PlayerFiles::default()).unwrap().unwrap();
+        let lib = open_library(&dir);
+        assert_eq!(play.own.len(), 2);
+        let name = &lib.get(&shas[0]).unwrap().name;
+        let line = |o: &play_files::OwnSlot, shows: &str| format!("Mario slot {} ({}) \"{name}\", a file, {shows}", o.slot, &o.ids[..12]);
+        assert_eq!(skins_text(&lib, &play)[0], line(&play.own[0], "online"));
+        play.own[0].online = false;
+        assert_eq!(skins_text(&lib, &play)[0], line(&play.own[0], "offline only: no room on the card"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
