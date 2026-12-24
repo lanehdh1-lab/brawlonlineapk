@@ -1,4 +1,5 @@
 import type { MusicSong } from "@music/types";
+import type { StageSkin } from "@stages/types";
 
 // The Skins tab (docs/design/skins.md): a fighter's costumes shown live by the game, and the
 // Project+ HD texture pack.
@@ -140,8 +141,16 @@ export type SkinsDisk = { skins: number; cache: number };
 
 export type ImportResult = { added: LibrarySkin[]; refused: ImportRefusal[] };
 
-/** What was brought in: skins, how many texture packs, and songs (and why others were not taken). */
-export type Imported = ImportResult & { packs: number; songs: MusicSong[]; refusedSongs: string[] };
+/** What was brought in: skins, how many texture packs, stages, and songs (and why others were not taken). */
+export type Imported = ImportResult & {
+  packs: number;
+  songs: MusicSong[];
+  refusedSongs: string[];
+  stages: StageSkin[];
+};
+
+/** The part of the page something is brought in from: what has more in it is brought in for that. */
+export type ImportFrom = "skins" | "stages" | "music";
 
 /** Where the Install list comes from. */
 export type ListingSource = "gamebanana";
@@ -162,10 +171,20 @@ export type ListingItem = {
   /** Its screenshots, the first one first. */
   shots: ListingShot[];
   page: string;
+  /** 0 when the list doesn't say (`listingDownloads`). */
   downloads: number;
   likes: number;
-  /** Seconds since 1970. */
+  views: number;
+  /** Seconds since 1970, as the next two. */
+  added: number;
+  /** When its author last posted an update of it, or added it. */
+  refreshed: number;
+  /** When anything about it last changed. */
   updated: number;
+  /** The site shows it only behind a warning. */
+  mature: boolean;
+  /** It is a stage, not a skin. */
+  stage?: boolean;
   /** What our own check of the mod's file found (checked.rs), null when it isn't known. */
   checked: ListingChecked | null;
 };
@@ -180,7 +199,21 @@ export type ListingPage = {
   checked: boolean;
 };
 
-export type ListingSort = "popular" | "new";
+/** By downloads (`popular`), likes, views, the date added, the last update, or the name. */
+export type ListingSort = "popular" | "liked" | "viewed" | "new" | "updated" | "name";
+
+/** Which entries the Install list has, and in which order. */
+export type ListingQuery = {
+  /** gmCharacterKind; null: every fighter. */
+  kind: number | null;
+  /** Only names with this in them. */
+  search: string;
+  sort: ListingSort;
+  /** Only what the site has featured. */
+  featured: boolean;
+  /** Only those added since (seconds since 1970). */
+  since: number | null;
+};
 
 /** It may be enabled (library.rs SkinChecks::usable): not refused and it fits (before the packaging tool: the
  * fighter's own skeleton, and it fits). */
@@ -220,9 +253,10 @@ export type SkinsApi = {
   library(): Promise<Library>;
   /**
    * Brings in files or folders, whatever is in them (ppo-skins bring_in.rs): costume files and textures that repaint a
-   * costume become skins, other textures a texture pack of `build`, and songs the Music tab's (`music`: those first).
+   * costume become skins, other textures a texture pack of `build`, stages the Stages tab's and songs the Music tab's
+   * (`from`'s own first).
    */
-  importFiles(paths: string[], build: string, music: boolean): Promise<Imported>;
+  importFiles(paths: string[], build: string, from: ImportFrom): Promise<Imported>;
   /** Turns a skin on in Project+ as an extra costume, or off. */
   enableSkin(sha256: string, on: boolean): Promise<Library>;
   removeSkin(sha256: string): Promise<Library>;
@@ -253,26 +287,36 @@ export type SkinsApi = {
   setPicture(sha256: string, kind: PictureKind, path: string): Promise<Library>;
   /** Takes the player's picture off a skin: it has the one it came with again, or none. */
   resetPicture(sha256: string, kind: PictureKind): Promise<Library>;
-  /** Makes these pictures of these skins, in the game; each skin's come to `onPicturesMade`. */
-  makePictures(wanted: { sha256: string; kinds: PictureKind[] }[]): Promise<void>;
+  /**
+   * Makes these pictures of these skins, in the game; each skin's come to `onPicturesMade`. `auto`: the player didn't
+   * ask for them now, so they wait while a game is open.
+   */
+  makePictures(wanted: { sha256: string; kinds: PictureKind[] }[], auto?: boolean): Promise<void>;
+  /** These are no longer wanted: `onPicturesMade` isn't told of a skin with none left. */
+  cancelPictures(wanted: { sha256: string; kinds: PictureKind[] }[]): Promise<void>;
   /** A skin has the pictures asked for (`made` false: they could not be made). */
   onPicturesMade(handle: (sha256: string, made: boolean) => void): () => void;
   disk(): Promise<SkinsDisk>;
   /** Deletes `SkinsDisk.cache`. */
   clearCache(): Promise<void>;
-  /** The Install list of a fighter (gmCharacterKind; null: every fighter), of the names with `search` in them, page
-   * from 1. */
-  listing(kind: number | null, search: string, page: number, sort: ListingSort): Promise<ListingPage>;
+  /** The Install list, page from 1. */
+  listing(query: ListingQuery, page: number): Promise<ListingPage>;
+  /** How often these entries (by id) were downloaded. */
+  listingDownloads(ids: string[]): Promise<Record<string, number>>;
   /** What the site a mod is from says of it (`id`: GameBanana's mod id). */
   aboutMod(id: string): Promise<AboutMod>;
+  /** The mod with this id, as the list has it. */
+  listingItem(id: string): Promise<ListingItem>;
   /** Downloads and checks an entry without installing it. */
   lookAtListing(item: ListingItem): Promise<LookedMod>;
-  /** Installs an entry; `shas`: only these of its skins. */
-  installListing(item: ListingItem, shas?: string[]): Promise<ImportResult>;
-  /** An entry looked at or installed is this far (0..1; null: it failed). */
+  /** Installs an entry; `shas`: only these of its skins. Null: it was cancelled. */
+  installListing(item: ListingItem, shas?: string[]): Promise<ImportResult | null>;
+  /** Stops the entry's install. */
+  cancelListing(item: ListingItem): Promise<void>;
+  /** An entry looked at or installed is this far (0..1; null: it failed or was cancelled). */
   onListingProgress(handle: (source: ListingSource, id: string, progress: number | null) => void): () => void;
   /** Brings in a link the same way (GameBanana, MediaFire, Dropbox, Drive, a file's). */
-  importLink(url: string, build: string, music: boolean): Promise<Imported>;
+  importLink(url: string, build: string, from: ImportFrom): Promise<Imported>;
   /** The thumbnails made of these skins (data: URLs); the others are made, these first, each coming to `onThumbnail`. */
   thumbnails(shas: string[]): Promise<Record<string, string>>;
   onThumbnail(handle: (sha256: string, url: string | null) => void): () => void;

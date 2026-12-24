@@ -3,13 +3,13 @@
 use crate::audio;
 use crate::brstm::{Brstm, Pcm};
 use crate::card::{self, CardMusic};
-use crate::changes::{find, GameMusic, Op};
-use crate::library::{Edit, Library, Song};
+use crate::changes::{GameMusic, Op};
+use crate::library::{self, Edit, Library, PlaylistOp, Song, Source};
 use crate::listing;
 use crate::tlst::FIRST_CARD_ID;
 use ppo_brawl_assets::fat32_writer::Fat32Volume;
 use ppo_core::Scope;
-use ppo_ipc::{Empty, IpcError, Registry, Success};
+use ppo_ipc::{Empty, Events, IpcError, Registry, Success};
 use futures::future::BoxFuture;
 use futures::FutureExt;
 use ppo_skins::bring_in::{BroughtSongs, Songs};
@@ -19,7 +19,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 const LOG: Scope = Scope::new("music");
@@ -31,6 +32,12 @@ const UNDOS: usize = 50;
 const MAX_IMPORT: u64 = 256 * 1024 * 1024;
 /// The files looked at in a folder that is imported.
 const MAX_FOLDER: usize = 20_000;
+/// The most songs converted at the same time.
+const AT_ONCE: usize = 4;
+/// A file larger than this can be an hour of sound, 2 GB while it is converted: one of those at a time.
+const LARGE: u64 = 24 * 1024 * 1024;
+/// A song came into the library: the page reads it again.
+const MUSIC_ADDED: &str = "music_added";
 
 /// The room music leaves on a game's card for the player's skins: all that can be on in a game at once
 /// (ppo-skins library.rs, MAX_SKINS_ON) take some 200 MB.
@@ -75,6 +82,15 @@ pub struct Music {
     cards: Mutex<HashMap<String, Read>>,
     /// The changes and the library are read, changed and saved one at a time.
     turn: Mutex<HashMap<String, Vec<GameMusic>>>,
+    /// One import of files after another. What the page asks for meanwhile doesn't wait for this.
+    importing: Mutex<()>,
+    events: OnceLock<Events>,
+}
+
+/// A song's file: in memory, or still on disk.
+enum SongFile {
+    Read(Vec<u8>),
+    At(PathBuf),
 }
 
 #[derive(Deserialize)]
@@ -95,6 +111,10 @@ struct SongPayload {
     id: String,
     #[serde(default)]
     edit: Edit,
+}
+#[derive(Deserialize)]
+struct PlaylistPayload {
+    change: PlaylistOp,
 }
 #[derive(Deserialize)]
 struct LastStockPayload {
@@ -138,7 +158,7 @@ fn added_json((added, refused): (Vec<Song>, Vec<String>)) -> Value {
 
 impl Music {
     pub fn new(deps: MusicSetup) -> Arc<Music> {
-        Arc::new(Music { deps, cards: Mutex::default(), turn: Mutex::default() })
+        Arc::new(Music { deps, cards: Mutex::default(), turn: Mutex::default(), importing: Mutex::default(), events: OnceLock::new() })
     }
 
     fn build(&self, id: &str) -> Result<Build, String> {
@@ -178,7 +198,7 @@ impl Music {
             .map(|l| {
                 let rows = music.rows(&card, &songs, l);
                 let one = music.one(&card, &rows, l);
-                (l.clone(), json!({ "rows": rows, "one": one, "changed": music.changed(&card, l) }))
+                (l.clone(), json!({ "rows": rows, "one": one, "changed": music.changed(&card, l), "playlists": music.playlists(&songs, l) }))
             })
             .collect();
         Ok(json!({
@@ -190,6 +210,7 @@ impl Music {
             "lists": lists,
             "everywhere": music.everywhere,
             "songs": songs.all(),
+            "playlists": songs.playlists(),
             "undos": undos,
         }))
     }
@@ -204,12 +225,8 @@ impl Music {
             Some(op) => {
                 let was = music.clone();
                 let songs = self.library();
-                let taken = |m: &GameMusic| m.card_files(&card, &songs).1.iter().map(|f| u64::from(f.size)).sum::<u64>();
                 music.apply(&card, &songs, op)?;
-                let now = taken(&music);
-                if now > taken(&was) && now > music_room(&build.card)? {
-                    return Err("There is no room for this song on the game's SD card.".into());
-                }
+                has_room(&build, taken(&was, &card, &songs), taken(&music, &card, &songs))?;
                 if music != was {
                     undos.push(was);
                     let over = undos.len().saturating_sub(UNDOS);
@@ -262,7 +279,7 @@ impl Music {
             return heard(&std::fs::read(songs.path(&s.file)).map_err(|e| e.to_string())?, f64::from(s.volume) / 127.0);
         }
         let card = self.card(build)?;
-        let e = find(&card, key).ok_or("This game has no such song.")?;
+        let e = card.song(key).ok_or("This game has no such song.")?;
         let on_card = e.id >= FIRST_CARD_ID;
         let file = match &e.file {
             Some(f) if on_card => f.clone(),
@@ -286,14 +303,14 @@ impl Music {
         }
         let h = song()?;
         let bytes = ppo_brawl_assets::wav::encode_wav(f64::from(h.pcm.rate), &h.pcm.channels).map_err(|e| e.to_string())?;
-        crate::library::write_whole(&wav, &bytes)?;
+        library::write_whole(&wav, &bytes)?;
         let out = json!({
             "file": format!("music/play/{tag}.wav"),
             "seconds": h.pcm.len() as f64 / f64::from(h.pcm.rate),
             "loop": h.looped,
             "gain": h.gain,
         });
-        crate::library::write_whole(&about, out.to_string().as_bytes())?;
+        library::write_whole(&about, out.to_string().as_bytes())?;
         let mut old: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(&dir)
             .into_iter()
             .flatten()
@@ -321,7 +338,7 @@ impl Music {
                 let card = self.card(build)?;
                 let root = card.sound.strip_suffix("/sound").unwrap_or_default();
                 let names = json!(crate::art::extract(&Music::volume(build)?, root, &dir)?);
-                crate::library::write_whole(&dir.join("pictures.json"), json!({ "version": version, "names": names }).to_string().as_bytes())?;
+                library::write_whole(&dir.join("pictures.json"), json!({ "version": version, "names": names }).to_string().as_bytes())?;
                 names
             }
         };
@@ -329,8 +346,77 @@ impl Music {
     }
 
     fn add(&self, got: listing::Got) -> Result<(Vec<Song>, Vec<String>), String> {
-        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        self.library().add(got.bytes, &got.file, &got.from)
+        let songs = library::songs_in(got.bytes, &got.file)?;
+        // (Those of a pack have their own names.)
+        let from = Source { name: if songs.len() == 1 { got.from.name } else { String::new() }, ..got.from };
+        Ok(self.add_all(songs.into_iter().map(|(name, bytes)| (name, SongFile::Read(bytes))).collect(), &from))
+    }
+
+    /// Converts songs, several at the same time, and adds each when it is done: they take seconds each, and nothing
+    /// else of the music waits for them. Answers those added, and why others were not.
+    fn add_all(&self, songs: Vec<(String, SongFile)>, from: &Source) -> (Vec<Song>, Vec<String>) {
+        let start = std::time::Instant::now();
+        let count = songs.len();
+        let songs: Vec<_> = songs.into_iter().map(|s| Mutex::new(Some(s))).collect();
+        let (next, large, done) = (AtomicUsize::new(0), Mutex::new(()), Mutex::new(Vec::new()));
+        let work = || {
+            loop {
+                let no = next.fetch_add(1, Ordering::Relaxed);
+                let Some(song) = songs.get(no) else { break };
+                let Some((name, file)) = song.lock().unwrap_or_else(|e| e.into_inner()).take() else { continue };
+                let got = self.add_one(&name, file, from, &large).map_err(|e| (name, e));
+                done.lock().unwrap_or_else(|e| e.into_inner()).push((no, got));
+            }
+        };
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        std::thread::scope(|s| {
+            for _ in 0..(cores / 2).clamp(1, AT_ONCE).min(count) {
+                s.spawn(work);
+            }
+        });
+        let (mut added, mut refused) = (Vec::new(), Vec::new());
+        let mut done = done.into_inner().unwrap_or_else(|e| e.into_inner());
+        done.sort_by_key(|(no, _)| *no);
+        for (_, one) in done {
+            match one {
+                Ok(song) => added.push(song),
+                Err((name, why)) => {
+                    LOG.warn(format!("A song was not added (.{}): {why}", name.rsplit('.').next().unwrap_or_default()));
+                    refused.push(library::refusal(&name, &why));
+                }
+            }
+        }
+        if start.elapsed().as_secs() >= 10 {
+            LOG.warn(format!("{count} songs were converted in {:.1} s", start.elapsed().as_secs_f64()));
+        }
+        (added, refused)
+    }
+
+    fn add_one(&self, name: &str, file: SongFile, from: &Source, large: &Mutex<()>) -> Result<Song, String> {
+        let size = match &file {
+            SongFile::Read(bytes) => bytes.len() as u64,
+            SongFile::At(path) => ppo_common::fs_stat::metadata(path).map_err(|e| e.to_string())?.len(),
+        };
+        if size > MAX_IMPORT {
+            return Err("The file is too large.".into());
+        }
+        let _alone = (size > LARGE).then(|| large.lock().unwrap_or_else(|e| e.into_inner()));
+        let bytes = match file {
+            SongFile::Read(bytes) => bytes,
+            SongFile::At(path) => std::fs::read(path).map_err(|e| e.to_string())?,
+        };
+        if let Some(have) = self.library().get(&library::id_of(&bytes)) {
+            return Ok(have.clone());
+        }
+        let converted = library::convert(bytes, name, from)?;
+        let song = {
+            let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+            self.library().keep(converted)?
+        };
+        if let Some(events) = self.events.get() {
+            events.emit(MUSIC_ADDED, json!({ "id": song.id }));
+        }
+        Ok(song)
     }
 
     /// The songs of files, archives and folders.
@@ -339,15 +425,16 @@ impl Music {
     }
 
     fn import_all(&self, paths: &[String]) -> Result<(Vec<Song>, Vec<String>), String> {
-        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        let (mut added, mut refused) = (Vec::new(), Vec::new());
-        let mut songs = self.library();
-        for path in paths.iter().map(PathBuf::from).flat_map(files_in) {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let _one = self.importing.lock().unwrap_or_else(|e| e.into_inner());
+        let named = |path: PathBuf| (path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), path);
+        let files = paths.iter().map(PathBuf::from).flat_map(files_in).map(named);
+        let (songs, archives): (Vec<_>, Vec<_>) = files.partition(|(name, _)| library::is_song(name));
+        let (mut added, mut refused) = self.add_all(songs.into_iter().map(|(name, path)| (name, SongFile::At(path))).collect(), &Source::default());
+        for (name, path) in archives {
             let one = ppo_common::fs_stat::metadata(&path)
                 .map_err(|e| e.to_string())
                 .and_then(|m| if m.len() > MAX_IMPORT { Err("The file is too large.".into()) } else { std::fs::read(&path).map_err(|e| e.to_string()) })
-                .and_then(|bytes| songs.add(bytes, &name, &Default::default()));
+                .and_then(|bytes| self.add(listing::Got { bytes, file: name.clone(), from: Source::default() }));
             match one {
                 Ok((a, r)) => {
                     added.extend(a);
@@ -361,16 +448,61 @@ impl Music {
 
     fn remove(&self, id: &str) -> Result<(), String> {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        self.forget(|music| music.forget(id))?;
+        self.library().remove(id)
+    }
+
+    /// Takes something out of every game's changes.
+    fn forget(&self, f: impl Fn(&mut GameMusic)) -> Result<(), String> {
         for b in (self.deps.builds)() {
             let mut music = GameMusic::open(&self.deps.user_data, &b.id);
             let was = music.clone();
-            music.forget(id);
+            f(&mut music);
             if music != was {
                 music.save(&self.deps.user_data, &b.id)?;
             }
         }
-        self.library().remove(id)
+        Ok(())
     }
+
+    /// Changes the playlists; answers the one it was. Refused when it then is too much for a stage that has it.
+    pub fn change_playlist(&self, op: PlaylistOp) -> Result<Value, String> {
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let was = self.library();
+        let mut songs = self.library();
+        let grows = matches!(op, PlaylistOp::Add { .. });
+        let gone = matches!(op, PlaylistOp::Remove { .. });
+        let list = songs.change_playlist(op)?;
+        for b in (self.deps.builds)().into_iter().filter(|_| grows) {
+            let music = GameMusic::open(&self.deps.user_data, &b.id);
+            if !music.has_playlist(&list.id) {
+                continue;
+            }
+            // (A game whose card can't be read has no music to fit.)
+            let Ok(card) = self.card(&b) else { continue };
+            if let Some(full) = music.full_with(&card, &songs, &list.id) {
+                return Err(full);
+            }
+            has_room(&b, taken(&music, &card, &was), taken(&music, &card, &songs))?;
+        }
+        songs.save()?;
+        if gone {
+            self.forget(|music| music.forget_playlist(&list.id))?;
+        }
+        Ok(json!(list))
+    }
+}
+
+/// The bytes of the player's songs that `music` puts on its card.
+fn taken(music: &GameMusic, card: &CardMusic, songs: &Library) -> u64 {
+    music.card_files(card, songs).1.iter().map(|f| u64::from(f.size)).sum()
+}
+
+fn has_room(build: &Build, was: u64, now: u64) -> Result<(), String> {
+    if now > was && now > music_room(&build.card)? {
+        return Err("There is no room for this song on the game's SD card.".into());
+    }
+    Ok(())
 }
 
 /// The songs of a folder and those below it; a file is itself.
@@ -386,7 +518,7 @@ fn files_in(path: PathBuf) -> Vec<PathBuf> {
             match f.file_type() {
                 _ if seen > MAX_FOLDER => break,
                 Ok(t) if t.is_dir() => folders.push(f.path()),
-                Ok(t) if t.is_file() && crate::library::is_song(&f.file_name().to_string_lossy()) => out.push(f.path()),
+                Ok(t) if t.is_file() && library::is_song(&f.file_name().to_string_lossy()) => out.push(f.path()),
                 _ => {}
             }
         }
@@ -404,7 +536,7 @@ fn brought((added, refused): (Vec<Song>, Vec<String>)) -> BroughtSongs {
 
 impl Songs for PageSongs {
     fn is_song(&self, name: &str) -> bool {
-        crate::library::is_song(name)
+        library::is_song(name)
     }
     fn import(&self, path: &Path) -> Result<BroughtSongs, String> {
         self.0.import_all(&[path.to_string_lossy().into_owned()]).map(brought)
@@ -431,11 +563,15 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
 }
 
 /// Registers the endpoints.
-pub fn setup(registry: &mut Registry, music: &Arc<Music>) {
+pub fn setup(registry: &mut Registry, events: Events, music: &Arc<Music>) {
+    let _ = music.events.set(events);
     {
-        // (No game of this launcher runs yet.)
+        // (No game of this launcher runs yet. A song that is being added has files before it is in the library.)
         let m = music.clone();
-        std::thread::spawn(move || m.library().tidy());
+        std::thread::spawn(move || {
+            let _turn = m.turn.lock().unwrap_or_else(|e| e.into_inner());
+            m.library().tidy();
+        });
     }
     let m = music.clone();
     registry.handle("music_state", move |BuildPayload { build }| {
@@ -487,6 +623,11 @@ pub fn setup(registry: &mut Registry, music: &Arc<Music>) {
     registry.handle("music_remove", move |SongPayload { id, .. }| {
         let m = m.clone();
         blocking(move || m.remove(&id).map(|()| Success::OK))
+    });
+    let m = music.clone();
+    registry.handle("music_playlist", move |PlaylistPayload { change }| {
+        let m = m.clone();
+        blocking(move || m.change_playlist(change))
     });
     let m = music.clone();
     registry.handle("music_play", move |PlayPayload { build, key, whole, preview }| {
@@ -575,6 +716,35 @@ mod tests {
         let heard = music.play("x", || music.song_of(&build, &format!("c:{id}"))).unwrap();
         assert!(dir.join("assets").join(heard["file"].as_str().unwrap()).is_file() && heard["loop"][0] == 0.0);
         assert!(music.song_of(&build, "d:26fc").is_err());
+
+        // The page is answered while an import runs, and a damaged song doesn't stop those beside it.
+        std::fs::write(dir.join("bad.wav"), b"RIFF").unwrap();
+        let wav = ppo_brawl_assets::wav::encode_wav(32000.0, &crate::brstm::tests::tones(1.5).channels).unwrap();
+        std::fs::write(dir.join("c.wav"), wav).unwrap();
+        let busy = music.importing.lock().unwrap();
+        let paths = ["bad.wav", "c.wav", "a.wav"].map(|f| dir.join(f).to_string_lossy().into_owned());
+        let importing = std::thread::spawn({
+            let music = music.clone();
+            move || music.import(&paths).unwrap()
+        });
+        music.change("pplus", None).unwrap();
+        music.change("pplus", Some(Op::Add { lists: vec!["Menu".into()], key: format!("c:{id}") })).unwrap();
+        drop(busy);
+        let got = importing.join().unwrap();
+        assert_eq!((got["added"].as_array().unwrap().len(), got["refused"].as_array().unwrap().len()), (2, 1));
+        assert_eq!(music.library().all().len(), 2);
+
+        // A playlist on a stage, and removed again.
+        let list = music.change_playlist(PlaylistOp::Create { name: "Best".into(), songs: vec![id.clone()] }).unwrap();
+        let of = list["id"].as_str().unwrap().to_owned();
+        let state = music.change("pplus", Some(Op::Playlist { lists: vec!["Story".into()], id: of.clone(), on: true })).unwrap();
+        assert_eq!((&state["playlists"][0]["songs"][0], &state["lists"]["Story"]["playlists"][0]), (&json!(id), &json!(of)));
+        assert_eq!(state["lists"]["Story"]["rows"].as_array().unwrap().last().unwrap()["playlist"], json!(of));
+        let before = music.stamp();
+        music.change_playlist(PlaylistOp::Take { id: of.clone(), songs: vec![id.clone()] }).unwrap();
+        assert_ne!(music.stamp(), before);
+        music.change_playlist(PlaylistOp::Remove { id: of.clone() }).unwrap();
+        assert!(!GameMusic::open(&dir, "pplus").has_playlist(&of));
         music.remove(&id).unwrap();
         assert_eq!(music.state(&build, 0).unwrap()["lists"]["Menu"]["rows"].as_array().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);

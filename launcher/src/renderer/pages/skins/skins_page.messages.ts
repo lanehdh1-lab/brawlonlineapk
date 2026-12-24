@@ -21,14 +21,16 @@ export const SkinsPageMessages = {
   all: () => "All",
   back: () => "Back",
   skins: () => "Skins",
+  // New (board card).
+  characters: () => "Characters",
   // New (card 2202).
   downloaded: () => "Downloaded",
   tiles: () => "Tiles",
   list: () => "List",
   cantUse: () => "Can't be used with this fighter.",
   noCostume: () => "No costume of a fighter found.",
-  // New, phase 2 (card 2202).
-  clientSide: () => "Only you see it.",
+  // New, phase 2 (card 2202); players with the same skin since card 2410.
+  clientSide: () => "Only you and players with the same skin see it.",
   // New (card 2305).
   importFolder: () => "Import folder",
   preview: () => "Preview",
@@ -41,6 +43,9 @@ export const SkinsPageMessages = {
   // New (card 2310).
   music: () => "Music",
   onlyYouHear: () => "Only you hear it.",
+  // Reused (card 2408): stages (music), and what clientSide was before card 2410.
+  stages: () => "Stages",
+  onlyYouSee: () => "Only you see it.",
   // New (card 2352).
   import: () => "Import",
   // New (card 2364).
@@ -54,7 +59,31 @@ export const SkinsPageMessages = {
   uploadOwn: () => "Upload your own",
   autoGenerate: () => "Auto generate",
   generateMissing: () => "Generate missing art",
+  // New (board card): the switch that generates it by itself.
+  auto: () => "Auto",
   // Reused: resetToDefault (settings), somethingWentWrong (not found page).
   resetToDefault: () => "Reset to default",
   somethingWentWrong: () => "Something went wrong.",
+  // Reused: sort (spectate).
+  sort: () => "Sort",
+  // New (card 2405): the Install list's sorts and filters.
+  mostDownloaded: () => "Most downloaded",
+  mostLiked: () => "Most liked",
+  mostViewed: () => "Most viewed",
+  recentlyUpdated: () => "Recently updated",
+  byName: () => "A–Z",
+  filters: () => "Filters",
+  added: () => "Added",
+  anyTime: () => "Any time",
+  pastMonth: () => "Past month",
+  pastQuarter: () => "Past 3 months",
+  pastYear: () => "Past year",
+  featured: () => "Featured",
+  hideInstalled: () => "Hide installed",
+  hideMature: () => "Hide mature",
+  // New (card 2407): the button that copies a link to a mod's page.
+  copy: () => "Copy",
+  copied: () => "Copied!",
+  // Reused: what turning on one more than a game can have answers (library.rs TOO_MANY_ON).
+  skinsAreOn: (count: number) => `${count} skins are on.`,
 };

@@ -1,5 +1,4 @@
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
-import CheckIcon from "@mui/icons-material/Check";
 import CloseIcon from "@mui/icons-material/Close";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import OpenInNewIcon from "@mui/icons-material/OpenInNew";
@@ -10,19 +9,21 @@ import IconButton from "@mui/material/IconButton";
 import Slider from "@mui/material/Slider";
 import Switch from "@mui/material/Switch";
 import TextField from "@mui/material/TextField";
+import Tooltip from "@mui/material/Tooltip";
 import type { MusicArt, MusicSong, MusicSongEdit, MusicState } from "@music/types";
 import { clsx } from "clsx";
 import { useEffect, useRef, useState } from "react";
 
-import { placesWith } from "./custom_view";
 import { MusicMessages as Messages } from "./music_page.messages";
 import styles from "./music_page.module.css";
 import { changeMusic, withSongs } from "./music_store";
 import { PlayButton, usePosition, Wave } from "./parts";
 import { seekPlayer, setPlayerLoop, usePlayer } from "./player";
+import { SongPlaylists } from "./playlist_menu";
 import { pathsOf, SONG_FILES } from "./song_picker";
+import { StagePicker } from "./stage_picker";
 import type { Place } from "./stages";
-import { pictureOf } from "./stages";
+import { placesWith } from "./stages";
 
 /** The shortest loop that can be set, in seconds. */
 const SHORTEST = 1;
@@ -34,7 +35,7 @@ const precise = (seconds: number) => {
 
 type Props = { state: MusicState; art: MusicArt | null; places: Place[]; song: MusicSong; onBack: () => void };
 
-/** One of the player's songs: its name, loop, volume, last-stock song and stages. */
+/** One of the player's songs: its name, loop, volume, last-stock song, playlists and stages. */
 export const SongView = ({ state, art, places, song, onBack }: Props) => {
   const [name, setName] = useState(song.name);
   const [loop, setLoop] = useState(song.loop);
@@ -44,7 +45,12 @@ export const SongView = ({ state, art, places, song, onBack }: Props) => {
   const id = `c:${song.id}`;
   const heard = usePlayer((s) => s.id === id);
   const [at] = usePosition();
-  const here = new Set(placesWith(state, places, song.id).map((p) => p.id));
+  // (Those that have it for a playlist only can still have it for itself.)
+  const here = new Set(
+    places
+      .filter((p) => p.layouts.some((l) => state.lists[l.list].rows.some((r) => r.song === song.id && !r.playlist)))
+      .map((p) => p.id),
+  );
 
   useEffect(() => setLoop(song.loop), [song.loop]);
 
@@ -126,15 +132,17 @@ export const SongView = ({ state, art, places, song, onBack }: Props) => {
           onKeyDown={(e) => e.key === "Enter" && rename()}
         />
         {song.page && (
-          <IconButton
-            size="small"
-            title={Messages.openInBrowser()}
-            aria-label={Messages.openInBrowser()}
-            onClick={() => void window.launcher.shell.openExternal(song.page)}
-          >
-            <OpenInNewIcon fontSize="small" />
-          </IconButton>
+          <Tooltip title={Messages.openInBrowser()}>
+            <IconButton
+              size="small"
+              aria-label={Messages.openInBrowser()}
+              onClick={() => void window.launcher.shell.openExternal(song.page)}
+            >
+              <OpenInNewIcon fontSize="small" />
+            </IconButton>
+          </Tooltip>
         )}
+        <SongPlaylists state={state} song={song} />
         <IconButton
           size="small"
           aria-label={Messages.remove()}
@@ -148,7 +156,7 @@ export const SongView = ({ state, art, places, song, onBack }: Props) => {
       </div>
 
       <div className={styles.label}>
-        <PlayButton id={id} title={song.name} mine={true} whole={true} build={state.build} />
+        <PlayButton id={id} title={song.name} mine={true} whole={{ loop }} build={state.build} />
         {Messages.loop()}
         <Switch
           size="small"
@@ -226,31 +234,13 @@ export const SongView = ({ state, art, places, song, onBack }: Props) => {
       </div>
 
       {state.custom && (
-        <>
-          <div className={styles.label}>{Messages.stages()}</div>
-          <div className={styles.pickStages}>
-            {places.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                title={p.name}
-                aria-label={p.name}
-                aria-pressed={here.has(p.id)}
-                style={{ backgroundImage: pictureOf(art, p) }}
-                onClick={() =>
-                  void changeMusic({
-                    op: here.has(p.id) ? "remove" : "add",
-                    lists: p.layouts.map((l) => l.list),
-                    key: id,
-                  })
-                }
-              >
-                {(!art || p.icon === null) && p.name}
-                {here.has(p.id) && <CheckIcon />}
-              </button>
-            ))}
-          </div>
-        </>
+        <StagePicker
+          art={art}
+          places={places}
+          on={here}
+          byPlaylist={new Set(placesWith(state, places, song.id).map((p) => p.id))}
+          onSet={(lists, on) => void changeMusic({ op: on ? "add" : "remove", lists, key: id })}
+        />
       )}
     </div>
   );

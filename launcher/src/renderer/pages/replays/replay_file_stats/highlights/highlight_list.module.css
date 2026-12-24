@@ -9,19 +9,41 @@
   width: 100%;
 }
 
-/* Stays at the top as the rows scroll under it: the page's own colour over them, a line under it. */
-.header {
+/* Stays at the top as the rows scroll under it: the bar, and what is under it (the Highlights tab's filters). */
+.top {
   position: sticky;
-  container-type: inline-size;
   top: 0;
   z-index: 2;
+  margin: -20px -20px 12px;
+}
+
+/* The page's own colour over the rows, a line under it. */
+.header {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: -20px -20px 12px;
   padding: 12px 20px;
   border-bottom: 1px solid var(--line-soft);
   background: var(--page);
+}
+
+/* A short window: the bar alone stays, or the filters would leave the rows no room. */
+@media (height <= 680px) {
+  .top {
+    display: contents;
+  }
+
+  .header {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    margin: -20px -20px 0;
+  }
+
+  .below {
+    margin: 0 -20px 12px;
+  }
 }
 
 /* The bottom bar, staying as the rows scroll over it: the keys on the left, rendering the rows selected on the right. */
@@ -266,8 +288,13 @@
   grid-template-columns: auto minmax(0, 1fr);
 }
 
-.removable .row {
+.removable .row,
+.showable .row {
   padding-right: 110px;
+}
+
+.removable.showable .row {
+  padding-right: 142px;
 }
 
 .row:focus-visible {
@@ -289,6 +316,7 @@
    once starred. */
 .actions .star,
 .actions .remove,
+.actions .show,
 .actions .play {
   color: var(--text-dim);
   opacity: 0;
@@ -303,7 +331,8 @@
 }
 
 .actions .star:hover,
-.actions .remove:hover {
+.actions .remove:hover,
+.actions .show:hover {
   color: var(--off-white);
 }
 
@@ -395,6 +424,19 @@
   .row .pips {
     gap: 2px;
     margin-left: 0;
+  }
+
+  /* (No room kept for the button that shows it in Replays: it is over the names' end while the row is pointed at.) */
+  .showable .row {
+    padding-right: 78px;
+  }
+
+  .removable.showable .row {
+    padding-right: 110px;
+  }
+
+  .actions .show {
+    background: var(--raised);
   }
 }
 

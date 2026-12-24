@@ -6,7 +6,10 @@
  * (anyone's not on my side), L+R+Z Highlights (the clips), Manual Clips (the playback Dolphin's
  * seek bar clips, manual_clips.ts), or Favorites (the starred ones, favorites.ts), the same list of
  * fewer rows. The player search above the list (Match history's, player_search.tsx) keeps the rows of every player
- * tagged, and of a player whose name or code has what is typed.
+ * tagged, and of a player whose name or code has what is typed. The fighter picker beside it (the Skins page's) keeps
+ * the rows of one fighter: its highlights, not those on it.
+ * The filters under the toolbar (highlight_filter.tsx) list the highlights that fit the player's own idea of
+ * one in place of the detector's; clips and favorites are never left out by it.
  * Newest first unless Best first is picked: newest first is every row by its game's date, clips with
  * their game's highlights (a clip row marked with its kind's icon); best first is the highlights by
  * score, then the hotkey clips, then the manual clips, each kind under its heading.
@@ -21,23 +24,29 @@ import VideoLibraryIcon from "@mui/icons-material/VideoLibrary";
 import LinearProgress from "@mui/material/LinearProgress";
 import MenuItem from "@mui/material/MenuItem";
 import Select from "@mui/material/Select";
-import type { GameHighlights, HighlightPlayer, ReplayHighlights } from "@replays/highlights/types";
+import type { GameHighlights, HighlightCriteria, HighlightPlayer, ReplayHighlights } from "@replays/highlights/types";
 import { CLIP_BEFORE_SECONDS } from "@replays/highlights/types";
 import type { ReplayPlayer } from "@replays/types";
 import React, { useEffect, useMemo, useState } from "react";
 
 import { ReplayPlayerSearch } from "@/components/player_search/replay_player_search";
+import { useLocalStorage } from "@/lib/hooks/use_local_storage";
 import { useReplayFilter } from "@/lib/hooks/use_replay_filter";
 import { useSetting } from "@/lib/hooks/use_settings";
+import { useShowInReplays } from "@/pages/match_history/list_view";
 import { favoriteKey, useFavoriteHighlights } from "@/pages/replays/replay_file_stats/highlights/favorites";
 import type { HighlightEntry } from "@/pages/replays/replay_file_stats/highlights/highlight_list";
 import { comboOfManyName, HighlightRows } from "@/pages/replays/replay_file_stats/highlights/highlight_list";
 import { manualClipEntry, useManualClips } from "@/pages/replays/replay_file_stats/highlights/manual_clips";
 import { replayGamesOf, replayShown, usePublishReplayGames } from "@/pages/replays/replay_game_chips";
+import { fighterName, FighterPicker } from "@/pages/skins/fighter";
 import { useServices } from "@/services";
 
 import { AllHighlightsMessages as Messages } from "./all_highlights_page.messages";
 import styles from "./all_highlights_page.module.css";
+import { isOfCharacter } from "./character_rows";
+import { FiltersButton, FiltersPanel, isFiltering } from "./highlight_filter";
+import { useFilteredHighlights, useStarredStrings } from "./use_filtered_highlights";
 
 type Sort = "best" | "newest";
 type View = "all" | "mine" | "opponents" | "clips" | "manual" | "favorites";
@@ -87,6 +96,7 @@ const rowHasPlayer = (e: HighlightEntry, who: Who) => {
 
 export const AllHighlightsPage = React.memo(() => {
   const { replayService } = useServices();
+  const showInReplays = useShowInReplays();
   const [detectionOff] = useSetting("disableHighlightDetection");
   const [clipOnLrz] = useSetting("clipOnLrz");
   const [clipHotkeys] = useSetting("clipHotkeys");
@@ -99,6 +109,7 @@ export const AllHighlightsPage = React.memo(() => {
   const [view, setView] = useState<View>("all");
   const [search, setSearch] = useState("");
   const [tagged, setTagged] = useState<ReplayPlayer[]>([]);
+  const [character, setCharacter] = useState<number | null>(null);
   const { favorites } = useFavoriteHighlights();
   // The game chips (shared with the Replays tab): the games the highlights' replays were played on.
   const pickedGames = useReplayFilter((s) => s.pickedGames);
@@ -109,6 +120,20 @@ export const AllHighlightsPage = React.memo(() => {
     setShown(new Set(favorites));
     setView(next);
   };
+
+  // The filter, kept until it is reset: the highlights that fit it are listed in place of the detector's.
+  const [criteria, setCriteria] = useLocalStorage<HighlightCriteria>("highlightFilter", {});
+  const [filterOpen, setFilterOpen] = useLocalStorage("highlightFilterOpen", false);
+  const filterable = !detectionOff && (view === "all" || view === "mine" || view === "opponents");
+  const filtering = filterable && isFiltering(criteria);
+  const filtered = useFilteredHighlights({
+    criteria,
+    on: filtering,
+    open: filterOpen && filterable,
+    whose: view === "mine" || view === "opponents" ? view : "all",
+    order: sort,
+  });
+  const starredStrings = useStarredStrings(shown, view === "favorites");
 
   // What is known at once, then the replays not looked at yet as they are found.
   useEffect(() => {
@@ -152,15 +177,32 @@ export const AllHighlightsPage = React.memo(() => {
   const searching = whos.length > 0;
   const entries = useMemo(() => {
     const all = [...games.values()];
-    let highlights: HighlightEntry[] = all.flatMap((g) =>
-      g.highlights.highlights.map((row, i) => ({
-        key: `${g.path}#h${i}`,
-        path: g.path,
-        game: g.highlights,
-        row,
-        date: g.date,
-      })),
-    );
+    const strings = (found: GameHighlights[]): HighlightEntry[] =>
+      found.flatMap((g) =>
+        g.highlights.highlights.map((row) => ({
+          key: `${g.path}#s${row.firstHitFrame}-${row.attackerPort}-${row.victimPort}`,
+          path: g.path,
+          game: g.highlights,
+          row,
+          date: g.date,
+        })),
+      );
+    let highlights: HighlightEntry[] = filtering
+      ? strings(filtered.found?.games ?? [])
+      : all.flatMap((g) =>
+          g.highlights.highlights.map((row, i) => ({
+            key: `${g.path}#h${i}`,
+            path: g.path,
+            game: g.highlights,
+            row,
+            date: g.date,
+          })),
+        );
+    if (view === "favorites") {
+      // (Those of them the detector's list has too are there already.)
+      const listed = new Set(highlights.map(favoriteKey));
+      highlights = [...highlights, ...strings(starredStrings).filter((e) => !listed.has(favoriteKey(e)))];
+    }
     let clips: HighlightEntry[] = all.flatMap((g) =>
       g.highlights.clips.map((row, i) => ({
         key: `${g.path}#c${i}`,
@@ -178,6 +220,12 @@ export const AllHighlightsPage = React.memo(() => {
     // The games the filter's icons picked, when any are.
     if (pickedGames.length > 0) {
       const kept = (e: HighlightEntry) => replayShown(e.game.gameBuild, pickedGames);
+      highlights = highlights.filter(kept);
+      clips = clips.filter(kept);
+      manual = manual.filter(kept);
+    }
+    if (character !== null) {
+      const kept = (e: HighlightEntry) => isOfCharacter(e, character);
       highlights = highlights.filter(kept);
       clips = clips.filter(kept);
       manual = manual.filter(kept);
@@ -223,7 +271,22 @@ export const AllHighlightsPage = React.memo(() => {
     highlights.sort((a, b) => score(b) - score(a) || newest(a, b));
     clips.sort(newest);
     return [...highlights, ...clips, ...manual];
-  }, [games, sort, view, favorites, shown, whos, searching, manualClips, pickedGames]);
+  }, [
+    games,
+    sort,
+    view,
+    favorites,
+    shown,
+    whos,
+    searching,
+    manualClips,
+    pickedGames,
+    character,
+    filtering,
+    filtered.found,
+    starredStrings,
+  ]);
+  const highlightCount = useMemo(() => entries.filter((e) => e.row.kind === "highlight").length, [entries]);
   const highlightGames = useMemo(
     () =>
       replayGamesOf([
@@ -234,35 +297,44 @@ export const AllHighlightsPage = React.memo(() => {
   );
   usePublishReplayGames(highlightGames);
 
-  const finding = progress != null && progress.done < progress.total;
+  // The replays being looked through: for the detector's list, or for the filter's.
+  const looked = filtering ? filtered.progress : progress;
+  const finding = looked != null && looked.done < looked.total;
+  const waiting = filtering ? filtered.found === null && filtered.error === null : loading;
+  const failed = filtering ? filtered.error : error;
   const searchWords = [...tagged.map((p) => p.connectCode), search.trim()].filter(Boolean).join(", ");
+  const noMatch = () =>
+    searching
+      ? Messages.noMatch(searchWords)
+      : character !== null
+      ? Messages.noneOf(fighterName(character))
+      : filtering
+      ? Messages.noneFit()
+      : null;
   const emptyNote =
     view === "manual"
       ? entries.length === 0
-        ? searching
-          ? Messages.noMatch(searchWords)
-          : Messages.noManual()
+        ? noMatch() ?? Messages.noManual()
         : null
-      : error != null
-      ? Messages.couldNotLoad(error)
+      : failed != null
+      ? Messages.couldNotLoad(failed)
       : detectionOff && !clipOnLrz && entries.length === 0
       ? Messages.detectionOff()
       : (view === "mine" || view === "opponents") && detectionOff
       ? Messages.highlightsOff()
       : view === "clips" && !clipOnLrz
       ? Messages.clipsOff()
-      : !loading && !finding && entries.length === 0
-      ? searching
-        ? Messages.noMatch(searchWords)
-        : view === "favorites"
-        ? Messages.noFavorites()
-        : view === "mine"
-        ? Messages.noMine()
-        : view === "opponents"
-        ? Messages.noOpponents()
-        : view === "clips"
-        ? Messages.noClips(hotkey, CLIP_BEFORE_SECONDS)
-        : Messages.none()
+      : !waiting && !finding && entries.length === 0
+      ? noMatch() ??
+        (view === "favorites"
+          ? Messages.noFavorites()
+          : view === "mine"
+          ? Messages.noMine()
+          : view === "opponents"
+          ? Messages.noOpponents()
+          : view === "clips"
+          ? Messages.noClips(hotkey, CLIP_BEFORE_SECONDS)
+          : Messages.none())
       : null;
 
   // The categories as a select at the start of the toolbar (Sarah's board, 2026-11-15: with the app's sidebar and the
@@ -320,14 +392,14 @@ export const AllHighlightsPage = React.memo(() => {
     <div className={styles.outer}>
       <div className={styles.split}>
         <div className={styles.content}>
-          {(loading || finding) && (
+          {(waiting || finding) && (
             <div className={styles.finding}>
               <div className={styles.findingText}>
-                {progress && finding ? Messages.findingOf(progress.done, progress.total) : Messages.finding()}
+                {looked && finding ? Messages.findingOf(looked.done, looked.total) : Messages.finding()}
               </div>
               <LinearProgress
-                variant={progress && finding ? "determinate" : "indeterminate"}
-                value={progress && progress.total ? (progress.done / progress.total) * 100 : 0}
+                variant={looked && finding ? "determinate" : "indeterminate"}
+                value={looked && looked.total ? (looked.done / looked.total) * 100 : 0}
               />
             </div>
           )}
@@ -339,6 +411,17 @@ export const AllHighlightsPage = React.memo(() => {
             showDates={true}
             byDate={sort === "newest" && view !== "manual"}
             comboName={comboOfManyName}
+            onShowInReplays={(path) => void showInReplays(path)}
+            headerBelow={
+              <FiltersPanel
+                value={criteria}
+                onChange={setCriteria}
+                open={filterOpen && filterable}
+                onOpen={setFilterOpen}
+                count={waiting ? null : highlightCount}
+                capped={filtering && filtered.found?.capped === true}
+              />
+            }
             headerExtra={
               <>
                 {viewSelect}
@@ -349,6 +432,10 @@ export const AllHighlightsPage = React.memo(() => {
                   onTextChange={setSearch}
                   placeholder={Messages.search()}
                 />
+                <div className={styles.fighter}>
+                  <FighterPicker value={character} onChange={setCharacter} />
+                </div>
+                <FiltersButton value={criteria} open={filterOpen} onOpen={setFilterOpen} disabled={!filterable} />
                 <Select
                   size="small"
                   value={sort}

@@ -60,9 +60,12 @@ pub const SKINS_LIBRARY_PICTURES: &str = "skins_libraryPictures";
 pub const SKINS_PICTURE_SET: &str = "skins_pictureSet";
 /// `{ sha256, kind }` → `{ skins, folder }`: the player's picture off, its mod's back.
 pub const SKINS_PICTURE_RESET: &str = "skins_pictureReset";
-/// `{ wanted: { sha256, kinds }[] }` → `{ success: true }`: these pictures made of the skins, each skin's coming as
-/// SKINS_PICTURES_MADE.
+/// `{ wanted: { sha256, kinds }[], auto? }` → `{ success: true }`: these pictures made of the skins, each skin's coming
+/// as SKINS_PICTURES_MADE. `auto`: they wait while a game is open.
 pub const SKINS_PICTURES_MAKE: &str = "skins_picturesMake";
+/// `{ wanted: { sha256, kinds }[] }` → `{ success: true }`: these are no longer wanted; no SKINS_PICTURES_MADE comes
+/// for a skin with none left (unless it was just being made).
+pub const SKINS_PICTURES_CANCEL: &str = "skins_picturesCancel";
 /// To the page: `{ sha256, made }` (false: they could not be).
 pub const SKINS_PICTURES_MADE: &str = "skins_picturesMade";
 /// `{}` → `{ skins, cache }`: bytes on disk of the library, and of what is made again when needed
@@ -70,18 +73,24 @@ pub const SKINS_PICTURES_MADE: &str = "skins_picturesMade";
 pub const SKINS_DISK: &str = "skins_disk";
 /// `{}` → `{ success: true }`: `cache` emptied.
 pub const SKINS_CLEAR_CACHE: &str = "skins_clearCache";
-/// `{ kind, search?, page, sort: "popular" | "new" }` →
-/// `{ page: ListingPage }`. `kind` null: every fighter's.
+/// `{ kind, search?, page, sort, featured?, since? }` → `{ page: ListingPage }`. `kind` null: every fighter's. `sort`:
+/// listing.rs ListingSort. `since`: only those added since (seconds since 1970).
 pub const SKINS_LISTING: &str = "skins_listing";
+/// `{ ids }` → `{ downloads: { [id]: number } }`: how often GameBanana's mods were downloaded.
+pub const SKINS_LISTING_DOWNLOADS: &str = "skins_listingDownloads";
 /// `{ id }` → `{ about: AboutMod }`: what GameBanana says of this mod (listing.rs).
 pub const SKINS_ABOUT_MOD: &str = "skins_aboutMod";
+/// `{ id }` → `{ item: ListingItem }`: this GameBanana mod as the list has it.
+pub const SKINS_LISTING_ITEM: &str = "skins_listingItem";
 /// `{ id, name, author? }` → `{ key, folder, result: ImportResult }`: downloaded and checked, not
 /// installed (looked.rs).
 pub const SKINS_LISTING_LOOK: &str = "skins_listingLook";
-/// `{ id, name, author?, shas? }` → `{ result: ImportResult }`. `shas`: only these of it.
+/// `{ id, name, author?, shas? }` → `{ result: ImportResult | null }` (null: cancelled). `shas`: only these of it.
 pub const SKINS_LISTING_INSTALL: &str = "skins_listingInstall";
+/// `{ id }` → `{ success: true }`: the entry's install stops, unless its skins are being put in the library already.
+pub const SKINS_LISTING_CANCEL: &str = "skins_listingCancel";
 /// To the page: `{ source, id, progress: number | null }`: how much of an entry being looked at or
-/// installed is downloaded and checked (0..1; null: it failed).
+/// installed is downloaded and checked (0..1; null: it failed or was cancelled).
 pub const SKINS_LISTING_PROGRESS: &str = "skins_listingProgress";
 /// `{ url, build }`: a link (GameBanana, MediaFire, Dropbox, a file) brought in the same way.
 pub const SKINS_IMPORT_LINK: &str = "skins_importLink";

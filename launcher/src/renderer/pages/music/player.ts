@@ -1,12 +1,15 @@
 import type { MusicPlayRequest } from "@music/types";
+import log from "electron-log";
 import { create } from "zustand";
 
 import { assetUrl } from "@/styles/game_theme";
 
+import { MusicMessages as Messages } from "./music_page.messages";
+
 /**
  * Plays the songs of the Music tab, one at a time, looped as the game loops them: at the sample, from the loop's end to
- * its start (an <audio> element can't). The launcher's own process plays them on Windows (song_player.rs: the volume
- * mixer keeps its volume), the page elsewhere.
+ * its start (an <audio> element can't). The launcher's own process plays them on Windows and Linux (song_player.rs says
+ * why), the page elsewhere and where the launcher can't.
  */
 
 type Loop = [number, number];
@@ -179,7 +182,11 @@ const startAt = (at: number) => {
   next = async () => {
     const { loop, volume } = usePlayer.getState();
     for (const one of outputs.slice(outputs.indexOf(output))) {
-      if (await one.start(url, at, loop, volume * gain).catch(() => false)) {
+      const started = one.start(url, at, loop, volume * gain).catch((e) => {
+        log.warn("The page could not play a song", e);
+        return false;
+      });
+      if (await started) {
         output = one;
         if (turn === mine) {
           // (It is heard from now on, not from when it was asked for.)
@@ -192,8 +199,8 @@ const startAt = (at: number) => {
     }
     if (turn === mine) {
       silence();
-      from = at;
-      usePlayer.setState({ state: "paused" });
+      from = 0;
+      usePlayer.setState({ id: null, state: "stopped", error: Messages.cantPlay() });
     }
   };
   if (!starting) {
@@ -201,8 +208,17 @@ const startAt = (at: number) => {
   }
 };
 
-/** Plays `what`, or pauses and goes on when it is the one that plays (`id`). */
-export const togglePlay = async (id: string, title: string, mine: boolean, what: MusicPlayRequest) => {
+/**
+ * Plays `what`, or pauses and goes on when it is the one that plays (`id`). A whole song comes without its loop, as that
+ * is being set on its page: `ownLoop` is the one it has there.
+ */
+export const togglePlay = async (
+  id: string,
+  title: string,
+  mine: boolean,
+  what: MusicPlayRequest,
+  ownLoop: Loop | null = null,
+) => {
   const now = usePlayer.getState();
   if (now.id === id && now.state !== "stopped") {
     if (now.state === "playing") {
@@ -218,7 +234,7 @@ export const togglePlay = async (id: string, title: string, mine: boolean, what:
   const mineNow = ++turn;
   silence();
   from = 0;
-  usePlayer.setState({ id, title, mine, state: "loading", seconds: 0, loop: null, error: null });
+  usePlayer.setState({ id, title, mine, state: "loading", seconds: 0, loop: ownLoop, error: null });
   try {
     const heard = await window.launcher.music.play(what);
     if (turn !== mineNow) {
@@ -226,7 +242,9 @@ export const togglePlay = async (id: string, title: string, mine: boolean, what:
     }
     url = assetUrl(heard.file);
     gain = heard.gain;
-    usePlayer.setState({ seconds: heard.seconds, loop: heard.loop });
+    // (A whole song's may have been set again while it was read.)
+    const loop = "whole" in what ? usePlayer.getState().loop : heard.loop;
+    usePlayer.setState({ seconds: heard.seconds, loop });
     startAt(0);
   } catch (e) {
     if (turn === mineNow) {

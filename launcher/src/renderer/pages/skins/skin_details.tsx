@@ -1,4 +1,5 @@
 import AutoFixHighIcon from "@mui/icons-material/AutoFixHigh";
+import CloseIcon from "@mui/icons-material/Close";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import Button from "@mui/material/Button";
 import CircularProgress from "@mui/material/CircularProgress";
@@ -6,7 +7,8 @@ import type { BrawlBuild, LibrarySkin, SkinPictures } from "@skins/types";
 import { skinOnline, skinUsable } from "@skins/types";
 import { useState } from "react";
 
-import { hasFighter, isOn, PPLUS, turnOn } from "./builds";
+import { hasFighter, isAtLimit, isOn, PPLUS, turnOn } from "./builds";
+import { WithCopyLink } from "./copy_link";
 import { Author, ModName } from "./credit";
 import { DetailFrame } from "./detail_frame";
 import { FighterIcon, fighterName } from "./fighter";
@@ -65,7 +67,8 @@ export const SkinDetails = ({
   onPlace,
   onRemove,
 }: Props) => {
-  const about = useAboutMod(skin.source.kind === "gamebanana" ? String(skin.source.modId) : null);
+  const modId = skin.source.kind === "gamebanana" ? String(skin.source.modId) : null;
+  const about = useAboutMod(modId);
   const [previewing, setPreviewing] = useState(false);
   const ok = skinUsable(skin);
   const { mod, variant } = splitName(skin.name);
@@ -106,13 +109,15 @@ export const SkinDetails = ({
       }
     >
       <div className={styles.about}>
-        <ModName name={mod} page={pageOf(skin)} />
+        <WithCopyLink modId={modId}>
+          <ModName name={mod} page={pageOf(skin)} />
+        </WithCopyLink>
         {variant && <div className={styles.variant}>{variant}</div>}
         {skin.author && <Author name={skin.author} page={about?.authorPage} />}
       </div>
       <div className={styles.portraits}>
         <SkinPictureRow pictures={pictures} large={true} edit={{ ...edit, onMake: make }} />
-        {missing.length > 0 && (
+        {missing.length > 0 ? (
           <Button
             size="small"
             className={styles.generate}
@@ -122,7 +127,18 @@ export const SkinDetails = ({
           >
             {Messages.generateMissing()}
           </Button>
-        )}
+        ) : edit.cancellable.length > 0 ? (
+          <Button
+            size="small"
+            color="inherit"
+            className={styles.generate}
+            startIcon={<CloseIcon />}
+            onClick={() => edit.onCancel(edit.cancellable)}
+            data-testid="skin-generate-cancel"
+          >
+            {Messages.cancel()}
+          </Button>
+        ) : null}
       </div>
       {ok && (
         <div className={styles.games}>
@@ -142,6 +158,7 @@ export const SkinDetails = ({
                     name={name}
                     on={isOn(skin, id)}
                     disabled={turnOn([skin], skins, id) === "no"}
+                    atLimit={isAtLimit(skins, id)}
                     onToggle={(on) => onToggle(id, on)}
                   />
                 </div>

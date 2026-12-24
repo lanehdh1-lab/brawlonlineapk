@@ -107,6 +107,35 @@
   color: var(--text-primary) !important;
 }
 
+/* The button that generates missing art, and its Auto switch. */
+.art {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.artButton {
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line-soft) !important;
+  border-radius: 8px !important;
+}
+
+/* (The ring is its outline.) */
+.artMaking {
+  border-color: transparent !important;
+}
+
+.artAuto {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
 .tab svg,
 .seg svg {
   font-size: 18px;
@@ -149,11 +178,24 @@
   margin-bottom: 14px;
 }
 
+/* What is at the filters' end: together on a line of its own when there is no room beside them. */
+.tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.pickerBox {
+  position: relative;
+  flex: none;
+}
+
 .picker {
   all: unset;
   box-sizing: border-box;
-  flex: none;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
   width: 178px;
@@ -193,6 +235,30 @@
 
 .picker[aria-expanded="true"] .pickerArrow {
   transform: rotate(180deg);
+}
+
+/* In the arrow's place, over the button: back to every fighter's. */
+.pickerClear {
+  all: unset;
+  position: absolute;
+  top: 6px;
+  right: 5px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.pickerClear:hover {
+  color: var(--text-primary);
+  background: rgb(255 255 255 / 12%);
+}
+
+.pickerClear svg {
+  font-size: 16px;
 }
 
 .pickerPaper {
@@ -387,6 +453,7 @@
 .tab:focus-visible,
 .seg button:focus-visible,
 .picker:focus-visible,
+.pickerClear:focus-visible,
 .pickerAll:focus-visible,
 .pickerFighter:focus-visible,
 .chip:focus-visible,
@@ -443,6 +510,10 @@
 }
 
 /* How many skins are on in the game, under the list. */
+.switch {
+  display: inline-flex;
+}
+
 .skinsOn {
   flex: none;
   display: flex;
@@ -721,7 +792,7 @@
   padding: 0 12px 0 8px !important;
 }
 
-.card:hover .install:not(:disabled) {
+.card:hover .install:not(:disabled, .installing) {
   border-color: var(--accent-primary) !important;
   color: #fff !important;
   background: var(--accent-primary-dark) !important;
@@ -737,7 +808,7 @@
   box-shadow: inset 0 0 0 1px var(--accent-primary) !important;
 }
 
-.installing > :not(.installFill) {
+.installing > :is(.installIcon, .installLabel) {
   position: relative;
 }
 
@@ -766,8 +837,27 @@
   font-variant-numeric: tabular-nums;
 }
 
+.installIcon > *,
 .installLabel > * {
   grid-area: 1 / 1;
+}
+
+/* (Out of the way, so the button stays as wide as it was.) */
+.installLabel > .installCancel {
+  justify-self: center;
+  width: 0;
+  display: flex;
+  justify-content: center;
+}
+
+/* Pointed at while it installs: what a click does, in place of the ring and the number. */
+.installCancel,
+.cancellable:hover :is(.installIcon, .installLabel) > * {
+  visibility: hidden !important;
+}
+
+.cancellable:hover :is(.installIcon, .installLabel) > .installCancel {
+  visibility: visible !important;
 }
 
 .author {
@@ -1249,6 +1339,33 @@
   font-size: 18px;
 }
 
+/* The ring of one being made, with the X that stops it. */
+.pictureCancel {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: #fff;
+  background: rgb(0 0 0 / 55%);
+  cursor: pointer;
+}
+
+.pictureCancel > * {
+  grid-area: 1 / 1;
+}
+
+.pictureCancel > svg {
+  font-size: 13px;
+}
+
+.pictureCancel:hover {
+  background: rgb(0 0 0 / 75%);
+}
+
+.pictureCancel:focus-visible {
+  outline: 2px solid var(--accent-primary-bright);
+}
+
 .large .csp .pictureEdit svg,
 .large .bp .pictureEdit svg {
   font-size: 26px;
@@ -1350,6 +1467,11 @@
   object-fit: cover;
   transform: scale(1.5);
   transform-origin: 50% 42%;
+}
+
+/* A stage: all of it. */
+.liveWhole {
+  transform: none;
 }
 
 .busy {
@@ -1700,9 +1822,9 @@
 }
 
 /* The filters stay on one line as the page narrows, then go on two. */
-@container (max-width: 860px) {
-  .buildSelect {
-    max-width: 160px;
+@container (max-width: 1030px) {
+  .picker {
+    width: 150px;
   }
 
   .search {
@@ -1710,11 +1832,21 @@
   }
 }
 
-/* The search has the rest of the first row, and the other filters the second. */
+@container (max-width: 860px) {
+  .buildSelect {
+    max-width: 160px;
+  }
+}
+
+/* The search starts a row under the views and the fighter, and the other filters follow it. */
 @container (max-width: 750px) {
   .search {
     flex-basis: calc(100% - 160px);
     max-width: none;
+  }
+
+  .seg + .search {
+    flex-basis: calc(100% - 240px);
   }
 
   .buildSelect {
@@ -1723,10 +1855,6 @@
 }
 
 @container (max-width: 760px) {
-  .picker {
-    width: 150px;
-  }
-
   .detailBody {
     grid-template-columns: minmax(0, 1.35fr) minmax(270px, 1fr);
     gap: 18px;

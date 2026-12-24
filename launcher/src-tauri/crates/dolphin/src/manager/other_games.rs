@@ -209,6 +209,7 @@ impl DolphinManager {
             }
             return Err(err.into());
         }
+        super::adapter_let_go::follow(&dolphin_instance, self.netplay_online_dir());
         let mut state = self.state();
         state.netplay_dolphin_instance = Some(dolphin_instance);
         state.netplay_other_game = Some(build.name.clone());
@@ -334,6 +335,7 @@ impl DolphinManager {
             }
             return Err(err.into());
         }
+        super::adapter_let_go::follow(&dolphin_instance, self.netplay_online_dir());
         let mut state = self.state();
         state.netplay_dolphin_instance = Some(dolphin_instance);
         state.netplay_is_emissary = false;
@@ -462,6 +464,7 @@ impl DolphinManager {
     /// and its character select's games button changes. A game that can't be set up is left out. Returns the names of
     /// the games in the list. Empty `ids`: the list is cleared (a Launch or a search of one game).
     pub async fn prepare_search_games(&self, ids: &[String], looks: &HashMap<String, SearchGameLook>) -> ManagerResult<Vec<String>> {
+        self.hold_snapshot_makers();
         let mut games: Vec<serde_json::Value> = Vec::new();
         let mut names: Vec<String> = Vec::new();
         let dir = self.netplay_online_dir();
@@ -673,6 +676,7 @@ impl DolphinManager {
             }
             return Err(err.into());
         }
+        super::adapter_let_go::follow(&dolphin_instance, self.netplay_online_dir());
         let mut state = self.state();
         state.netplay_dolphin_instance = Some(dolphin_instance);
         state.netplay_other_game = Some(card.build.name.clone());

@@ -586,35 +586,55 @@ namespace OnlineMatch {
             const u16* names[4] = {NULL, NULL, NULL, NULL};
             // This player's skin (Skins, PPOM SKINS) takes the place of their tag: a record named with
             // its marker, so P+'s loader opens the skin's file the launcher put on the card.
-            static u16 skinName[PPOM::TAG_CHARS + 1];
+            // Another player's skin that this machine has on too, likewise (§8.1). Not in the teams' costumes
+            // when that gives the player another costume than the one the skin stands for.
+            static u16 skinName[4][PPOM::TAG_CHARS + 1];
             bool skinned = false;   // (this player's own port)
+            bool inSkins[4] = {false, false, false, false};
             for (int i = 0; i < se.numPlayers && i < 4; i++) {
                 if (!se.players[i].present) continue;
-                if (ownSlot && !replay && i == me && Skins::tagName(skinName)) {
-                    names[i] = skinName;
-                    skinned = true;
+                if (ownSlot && !replay && i == me && Skins::tagName(skinName[i])) {
+                    names[i] = skinName[i];
+                    skinned = inSkins[i] = true;
+                } else if (!(ownSlot && !replay && i == me) && costume[i] == (se.players[i].costume & PPOM::COSTUME_COLOUR) &&
+                           !alt[i] && Skins::portTagName(i, skinName[i])) {
+                    names[i] = skinName[i];
+                    inSkins[i] = true;
                 } else if ((se.players[i].pv.flags & PPOM::PV_TAG) && !(ownSlot && i == me)) {
                     names[i] = se.players[i].pv.tag;
                 }
             }
             for (int i = 0; i < 4; i++)
-                Skins::setPictures(i, se.players[i].charKind, skinned && i == me ? skinName : NULL);
+                Skins::setPictures(i, se.players[i].charKind, inSkins[i] ? skinName[i] : NULL);
             u8 tags[4];
             u8 renamed = 0;
             OnlineMenu::tagRecords(names, tags, &renamed);
             if (ownSlot && me < se.numPlayers && se.players[me].present && !skinned &&
                 (se.players[me].pv.flags & PPOM::PV_TAG))
                 tags[me] = OnlineMenu::lockedTagRecord();
-            // The only fighter loaded before an online match is the lock-in's in slot 0 (the
-            // online CSS's panel 1, the waiting room's fighter): slot 0 keeps it when its player
-            // has that character in that costume. A replay's playback keeps the old rule (a slot
-            // whose byte changes loads again) for its recorder's slot, the only one it had; the
-            // other players' slots load theirs from scratch (bug report #590).
+            // The fighters loaded before an online match: the lock-in's in slot 0 (the online CSS's
+            // panel 1, the waiting room's fighter), which keeps it when its player has that
+            // character in that costume (not in a skin: that is the extra slot's, and the match has
+            // the stock one), and from game 2 on the last match's P2 in slot 1, which the game loads
+            // as the CSS is left. A P2 in a skin (or a tag costume) had it in game 1 and the stock
+            // costume in every game after, their slot's reload byte never set (bug reports #992,
+            // #993). So the slots are asked. A replay's playback keeps the old rule (a slot whose
+            // byte changes loads again) for its recorder's slot, the only one it had; the other
+            // players' slots load theirs from scratch (bug report #590).
             const PPOM::LockIn& li = PPOM::g_block.local.lockIn;
+            const bool inSkin = PPOM::g_block.skins.ownSlot && !(li.costume & PPOM::COSTUME_ALTS);
             const bool keeps0 = se.numPlayers > 0 && se.players[0].present && se.players[0].charKind == li.charKind &&
                                 costume[0] == (li.costume & PPOM::COSTUME_COLOUR) &&
-                                alt[0] == (li.costume & PPOM::COSTUME_ALTS);
-            setTagCostumes(tags, renamed, replay ? (me < 4 ? (u8)(1u << me) : 0) : keeps0 ? 1 : 0);
+                                alt[0] == (li.costume & PPOM::COSTUME_ALTS) && !inSkin;
+            u8 kept = keeps0 ? 1 : 0;
+            for (int i = 0; i < se.numPlayers && i < 4; i++) {
+                if (!se.players[i].present) continue;
+                // (P+'s alts are files 62 and 61.)
+                const u8 file = alt[i] == PPOM::COSTUME_ALT_Z ? 62 : alt[i] == PPOM::COSTUME_ALT_R ? 61
+                                : costumeFile(se.players[i].charKind, costume[i]);
+                if (TrainingRoom::slotHolds(i, se.players[i].charKind, file)) kept |= (u8)(1u << i);
+            }
+            setTagCostumes(tags, renamed, replay ? (me < 4 ? (u8)(1u << me) : 0) : kept);
         }
         // P+'s team battle kind (Project+/Teams.asm, which its CSS writes here from task+0x5CB): 1
         // its plain team battle, 2 its rainbow one, where Fighter::start and ::restart give each
@@ -726,17 +746,26 @@ namespace OnlineMatch {
         // gives the 2nd Melee's shade 1, which Melee draws lighter, the 3rd shade 2, darker
         // (EXI_DeviceSlippi.cpp). P+'s team battles go darker first: the game gives a character's
         // 2nd, 3rd and 4th fighter 1, 2 and 3, whatever the team (measured 2026-12-11,
-        // harness/tools/nplayer_setup.py look-teams-red3 and look-rainbow-cross). The same SESSION
-        // on both machines gives the same shades. A team battle is left to the game, which shades
-        // over anything written here.
+        // harness/tools/nplayer_setup.py look-teams-red3 and look-rainbow-cross). A team battle is
+        // left to the game, which shades over anything written here.
+        // Two players who look the same on this machine alone clash too: one skin on two costumes
+        // (SKINS looks; the user's, 2026-12-23: the one has it as an extra costume, the other in
+        // the place of a costume). There the shades are this machine's own, as the skin is: they
+        // are for drawing alone, and the setup the machines compare leaves them out. Each player
+        // gets the first shade that no earlier one they clash with has.
         static const u8 SHADES[4] = {0, 3, 1, 2};
+        u8 shadeOf[4] = {0, 0, 0, 0};
         for (int i = 0; i < se.numPlayers && i < 4 && !teams; i++) {
             if (!se.players[i].present) continue;
-            int n = 0;
+            const u8* looks = PPOM::g_block.skins.looks;
+            u32 taken = 0;   // bit k: an earlier one has SHADES[k]
             for (int j = 0; j < i; j++) {
                 if (se.players[j].present && se.players[j].charKind == se.players[i].charKind &&
-                    sameLook(costume, alt, i, j)) n++;
+                    (sameLook(costume, alt, i, j) || (looks[i] && looks[i] == looks[j]))) taken |= 1u << shadeOf[j];
             }
+            int n = 0;
+            while (taken & (1u << n)) n++;   // (at most the three before)
+            shadeOf[i] = (u8)n;
             mm[MM_PLAYERS + i * PLAYER_SIZE + 0x0A] = SHADES[n];
         }
         PPOM::g_block.debug.scratch[11] = ((u32)se.stageKind << 16) |

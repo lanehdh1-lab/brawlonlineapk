@@ -1,4 +1,4 @@
-import type { MusicChange } from "@music/types";
+import type { MusicChange, MusicPlaylistChange } from "@music/types";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -8,19 +8,21 @@ import { MusicPage } from "./music_page";
 import { oddsForOrder, playing, songsCame, useMusic } from "./music_store";
 import { looped, playerPosition, usePlayer } from "./player";
 import { together } from "./stage_view";
-import { placesOf } from "./stages";
+import { listsOf, placesOf } from "./stages";
 
 let changes: MusicChange[] = [];
+let listChanges: MusicPlaylistChange[] = [];
 const fresh = useMusic.getState();
 const freshPage = useSkinsView.getState();
 
 beforeEach(() => {
   changes = [];
+  listChanges = [];
   localStorage.clear();
   useMusic.setState(fresh, true);
   useSkinsView.setState(freshPage, true);
   (window as any).launcher = {
-    music: fixtureApi(fixtureState(), changes),
+    music: fixtureApi(fixtureState(), changes, listChanges),
     utils: { getFilePath: (f: File) => `C:/songs/${f.name}` },
     shell: { openExternal: vi.fn() },
   };
@@ -51,6 +53,24 @@ describe("the stages of a build", () => {
   it("have their lists' names in a build whose stage select is not known", () => {
     expect(names("a-new-mod").slice(0, 2)).toEqual(["Battlefield", "Final Destination"]);
   });
+});
+
+it("shows the songs of an import as they come, before it is done", async () => {
+  const api = window.launcher.music;
+  let came: (id: string) => void = () => undefined;
+  api.onAdded = (handle) => {
+    came = handle;
+    return () => undefined;
+  };
+  const state = { ...fixtureState(), songs: [] as ReturnType<typeof fixtureState>["songs"] };
+  api.state = vi.fn(async () => structuredClone(state));
+  useMusic.setState({ view: "songs" });
+  render(<MusicPage />);
+  await waitFor(() => expect(useMusic.getState().state).not.toBeNull());
+  const [song] = fixtureState().songs;
+  state.songs.push(song);
+  came(song.id);
+  expect((await screen.findAllByText(song.name)).length).toBeGreaterThan(0);
 });
 
 describe("the odds an order needs", () => {
@@ -113,6 +133,61 @@ describe("the Music tab", () => {
     expect(screen.getByTestId("music-stage-33")).toBeTruthy();
   });
 
+  // (Every layout of every stage, not the menus.)
+  const everyList = () => listsOf(placesOf(fixtureState(), "Menu").filter((p) => p.id !== "Menu"));
+  const bulk = (name: string) => within(screen.getByTestId("music-bulk")).getByRole("button", { name });
+  const pickSong = async (name: string) => {
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  };
+
+  it("adds a song to every stage at once", async () => {
+    render(<MusicPage />);
+    await screen.findByTestId("music-stage-1");
+    expect(within(screen.getByTestId("music-bulk")).queryByRole("button")).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: "All" }));
+    expect(screen.getByTestId("music-ticked").textContent).toBe("3");
+    fireEvent.click(bulk("Add"));
+    await pickSong("Smashville");
+    const lists = everyList();
+    expect([...lists].sort()).toEqual([
+      "Battlefield",
+      "Battlefield_L",
+      "Battlefield_R",
+      "Final_Destination",
+      "Smashville",
+    ]);
+    expect(changes).toEqual([{ op: "add", lists, key: "d:2745" }]);
+  });
+
+  it("ticks stages by their cards, several with Shift, and adds a song to those", async () => {
+    render(<MusicPage />);
+    const card = (id: number) => screen.getByTestId(`music-stage-${id}`);
+    await screen.findByTestId("music-stage-1");
+    fireEvent.click(within(card(1)).getByRole("checkbox"));
+    // With one ticked, a click on a card ticks it and opens nothing; its name does the same, once.
+    fireEvent.click(within(card(2)).getByRole("button", { name: /Final Destination/ }));
+    expect(screen.queryByTestId("music-stage")).toBeNull();
+    expect(screen.getByTestId("music-ticked").textContent).toBe("2");
+    fireEvent.click(card(2));
+    fireEvent.click(card(1));
+    expect(screen.queryByTestId("music-ticked")).toBeNull();
+    const cards = screen.getAllByTestId(/^music-stage-\d+$/);
+    fireEvent.click(within(cards[0]).getByRole("checkbox"));
+    fireEvent.click(cards[2], { shiftKey: true });
+    expect(screen.getByTestId("music-ticked").textContent).toBe("3");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("music-ticked")).toBeNull();
+    // Those a search leaves.
+    fireEvent.change(screen.getByPlaceholderText("Search"), {
+      target: { value: "cruisin" },
+    });
+    fireEvent.click(screen.getByRole("checkbox", { name: "All" }));
+    fireEvent.click(bulk("Add"));
+    await pickSong("Molgera");
+    expect(changes).toEqual([{ op: "add", lists: ["Smashville"], key: "c:b2" }]);
+  });
+
   it("hovering a stage lists what plays with its chance", async () => {
     render(<MusicPage />);
     const card = await screen.findByTestId("music-stage-1");
@@ -164,7 +239,7 @@ describe("the Music tab", () => {
   it("an own song's page puts it on a stage with all its layouts", async () => {
     render(<MusicPage />);
     await screen.findByTestId("music-stage-1");
-    fireEvent.click(screen.getByRole("button", { name: "Custom" }));
+    fireEvent.click(screen.getByRole("button", { name: "Songs" }));
     fireEvent.click(within(screen.getByTestId("music-song-b2")).getByText("Molgera"));
     fireEvent.click(within(await screen.findByTestId("music-song-page")).getByRole("button", { name: "Battlefield" }));
     await waitFor(() =>
@@ -172,12 +247,169 @@ describe("the Music tab", () => {
     );
   });
 
+  it("an own song's page puts it on every stage", async () => {
+    render(<MusicPage />);
+    await screen.findByTestId("music-stage-1");
+    useMusic.setState({ view: "songs", song: "b2" });
+    fireEvent.click(within(await screen.findByTestId("music-song-page")).getByRole("checkbox", { name: "All" }));
+    await waitFor(() => expect(changes).toEqual([{ op: "add", lists: everyList(), key: "c:b2" }]));
+  });
+
+  const menu = () => screen.findByTestId("music-playlist-menu");
+  const view = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+
+  it("puts a song in several playlists from its row, and in a new one", async () => {
+    render(<MusicPage />);
+    await screen.findByTestId("music-stage-1");
+    view("Songs");
+    fireEvent.click(screen.getByRole("button", { name: "Playlists: Molgera" }));
+    const calm = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "Calm" });
+    await menu();
+    expect(calm().checked).toBe(false);
+    fireEvent.click(calm());
+    await waitFor(() => expect(calm().checked).toBe(true));
+    // It stays open for the next one, which has a name to begin with.
+    fireEvent.click(screen.getByRole("button", { name: "New playlist" }));
+    const name = screen.getByRole<HTMLInputElement>("textbox", { name: "New playlist" });
+    expect(name.value).toBe("Playlist 2");
+    fireEvent.change(name, { target: { value: "Fast" } });
+    fireEvent.keyDown(name, { key: "Enter" });
+    await waitFor(() => expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Fast" }).checked).toBe(true));
+    fireEvent.click(calm());
+    await waitFor(() => expect(calm().checked).toBe(false));
+    expect(listChanges).toEqual([
+      { op: "add", id: "p1", songs: ["b2"] },
+      { op: "create", name: "Fast", songs: ["b2"] },
+      { op: "take", id: "p1", songs: ["b2"] },
+    ]);
+    // No stage plays any of them, so nothing changed in the game.
+    expect(useMusic.getState().pending).toBe(false);
+  });
+
+  it("puts a playlist on the ticked stages, and takes it off them", async () => {
+    render(<MusicPage />);
+    await screen.findByTestId("music-stage-1");
+    fireEvent.click(screen.getByRole("checkbox", { name: "All" }));
+    fireEvent.click(bulk("Playlists"));
+    await menu();
+    const calm = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "Calm" });
+    fireEvent.click(calm());
+    await waitFor(() => expect(calm().checked).toBe(true));
+    // Escape closes the menu and leaves the stages ticked.
+    fireEvent.keyDown(await menu(), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("music-playlist-menu")).toBeNull());
+    expect(screen.getByTestId("music-ticked").textContent).toBe("3");
+    fireEvent.click(bulk("Playlists"));
+    await menu();
+    fireEvent.click(calm());
+    const lists = everyList();
+    await waitFor(() =>
+      expect(changes).toEqual([
+        { op: "playlist", lists, id: "p1", on: true },
+        { op: "playlist", lists, id: "p1", on: false },
+      ]),
+    );
+  });
+
+  it("a stage names the playlist its songs are there for, and one made there opens", async () => {
+    render(<MusicPage />);
+    fireEvent.click(await screen.findByTestId("music-stage-33"));
+    fireEvent.click(await screen.findByTestId("music-stage-playlists"));
+    await menu();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Calm" }));
+    const row = await screen.findByTestId("music-row-c:a1");
+    expect(within(row).getByText("Calm")).toBeTruthy();
+    // (Instead of the stage's own.)
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Smashville", hidden: true }).checked).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "New playlist" }));
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "New playlist" }), { key: "Enter" });
+    expect(await screen.findByTestId("music-playlist-page")).toBeTruthy();
+    expect(changes[1]).toEqual({ op: "playlist", lists: ["Smashville"], id: "p2", on: true });
+  });
+
+  it("a playlist's page has its name, songs and stages", async () => {
+    render(<MusicPage />);
+    await screen.findByTestId("music-stage-1");
+    view("Playlists");
+    fireEvent.click(screen.getByRole("button", { name: "Edit: Calm" }));
+    const page = within(await screen.findByTestId("music-playlist-page"));
+    const name = page.getByRole("textbox", { name: "Name" });
+    fireEvent.change(name, { target: { value: "Calmer" } });
+    fireEvent.blur(name);
+    await waitFor(() => expect(page.getByRole("button", { name: "Remove: Calmer" })).toBeTruthy());
+    // The picker stays open, for several songs.
+    fireEvent.click(page.getByRole("button", { name: "Add" }));
+    const picker = within(await screen.findByRole("dialog"));
+    fireEvent.click(picker.getByRole("button", { name: "Molgera" }));
+    await waitFor(() =>
+      expect(picker.getByRole("button", { name: "Molgera" }).getAttribute("aria-pressed")).toBe("true"),
+    );
+    // The game's own songs are below the player's, after a line.
+    const rows = Array.from(picker.getByRole("separator").parentElement!.children, (r) => r.textContent);
+    expect(rows.slice(0, 4)).toEqual(["Hip Shop", "Molgera", "", "Battlefield (Brawl)"]);
+    fireEvent.click(picker.getByRole("button", { name: "Smashville" }));
+    await waitFor(() =>
+      expect(picker.getByRole("button", { name: "Smashville" }).getAttribute("aria-pressed")).toBe("true"),
+    );
+    fireEvent.change(picker.getByPlaceholderText("Search"), { target: { value: "molg" } });
+    expect(picker.queryByRole("separator")).toBeNull();
+    fireEvent.click(picker.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(page.getByRole("button", { name: "Remove: Hip Shop" }));
+    await waitFor(() => expect(page.queryByTestId("music-listed-song-c:a1")).toBeNull());
+    expect(within(page.getByTestId("music-listed-song-d:2745")).getByText("Smashville")).toBeTruthy();
+    fireEvent.click(page.getByRole("button", { name: "Battlefield" }));
+    await waitFor(() =>
+      expect(page.getByRole("button", { name: "Battlefield" }).getAttribute("aria-pressed")).toBe("true"),
+    );
+    expect(changes).toEqual([
+      { op: "playlist", lists: ["Battlefield", "Battlefield_L", "Battlefield_R"], id: "p1", on: true },
+    ]);
+    expect(listChanges.slice(1)).toEqual([
+      { op: "add", id: "p1", songs: ["b2"] },
+      { op: "add", id: "p1", songs: ["d:2745"] },
+      { op: "take", id: "p1", songs: ["a1"] },
+    ]);
+    // Songs brought in join the playlist that is open.
+    await songsCame([HIP_SHOP], true);
+    expect(listChanges[4]).toEqual({ op: "add", id: "p1", songs: ["a1"] });
+    // One with songs is asked about.
+    fireEvent.click(page.getByRole("button", { name: "Remove: Calmer" }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(screen.queryByTestId("music-playlist-page")).toBeNull());
+    expect(screen.queryByTestId("music-playlist-p1")).toBeNull();
+  });
+
+  it("a song's page tells the stages it is on for a playlist from its own", async () => {
+    render(<MusicPage />);
+    await screen.findByTestId("music-stage-1");
+    await (window as any).launcher.music.change("pplus", { op: "playlist", lists: ["Smashville"], id: "p1", on: true });
+    useMusic.setState({ view: "songs", song: "a1" });
+    await songsCame([], false);
+    useMusic.setState({ view: "songs", song: "a1" });
+    const tile = within(await screen.findByTestId("music-song-page")).getByRole("button", { name: "Smashville" });
+    expect(tile.getAttribute("aria-pressed")).toBe("false");
+    expect(tile.querySelector("u")).toBeTruthy();
+  });
+
   it("a build that can't play added songs has only its stages", async () => {
     (window as any).launcher.music = fixtureApi({ ...fixtureState(), custom: false }, changes);
     render(<MusicPage />);
     await screen.findByTestId("music-stage-1");
     expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
-    expect(screen.queryByText("Custom")).toBeNull();
+    expect(screen.queryByText("Songs")).toBeNull();
+  });
+
+  it("has the switch for all of the player's songs over them, and Undo by the line about changes", async () => {
+    render(<MusicPage />);
+    await screen.findByTestId("music-stage-1");
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Songs" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "All" }));
+    await waitFor(() => expect(changes).toContainEqual({ op: "customOff", off: true }));
+    await waitFor(() =>
+      expect(within(screen.getByTestId("music-song-b2")).getByRole<HTMLInputElement>("checkbox").disabled).toBe(true),
+    );
   });
 
   it("puts songs that were brought in on the open stage, else among the player's", async () => {
@@ -222,6 +454,30 @@ describe("the Music tab", () => {
     // Numbered, so that a call that comes late does nothing.
     const numbers = [...start.mock.calls.map((c: any) => c[0].no), (stop.mock.lastCall as any)[0]];
     expect([...numbers].sort((a, b) => a - b)).toEqual(numbers);
+  });
+
+  it("says so when neither the launcher nor the page can play a song", async () => {
+    // (No AudioContext here, as in a web view without sound.)
+    Object.assign((window as any).launcher.music, { start: async () => false, stop: vi.fn(async () => undefined) });
+    await openBattlefield();
+    fireEvent.click(screen.getByRole("button", { name: "Play: Hip Shop" }));
+    expect((await screen.findByText("This song can't be played.")).getAttribute("role")).toBe("alert");
+    expect(usePlayer.getState()).toMatchObject({ id: null, state: "stopped" });
+  });
+
+  it("plays a song on its own page with the loop shown there", async () => {
+    const start = vi.fn(async () => true);
+    Object.assign((window as any).launcher.music, { start, stop: vi.fn(async () => undefined) });
+    usePlayer.setState({ id: null, state: "stopped" });
+    render(<MusicPage />);
+    await songsCame([HIP_SHOP], false);
+    const page = within(await screen.findByTestId("music-song-page"));
+    fireEvent.click(page.getByRole("button", { name: "Play: Hip Shop" }));
+    await waitFor(() => expect(start).toHaveBeenCalled());
+    expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ loop: HIP_SHOP.loop }));
+    // Turned off there, it plays once.
+    fireEvent.click(page.getByRole("checkbox", { name: "Loop" }));
+    await waitFor(() => expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ loop: null })));
   });
 
   it("says why a change was refused", async () => {

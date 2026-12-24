@@ -5,6 +5,7 @@ import VolumeUpIcon from "@mui/icons-material/VolumeUp";
 import CircularProgress from "@mui/material/CircularProgress";
 import IconButton from "@mui/material/IconButton";
 import Slider from "@mui/material/Slider";
+import Tooltip from "@mui/material/Tooltip";
 import type { MusicRow, MusicSong } from "@music/types";
 import { clsx } from "clsx";
 import { useEffect, useRef, useState } from "react";
@@ -14,7 +15,15 @@ import styles from "./music_page.module.css";
 import { clock, playing } from "./music_store";
 import { playerPosition, seekPlayer, setPlayerVolume, togglePlay, usePlayer } from "./player";
 
-type PlayProps = { id: string; title: string; mine?: boolean; whole?: boolean; preview?: string; build: string };
+type PlayProps = {
+  id: string;
+  title: string;
+  mine?: boolean;
+  /** The player's song past its loop's end too, with the loop it has on its page. */
+  whole?: { loop: [number, number] | null };
+  preview?: string;
+  build: string;
+};
 
 /** Plays the song `id` (its key), or pauses it. */
 export const PlayButton = ({ id, title, mine = false, whole, preview, build }: PlayProps) => {
@@ -27,7 +36,7 @@ export const PlayButton = ({ id, title, mine = false, whole, preview, build }: P
       onClick={(e) => {
         e.stopPropagation();
         const what = preview ? { preview } : whole ? { whole: id.slice(2) } : { build, key: id };
-        void togglePlay(id, title, mine, what);
+        void togglePlay(id, title, mine, what, whole?.loop);
       }}
     >
       {state === "loading" ? (
@@ -144,15 +153,18 @@ export const PlayerBar = ({ build }: { build: string }) => {
       <span className={styles.time}>
         {clock(at)} / {clock(seconds)}
       </span>
-      <IconButton
-        size="small"
-        title={Messages.loop()}
-        aria-label={Messages.loop()}
-        disabled={!loop || state === "loading"}
-        onClick={() => loop && seek(Math.max(loop[0], loop[1] - 4))}
-      >
-        <RepeatIcon fontSize="small" />
-      </IconButton>
+      <Tooltip title={Messages.loop()}>
+        <span>
+          <IconButton
+            size="small"
+            aria-label={Messages.loop()}
+            disabled={!loop || state === "loading"}
+            onClick={() => loop && seek(Math.max(loop[0], loop[1] - 4))}
+          >
+            <RepeatIcon fontSize="small" />
+          </IconButton>
+        </span>
+      </Tooltip>
       <VolumeUpIcon fontSize="small" className={styles.dim} />
       <Slider
         className={styles.volume}

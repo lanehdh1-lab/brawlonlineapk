@@ -1,5 +1,6 @@
 /* eslint-disable import/no-default-export */
 import {
+  ipc_musicAddedEvent,
   ipc_musicArt,
   ipc_musicChange,
   ipc_musicImport,
@@ -7,6 +8,7 @@ import {
   ipc_musicLastStock,
   ipc_musicListing,
   ipc_musicPlay,
+  ipc_musicPlaylist,
   ipc_musicRemove,
   ipc_musicSong,
   ipc_musicStart,
@@ -38,6 +40,12 @@ const musicApi: MusicApi = {
     const { result } = await ipc_musicImport.renderer!.trigger({ paths });
     return result;
   },
+  onAdded(handle) {
+    const { destroy } = ipc_musicAddedEvent.renderer!.handle(async ({ id }) => {
+      handle(id);
+    });
+    return destroy;
+  },
   async editSong(id, edit) {
     await ipc_musicSong.renderer!.trigger({ id, edit });
   },
@@ -46,6 +54,10 @@ const musicApi: MusicApi = {
   },
   async removeSong(id) {
     await ipc_musicRemove.renderer!.trigger({ id });
+  },
+  async changePlaylist(change) {
+    const { result } = await ipc_musicPlaylist.renderer!.trigger({ change });
+    return result;
   },
   async play(what) {
     const { result } = await ipc_musicPlay.renderer!.trigger(what);

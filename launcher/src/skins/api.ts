@@ -18,10 +18,14 @@ import {
   ipc_skinsLibraryPictures,
   ipc_skinsLibraryRemove,
   ipc_skinsListing,
+  ipc_skinsListingCancel,
+  ipc_skinsListingDownloads,
   ipc_skinsListingInstall,
+  ipc_skinsListingItem,
   ipc_skinsListingLook,
   ipc_skinsListingProgressEvent,
   ipc_skinsPictureReset,
+  ipc_skinsPicturesCancel,
   ipc_skinsPictureSet,
   ipc_skinsPicturesMadeEvent,
   ipc_skinsPicturesMake,
@@ -87,8 +91,8 @@ const skinsApi: SkinsApi = {
     const { result } = await ipc_skinsLibrary.renderer!.trigger({});
     return result;
   },
-  async importFiles(paths, build, music) {
-    const { result } = await ipc_skinsLibraryImport.renderer!.trigger({ paths, build, music });
+  async importFiles(paths, build, tab) {
+    const { result } = await ipc_skinsLibraryImport.renderer!.trigger({ paths, build, tab });
     const { result: skins, ...others } = result;
     return { ...skins, ...others };
   },
@@ -136,8 +140,11 @@ const skinsApi: SkinsApi = {
     const { result } = await ipc_skinsPictureReset.renderer!.trigger({ sha256, kind });
     return result;
   },
-  async makePictures(wanted) {
-    await ipc_skinsPicturesMake.renderer!.trigger({ wanted });
+  async makePictures(wanted, auto) {
+    await ipc_skinsPicturesMake.renderer!.trigger({ wanted, auto });
+  },
+  async cancelPictures(wanted) {
+    await ipc_skinsPicturesCancel.renderer!.trigger({ wanted });
   },
   onPicturesMade(handle) {
     const { destroy } = ipc_skinsPicturesMadeEvent.renderer!.handle(async ({ sha256, made }) => {
@@ -152,13 +159,21 @@ const skinsApi: SkinsApi = {
   async clearCache() {
     await ipc_skinsClearCache.renderer!.trigger({});
   },
-  async listing(kind, search, page, sort) {
-    const { result } = await ipc_skinsListing.renderer!.trigger({ kind, search, page, sort });
+  async listing(query, page) {
+    const { result } = await ipc_skinsListing.renderer!.trigger({ ...query, page });
     return result.page;
+  },
+  async listingDownloads(ids) {
+    const { result } = await ipc_skinsListingDownloads.renderer!.trigger({ ids });
+    return result.downloads;
   },
   async aboutMod(id) {
     const { result } = await ipc_skinsAboutMod.renderer!.trigger({ id });
     return result.about;
+  },
+  async listingItem(id) {
+    const { result } = await ipc_skinsListingItem.renderer!.trigger({ id });
+    return result.item;
   },
   async lookAtListing(item) {
     const { result } = await ipc_skinsListingLook.renderer!.trigger({
@@ -177,14 +192,17 @@ const skinsApi: SkinsApi = {
     });
     return result.result;
   },
+  async cancelListing(item) {
+    await ipc_skinsListingCancel.renderer!.trigger({ id: item.id });
+  },
   onListingProgress(handle) {
     const { destroy } = ipc_skinsListingProgressEvent.renderer!.handle(async ({ source, id, progress }) => {
       handle(source, id, progress);
     });
     return destroy;
   },
-  async importLink(url, build, music) {
-    const { result } = await ipc_skinsImportLink.renderer!.trigger({ url, build, music });
+  async importLink(url, build, tab) {
+    const { result } = await ipc_skinsImportLink.renderer!.trigger({ url, build, tab });
     const { result: skins, ...others } = result;
     return { ...skins, ...others };
   },

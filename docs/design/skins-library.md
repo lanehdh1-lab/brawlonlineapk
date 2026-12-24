@@ -1,8 +1,8 @@
 # Skins library
 
 The Skins tab: install a skin from a file, a link or a listing, keep it in a library, turn it on or
-off, and play it in Project+ as an extra CSS slot, offline and online. Only the player sees their
-skins: online, every other machine shows a costume of its own. Each skin in the library has a
+off, and play it in Project+ as an extra CSS slot, offline and online. The player sees their skins, and
+so does a player who has the same one on (§8.1): every other machine shows a costume of its own. Each skin in the library has a
 picture the game renders. Branch `skins-client` (card 2305), built on the preview
 (docs/design/skins.md). Not on main and not released.
 
@@ -16,7 +16,7 @@ commit that made this branch client-side is one removal, so reverting it brings 
 | Question | Decision |
 | --- | --- |
 | Where skins come from | A file the player picks (.zip, .rar, .7z, .pac, .pcs), a link, or the Install tab's list: GameBanana's key-less `apiv11`, behind a trait (`listing.rs` `SkinListing`), so another source can be added. |
-| Who sees them | The player, on their own machine. Our server takes no part: nothing is uploaded, and no other machine is told of a skin (§8). |
+| Who sees them | The player, on their own machine, and players who have the same skin on, from their own copy (§8.1). No file is uploaded or sent: a pick carries short ids of the skin. |
 | What is stored | The costume file LZ77-packed (a plain ARC is packed like the game's own) and, when only float noise kept its skeleton off the stock one's, aligned with it (§10.3); named by the SHA-256 of what is stored, plus the CSS portrait, stock icon and battle portrait PNGs the pack had. |
 | How the game gets them | An SD card overlay that Play's Dolphin or EmissaryRecomp reads the card through (§7.1). The player's card is never written. |
 | Which slots | New slots appended after the card's own slots in Masquerade's list. Each one loads a file number the card does not use (§3). |
@@ -42,6 +42,7 @@ commit that made this branch client-side is one removal, so reverting it brings 
   - `slot` and `fileNo`: set only while the skin is enabled, and local to this machine
   - `enabled`, `name`, `source` (`file` or `gamebanana` with mod id, file id and page), `addedAt`
   - `checks` (§4), `hasCsp`, `hasStc`, `hasBp`
+  - `origin`, `fileSha256`: the costume's path in what was imported, and the SHA-256 of its file there (§8.1)
   - `custom`: the kinds of picture the player gave it (`csp`, `stc`, `bp`); `picturesAt`: when one last changed
     (milliseconds), so the pictures file for matches (§8) is made again
 - Importing (`import.rs`):
@@ -70,12 +71,16 @@ Project+ has 44 Masquerade lists, `pf/info/costumeslots/<cosmetic:02>.masq`. Eac
   extra slots in the plugin and the core has 64 entries (§8), and an extra slot missing from it would go to the
   opponent as it is. `set_enabled` and `set_replace` refuse one more; `place` stops there too.
 - The file number is one the card does not use for that fighter: no Fit file, not in its list,
-  and not in its companions' lists. Numbers start at 50 and go up to 99. Two fighters are
-  different:
+  and not in its companions' lists. Numbers start at 50 and go up to 99, without 61 and 62: Project+ loads
+  the hidden costumes AltR and AltZ by those (`AltCostume.asm`), so until 2026-12-23 a fighter's 12th and 13th
+  skins showed as them. Two fighters are different:
   - **Wario**: 6..11 when the base is the classic suit, otherwise 48..99 without numbers where
     n % 16 == 15.
   - **Game & Watch**: one model per range of numbers, so a whole free range (30 or 40) is used,
     which allows at most two extra slots.
+- **New skins are on.** What an install, a link or an import brings is turned on in Project+ at once, as many of
+  its costumes as there is room for, in their order; the rest stay off (`Library::adding`). A skin that was in
+  the library before stays as it was, and in the other builds, where it would replace a costume, a new one is off.
 - **Room.** Each skin comes to the page with `room`, how many more like it fit (`Library::extra_room`): 32 to 35
   for most fighters on 3.2.1, 2 for Game & Watch, 0 for Wario in the classic suit, whose six numbers Project+ has
   taken. A skin that finds no room is turned off (`drop_unplaced`), so none is on that isn't in the game.
@@ -139,9 +144,9 @@ pictures (in one column, under the costumes), where nothing moves when it arrive
 
 ### 4.2 Checked ahead (`checked.rs`)
 
-The Install list says which mods work before one is opened: `examples/check_mods.rs` puts every fighter skin on
-GameBanana through the launcher's own checks and writes what it found to `website/skins/checked.json`, which
-the website serves. Only the results are kept: a download stays in memory, and what the check unpacks is
+The Install list says which mods work before one is opened: `crates/check_mods` puts every fighter skin on
+GameBanana through the launcher's own checks, daily on the server, and writes what it found to
+`/skins/checked.json` on the website (`website/skins/checked.json` is the copy in git). Only the results are kept: a download stays in memory, and what the check unpacks is
 deleted before the next mod.
 
 - **An entry** (one line a mod) has the file's number on GameBanana, its MD5 (the download must have it), the
@@ -160,12 +165,34 @@ deleted before the next mod.
   what staging has, where nothing serves the website.
 - Opening and installing a mod runs the checks as before (§4.1): the list decides only what is shown.
 
-To bring it up to date (new and changed mods only; a stopped run goes on where it was):
+**On the server** (`server/deploy/sarahvps2/pp-check-mods.service`, its timer, `pp-check-mods-publish`): about 09:20
+UTC each day, and at once when a push brings another build of the checker (`.github/workflows/check-mods.yml`,
+`pp-release check-mods`).
+
+- A day's run looks at new and changed mods only. **A build with other checks looks at all of them again**: the
+  state beside the list says what each mod was checked with, a hash of the checks' source (`build.rs`: the files listed
+  there, without comments and tests) and the Project+ release. A change of what those files don't hold (which file of a mod is
+  taken, how a verdict is counted) needs a new `CHECK_RULES`.
+- With new `CHECK_RULES` it starts from the list in git, which came with them, instead of its own.
+- Nothing piles up: a download stays in memory, what a check unpacks goes to a folder in memory that systemd deletes
+  when the run ends, and on disk are the lists, their state, one Project+ card (2 GB, fetched from the release the
+  launcher pins; the old one is deleted) and the disc's costume files (270 MB).
+- The mods are strangers' files: it runs as a user of its own, without the game servers' files, the database or
+  any address of the machine's networks. Each mod is checked in a process of its own with 4 minutes; one that crashes or hangs its check
+  three days in a row is left alone, without an entry, until it changes. The list goes on the website through a step that checks its shape, and only
+  when it has at least four fifths of the live one's mods.
+- A website deploy leaves the published lists alone.
+
+`journalctl -u pp-check-mods` has what it did. Another kind of mod is another `Kind` in `check_mods/src/main.rs`
+(its listing, its check, its rules), with a list of its own: stage skins have one (`stages.md` §3.1).
+
+**By hand**, for the list in git, which a launcher is built with and which new `CHECK_RULES` need (a stopped run goes on
+where it was):
 
     cd launcher/src-tauri
-    cargo run --release -p ppo-skins --example check_mods -- ../../website/skins/checked.json <P+ sd.raw> <extracted disc>
+    cargo run --release -p ppo-check-mods -- --lists ../../website/skins --card <P+ sd.raw> --disc <extracted disc>
 
-then commit the file; the website's deploy publishes it. Numbers: §11.3.
+(`--downloads 8 --checks 6` on a PC with cores to spare.) Numbers: §11.3.
 
 ### 4.3 Cards another tool changed (`stock.rs`)
 
@@ -195,13 +222,15 @@ whatever is in them (`skins_libraryImport`, `skins_importLink`):
 
 - costume files (`.pac`, `.pcs`), in an archive or a folder, become skins with the pictures beside them;
 - textures that repaint a costume of Project+ become skins (§7.4), any others a texture pack (skins.md §4.1) of the
-  game picked on the tab, Project+ on Install;
+  game picked on the tab, Project+ on Characters > Install;
 - both at once: the costume files are the skins. Their textures become a pack, unless they repaint a costume of
   Project+: then they are the same skin once more, for Dolphin's texture folder, and are left out;
-- loose texture files dropped together are one pack, named after their folder.
+- loose texture files dropped together are one pack, named after their folder;
+- stage files become stages of the player's (`stages.md`). On the Stages tab they are looked for first.
 
-The page then opens where it went: Downloaded for a skin, Textures for a pack. An error or a refusal shows only
-when nothing came of it. An archive of more than 64 MB is read for its textures alone.
+The page then opens where it went: Characters > Downloaded for a skin, Textures for a pack. An error or a refusal shows only
+when nothing came of it. Downloaded then lists every fighter's skins, without a search, and scrolls to the first
+that came (`reveal` in `skins_store.ts`); after an install from the list it does so when Downloaded is opened. An archive of more than 64 MB is read for its textures alone.
 
 ## 5. Pictures (`thumbnails.rs`, `thumbnail_service.rs`)
 
@@ -231,7 +260,7 @@ How it works:
 - Shots are taken in batches of 24, with the ones the page shows first at the front of the queue.
 - Each picture goes to the page as soon as it is made, not with its batch.
 - A skin's picture is made as soon as the skin is added, so it is usually there before the
-  Downloaded tab is opened.
+  Downloaded view is opened.
 - Rendering waits while the render queue (replay and clip videos) or the live preview is busy. One
   that starts in the middle of a batch takes the Dolphin over; the rest of the batch is made after it.
 
@@ -283,26 +312,44 @@ and Reset to default brings back the mod's, or none.
 
 ## 6. The page (`pages/skins/skins_page.tsx`)
 
-Three tabs in one head, with Link and Import at its end (§4.4); files can also be dropped anywhere on the page.
-`skins_store.ts` keeps what was showing (tab, fighter, search, source) while the launcher runs. The person icon
-beside the tabs says "Only you see it."
+Four tabs in one head (Characters, Textures, Stages, Music), with Link and Import at its end (§4.4); files can also be dropped anywhere on the page.
+`skins_store.ts` keeps what was showing (tab, view, fighter, search, source) while the launcher runs. The person icon
+beside the tabs says "Only you and players with the same skin see it."
 
-- **Install** (the default tab, `install_list.tsx`): cards with the mod's screenshots (they step on hover), its
+**Characters** has two views, picked first in the filters (`character_views.tsx`), as Stages and Music have theirs:
+Downloaded, with how many skins there are, and Install.
+
+- **Install** (the default view, `install_list.tsx`): cards with the mod's screenshots (they step on hover), its
   likes, an "Installed" note with the skin's switch once it is in the library, or the Install button.
   - While a mod installs, its button fills up and says how many percent are done, here and on the mod's own page:
     70 for the download, 30 for the costumes' checks (`skins_listingProgress`; `install_button.tsx`). An install
-    pressed while the mod's page is still looking at it joins that download (`turn_of`).
-  - The fighter (`fighter.tsx`, a popover of the stock icons) is All at first. GameBanana lists every fighter's
+    pressed while the mod's page is still looking at it joins that download (`turn_of`). Pointed at, the button is
+    Cancel (`skins_listingCancel`): the download stops, unless the mod's page is looking at it too. Checks under way
+    run to their end, but nothing goes in the library; installed again, the mod is there already.
+  - The fighter (`fighter.tsx`, a popover of the stock icons) is All at first, and an X on it goes back to All. GameBanana lists every fighter's
     from the parent category 10131, and entries of no fighter of Project+'s are left out.
   - Search: `_aFilters[Generic_Name]=contains,<word>`.
   - Why a mod can't be installed is one of the page's own sentences; the launcher's log has the details.
-  - Most downloaded first, with a Newest toggle. Brawl Mart was a second source until 2026-12-23: most of its
+  - Sort (`listing_filters.tsx`): most downloaded (at first), most liked, most viewed, newest, recently updated or by
+    name, each a sort of GameBanana's own. A card shows the number or date the list is sorted by. GameBanana's list
+    no longer says how often a mod was downloaded, so those numbers come after it (`skins_listingDownloads`,
+    `Mod/Multi`).
+  - Filters, a popover whose button says how many are on:
+    - Added: past month, 3 months or year. GameBanana has no such filter, so the launcher reads its newest pages
+      until one is older and sorts them itself (`list_since`; a year is five pages).
+    - Featured: `_aFilters[Generic_WasFeatured]`.
+    - Hide installed. A mod installed from the list meanwhile stays in it, with its switch.
+    - Hide mature: those GameBanana shows only behind a warning (`_sInitialVisibility`).
+
+    GameBanana's tags are no filter: most mods have none (on 2026-12-23 about 1 in 10 said whether the model is
+    custom).
+  - Brawl Mart was a second source until 2026-12-23: most of its
     entries' links are years old and many are dead.
   - **Verified** (§4.2): mods checked ahead have a mark, and the filter for the verified ones is on at first.
     With it on, further pages load until there are enough to show. A fighter without any verified mod
     shows them all, with the filter greyed out. A mod that plays offline only says so in words on its picture.
 - **Downloaded** (`downloaded.tsx`): the player's skins under their fighters' heads, as tiles or a list, with the
-  same fighter popover (only fighters with skins) and search, and the game its switches are for when there are
+  same fighter popover (only fighters with skins) and search, but its own choice of both, and the game its switches are for when there are
   more. A pack's skin has the mod's name and its own under it. Remove shows on hover and focus. In the list, the
   marks, the costume's number and the switch are in the same columns in every row, whether a row has them or not.
   - The skins a fighter got from one download are one entry (`packs.ts`, `pack_item.tsx`): how many of them are on,
@@ -314,14 +361,21 @@ beside the tabs says "Only you see it."
   - Until a picture is ready, a spinner shows. If none can be made, the skin's own portrait shows, or the
     fighter's icon.
   - Under the list, `skins_on.tsx` counts the skins that are on in the game against the 64 it can have. At 64 the
-    switches that are off are disabled, on every tab. A mod's switch in Install turns on all of its skins, so it
-    is disabled when they don't all fit, in the game or on their fighter (`builds.ts turnOn`).
+    switches that are off are disabled, on every tab, and say why in a tooltip. A mod's switch in Install turns on
+    all of its skins, so it is disabled when they don't all fit, in the game or on their fighter (`builds.ts turnOn`).
+    When some of a mod's or a pack's skins are on and the rest don't fit, its switch is on, and turns them off
+    (`switchOf`; bug report #1012).
 - **Textures** (`texture_packs.tsx`, skins.md §4): the HD textures and the player's own packs, each with a
   switch, its size and Remove.
 - **A page of its own** (`detail_frame.tsx`) opens over the list, which keeps its place; the arrow or Escape goes
   back. On the left are the pictures and the live preview (`viewer.tsx`, a Dolphin started by Preview only).
   - A mod's (`listing_details.tsx`, §4.1): Install works at once; each costume has its verdict, and can be
     previewed or installed alone.
+  - The button beside the name of a GameBanana mod, here and on an installed skin's page, copies a link to share
+    (`copy_link.tsx`): `https://brawlonline.net/?mod=<id>`. The website's home page hands it on as
+    `brawlonline://mod?id=<id>` (`website/script.js`; without the launcher it is the download page), and the launcher
+    opens that mod's page over Install (`use_open_mod.ts`), logged in or not. `skins_listingItem` asks GameBanana for
+    the one mod, and refuses one that isn't Brawl's or is taken down.
   - A skin's (`skin_details.tsx`): its pictures in the game, and a switch for each of the player's Brawl builds.
 - A usable skin that isn't safe online has a no-Wi-Fi icon ("Offline play only."). In Downloaded that is so for the
   game picked there: in another build than Project+ it is up to the costume the skin replaces, or would if it were
@@ -330,9 +384,16 @@ beside the tabs says "Only you see it."
   has shows as it is. For one it lacks, the costume's own picture shows dimmed: it is what the game shows
   (`stock_pictures.rs` reads it from the card).
   - In the library each has a gear on hover or focus (`picture_menu.tsx`): Upload your own, Auto generate, and Reset
-    to default once it is the player's (§5.1), which shows at once (the page has the picture under it, `before`). While one is made it has a spinner (`use_picture_art.ts`).
+    to default once it is the player's (§5.1), which shows at once (the page has the picture under it, `before`). While one is made it has a spinner (`use_picture_art.ts`)
+    with an X in it that cancels it.
   - Generate missing art, on a skin's page and in Downloaded's toolbar (for the skins listed), makes the ones they
-    came without. It closes the live preview, which would keep the Dolphin.
+    came without. It closes the live preview, which would keep the Dolphin. While they are made the button is Cancel
+    (`skins_picturesCancel`): the skins not photographed yet are left out, and the Dolphin closes when none are left.
+  - The toolbar's button (`generate_art.tsx`) can always be clicked: with no art missing it shows a tick.
+  - The Auto switch beside that button (`use_auto_art.ts`; on at first) makes missing art by itself: the whole
+    library's, then that of each skin that comes. It does so once for a skin: one whose art was
+    cancelled, reset, or could not be made is left to the button, until the switch is turned off and on. What it asks
+    for waits while a game is open (`auto` of `skins_picturesMake`), also in the middle of a batch.
 - **Making room** (`clear_menu.tsx`): the library's size, and removing the skins that are off, all
   skins, or the cache (pictures and looked-at mods, both made again when needed).
 - **Widths**: the page is a container and its queries are in `skins_page.module.css`. The grids add columns
@@ -425,8 +486,8 @@ same way (`replaces["pplus"]`, the number in the costume file's name; `library_s
 - Everyone who plays that costume has the skin on this machine, online too, so only a costume of exactly the skin's
   skeleton can be replaced, and only while the card has Project+'s own file there (`stock.rs`). A skin for offline
   play only can therefore be an extra costume but never take a place.
-- The costume's file number stays what it is on every machine; the lock-in carries the costume itself and
-  `skins.json` has no entry for the skin.
+- The costume's file number stays what it is on every machine; the lock-in carries the costume itself. The skin
+  is in `skins.json`'s `replaced`, not in `own` (§8.1).
 - The skin's portrait, stock icon and battle portrait take the costume's place too (`replace_pictures`); one it
   lacks stays the costume's.
 - Game & Watch's costumes 0-15 share one file and 20-23 another, so replacing one replaces its whole group.
@@ -476,14 +537,15 @@ it is. The Textures tab doesn't list the folder; removing the skin removes its p
 
 ## 8. Online
 
-A skin never leaves its player's machine. The match is the same on every machine: the lock-in has a
+A skin's file never leaves its player's machine. The match is the same on every machine: the lock-in has a
 costume every machine has, and a skin shown online has the stock skeleton (§10.3).
 
 - **Lock-in.** An extra slot is this machine's alone, so the lock-in carries the stock slot it stands
   for (`baseSlot`), never the slot or its file number. Every other machine, replays and spectators
-  show that costume.
+  show that costume, unless they have the same skin on (§8.1).
 - **`Online/skins.json`** (launcher -> game, written at Play): `{"version": 1, "own": [{kind, slot,
-  baseSlot, online, pictures}]}`, every extra slot of this start. The core reads it again when it
+  baseSlot, online, ids, pictures}], "replaced": [{kind, slot, costumes, ids, pictures}]}`, every extra slot of
+  this start and every skin in a costume's place. The core reads it again when it
   changes (`Online/Skins`), and GameBridge writes it into the plugin's SKINS section (`ppom.h`) as
   the map the plugin looks the picked slot up in. SKINS keeps the words the catalog's version uses
   as reserved, so that version needs no other layout.
@@ -492,6 +554,11 @@ costume every machine has, and a skin shown online has the stock skeleton (§10.
   the match the plugin lends the player's own port a record named with a reserved marker: `U+E001,
   U+E000|S` for CSS slot S (`FitFox$E001E014.pac`). The launcher puts that file on Play's card
   (`online/play_files.rs`), within the free space of the card as made larger (§7.1) less 8 MB.
+- **The waiting room** is this machine's alone, so its fighter keeps the extra slot itself (`training_room.cpp
+  fillPlayer`), not the lock-in's stock one.
+- **From game 2 on** the game loads the last match's P2 into slot 1 as the CSS is left, in the stock costume. The match
+  setup asks the slots what they hold (`TrainingRoom::slotHolds`) and has a kept one load again when its tag changed.
+  Until 2026-12-23 it took slot 0 for the only loaded one, and a P2's skin was gone after game 1.
 - **Overlay v2** (Dolphin's `SDCardStorage`): those files' bytes come from the library's files, read
   when the game reads them, so the overlay does not hold them a second time.
 - **Not safe online** (`checks.verdict` other than `safe`, or no room on the card): `online` is false
@@ -519,6 +586,39 @@ costume every machine has, and a skin shown online has the stock skeleton (§10.
 Not built: the stage select's cards, the results screen's and the pause's pictures of a skinned port;
 companions (Kirby's hats, Sheik with Zelda, Nana) stay stock online.
 
+### 8.1 Players with the same skin
+
+Two players who both have a skin on see it on each other, in every kind of match. Each machine shows its own copy,
+in whichever slot it has it there. A player without it sees the stock costume, as before.
+
+- **What a skin is known by** (`LibrarySkin::ids`): up to four parts of 12 hex digits (the start of a SHA-256), one
+  after the other: the stored file the game loads; the file as it was in the download (`file_sha256`, skins added
+  since 2026-12-23); the GameBanana file and the costume's path in it. Two skins are the same when they share a part,
+  so the same mod is found when two launcher versions pack or fit it differently.
+- **Which one a machine shows** (`Online/Skins` `Find`). The same stored file counts whichever costume it stands for.
+  When only another part matches, the skin must stand for the same stock costume here, as the skeletons are only known to be
+  the same then. Only a skin that may show online is told of or shown.
+- **How it is told.** The lock-in between the games has `sk`, the ids; the match's setup has `sk` by port, which is also
+  in the replay. In a room or a 2v2 party `room-ready` and the room's state carry `skin` (docs/rooms-protocol.md), for the
+  coin too, before anyone readies. mm only passes it on, and leaves it out where the pick is hidden (a set's blind game
+  1). Older games and servers ignore these keys and show the stock costume.
+- **In the game.** GameBridge writes these bytes for each port into SKINS: `panels`, 1 + this machine's CSS slot with the skin's
+  portrait (the room's and 2v2's panels, the stage select's cards), and `ports`, the slot of its marker file for the
+  match. The plugin lends that port the marker's tag record, as it does the player's own, and asks for the skin's
+  battle portrait and stock icons.
+- **Both can pick it.** Brawl's X / Y step over a costume another panel shows. The plugin lets them stop on a skin's
+  slot (`cssNextCostumeTaken`), or a player whose friend has the skin on could not. In the match the later port gets
+  the shade of two players in one costume.
+- **Two players who look the same.** One skin can be on two different costumes: an extra costume for the one, in the
+  place of a costume for the other, or in the place of two costumes here. GameBridge writes which skin each port shows
+  on this machine (SKINS `looks`, this player's port too), and `online_match.cpp` shades the later port when two have
+  the same one, as for one costume. This shade is the machine's own: where the two players are in different
+  costumes, neither is shaded. It is for drawing alone, and the match setup the machines compare leaves it out.
+- **A skin in the place of a costume** has its file on the card under a marker too, with a slot number from 0x80 that no CSS slot
+  has, for a player who has the skin as an extra costume.
+- **Not shown:** on RANDOM, with P+'s alt costumes, and in team colours that give the player another costume.
+- **Replays and watched games** show the skins that the watching machine has on.
+
 ## 9. Tests
 
 - `cargo test -p ppo-skins --lib` covers:
@@ -541,7 +641,8 @@ companions (Kirby's hats, Sheik with Zelda, Nana) stay stock online.
   `cargo test -p skin_check` and `-p ppo-mod-pack`.
 - `harness/tests/test_skin_online.py` (slow, in game): an own skin in a Direct and an Unranked game
   (§10.5); a switch from Project+ to Cobalt with skins in both; the card left as it is
-  with a skin on; vBrawl alone with a skin in a costume's place. `test_skin_big_online.py`: the largest skins (§11.1).
+  with a skin on; vBrawl alone with a skin in a costume's place. `test_skins_shared.py`: players who have the same
+  skin on (§8.1), in Unranked, a room, Ranked and 2v2, and a room's watcher. `test_skin_big_online.py`: the largest skins (§11.1).
 - `pages/skins/skins_page.test.tsx` (vitest) covers:
   - the list, and which skins' pictures are asked for
   - switching a skin on and the next-start mark
@@ -550,7 +651,7 @@ companions (Kirby's hats, Sheik with Zelda, Nana) stay stock online.
   - installing from the listing and from a mod's page, one fighter's list and the search
   - the groups by fighter, and the empty library
   - an import that added nothing
-  - the Verified filter
+  - the Verified filter, the sorts and the other filters
 
   The Storybook story `pages/Skins/Page` renders the page.
 

@@ -8,17 +8,13 @@ import { clsx } from "clsx";
 
 import { MusicMessages as Messages } from "./music_page.messages";
 import styles from "./music_page.module.css";
-import { clock, withSongs } from "./music_store";
+import { changeMusic, clock, withSongs } from "./music_store";
 import { PlayButton, Wave } from "./parts";
+import { SongPlaylists } from "./playlist_menu";
 import { ImportButton, SONG_FILES_TEXT } from "./song_picker";
+import { PlacePictures } from "./stage_picker";
 import type { Place } from "./stages";
-import { pictureOf } from "./stages";
-
-/** The places where a song of the player's is, on or off. */
-export const placesWith = (state: MusicState, places: Place[], id: string) =>
-  places.filter((p) => p.layouts.some((l) => state.lists[l.list].rows.some((r) => r.song === id)));
-
-const MOST_PICTURES = 2;
+import { placesWith } from "./stages";
 
 type Props = {
   state: MusicState;
@@ -40,6 +36,16 @@ export const CustomView = ({ state, art, places, search, onSong }: Props) => {
           <em>{SONG_FILES_TEXT}</em>
         </div>
       )}
+      {state.songs.length > 0 && (
+        <label className={styles.allSongs}>
+          {Messages.all()}
+          <Switch
+            size="small"
+            checked={!state.customOff}
+            onChange={(_, on) => void changeMusic({ op: "customOff", off: !on })}
+          />
+        </label>
+      )}
       {songs.map((s) => (
         <Song
           key={s.id}
@@ -57,7 +63,10 @@ export const CustomView = ({ state, art, places, search, onSong }: Props) => {
 type SongProps = { state: MusicState; art: MusicArt | null; song: MusicSong; at: Place[]; onOpen: () => void };
 
 const Song = ({ state, art, song, at, onOpen }: SongProps) => (
-  <div className={clsx(styles.song, !song.on && styles.songOff)} data-testid={`music-song-${song.id}`}>
+  <div
+    className={clsx(styles.song, (!song.on || state.customOff) && styles.songOff)}
+    data-testid={`music-song-${song.id}`}
+  >
     <PlayButton id={`c:${song.id}`} title={song.name} mine={true} build={state.build} />
     <button type="button" className={styles.songText} onClick={onOpen}>
       <b>{song.name}</b>
@@ -70,15 +79,12 @@ const Song = ({ state, art, song, at, onOpen }: SongProps) => (
     <div className={styles.smallWave}>
       <Wave song={song} count={60} />
     </div>
-    <div className={styles.at} title={at.map((p) => p.name).join(", ")}>
-      {at.slice(0, MOST_PICTURES).map((p) => (
-        <i key={p.id} style={{ backgroundImage: pictureOf(art, p) }} />
-      ))}
-      {at.length > MOST_PICTURES && <b>+{at.length - MOST_PICTURES}</b>}
-    </div>
+    <PlacePictures art={art} at={at} />
+    <SongPlaylists state={state} song={song} />
     <Switch
       size="small"
       checked={song.on}
+      disabled={state.customOff}
       onChange={(_, on) => void withSongs(() => window.launcher.music.editSong(song.id, { on }))}
       inputProps={{ "aria-label": song.name }}
     />

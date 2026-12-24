@@ -7,10 +7,12 @@ import type {
   HdTexturesProgress,
   HdTexturesState,
   Imported,
+  ImportFrom,
   ImportResult,
   Library,
+  ListingItem,
   ListingPage,
-  ListingSort,
+  ListingQuery,
   ListingSource,
   LookedMod,
   PictureKind,
@@ -65,7 +67,7 @@ export const ipc_skinsLibrary = makeEndpoint.main("skins_library", <EmptyPayload
 
 export const ipc_skinsLibraryImport = makeEndpoint.main(
   "skins_libraryImport",
-  <{ paths: string[]; build: string; music: boolean }>_,
+  <{ paths: string[]; build: string; tab: ImportFrom }>_,
   <{ result: ImportResult } & Omit<Imported, keyof ImportResult>>_,
 );
 
@@ -125,6 +127,12 @@ export const ipc_skinsPictureReset = makeEndpoint.main(
 
 export const ipc_skinsPicturesMake = makeEndpoint.main(
   "skins_picturesMake",
+  <{ wanted: { sha256: string; kinds: PictureKind[] }[]; auto?: boolean }>_,
+  <SuccessPayload>_,
+);
+
+export const ipc_skinsPicturesCancel = makeEndpoint.main(
+  "skins_picturesCancel",
   <{ wanted: { sha256: string; kinds: PictureKind[] }[] }>_,
   <SuccessPayload>_,
 );
@@ -135,11 +143,19 @@ export const ipc_skinsClearCache = makeEndpoint.main("skins_clearCache", <EmptyP
 
 export const ipc_skinsListing = makeEndpoint.main(
   "skins_listing",
-  <{ kind: number | null; search: string; page: number; sort: ListingSort }>_,
+  <ListingQuery & { page: number }>_,
   <{ page: ListingPage }>_,
 );
 
+export const ipc_skinsListingDownloads = makeEndpoint.main(
+  "skins_listingDownloads",
+  <{ ids: string[] }>_,
+  <{ downloads: Record<string, number> }>_,
+);
+
 export const ipc_skinsAboutMod = makeEndpoint.main("skins_aboutMod", <{ id: string }>_, <{ about: AboutMod }>_);
+
+export const ipc_skinsListingItem = makeEndpoint.main("skins_listingItem", <{ id: string }>_, <{ item: ListingItem }>_);
 
 export const ipc_skinsListingLook = makeEndpoint.main(
   "skins_listingLook",
@@ -150,12 +166,14 @@ export const ipc_skinsListingLook = makeEndpoint.main(
 export const ipc_skinsListingInstall = makeEndpoint.main(
   "skins_listingInstall",
   <{ id: string; name: string; author?: string; shas?: string[] }>_,
-  <{ result: ImportResult }>_,
+  <{ result: ImportResult | null }>_,
 );
+
+export const ipc_skinsListingCancel = makeEndpoint.main("skins_listingCancel", <{ id: string }>_, <SuccessPayload>_);
 
 export const ipc_skinsImportLink = makeEndpoint.main(
   "skins_importLink",
-  <{ url: string; build: string; music: boolean }>_,
+  <{ url: string; build: string; tab: ImportFrom }>_,
   <{ result: ImportResult } & Omit<Imported, keyof ImportResult>>_,
 );
 

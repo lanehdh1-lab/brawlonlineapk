@@ -1,11 +1,19 @@
-import type { MusicArt, MusicChange, MusicRow, MusicSong, MusicState } from "@music/types";
+import type {
+  MusicArt,
+  MusicChange,
+  MusicPlaylist,
+  MusicPlaylistChange,
+  MusicRow,
+  MusicSong,
+  MusicState,
+} from "@music/types";
 import { create } from "zustand";
 
 import { useSkinsView } from "../skins/skins_store";
 import { MusicMessages as Messages } from "./music_page.messages";
 import { placesOf } from "./stages";
 
-export type MusicView = "stages" | "custom" | "install";
+export type MusicView = "stages" | "songs" | "playlists" | "install";
 
 /**
  * The Music tab's state: the build shown, and what the launcher says of its music after each change. The build and what
@@ -13,8 +21,9 @@ export type MusicView = "stages" | "custom" | "install";
  */
 type Store = {
   view: MusicView;
-  /** The stage that is open, and the song over it. */
+  /** The stage or the playlist that is open, and the song over it. */
   stage: string | null;
+  playlist: string | null;
   song: string | null;
   search: string;
   build: string;
@@ -30,6 +39,7 @@ const PPLUS = "pplus";
 export const useMusic = create<Store>(() => ({
   view: "stages",
   stage: null,
+  playlist: null,
   song: null,
   search: "",
   build: PPLUS,
@@ -43,6 +53,9 @@ const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export const setMusicError = (error: unknown) => useMusic.setState({ error: error === null ? null : text(error) });
 
+/** The changes answered so far: what was read before one is older than its answer. */
+let changed = 0;
+
 /** Reads the build's music, again when it is the one shown. */
 export const loadMusic = async (build = useMusic.getState().build): Promise<void> => {
   const { build: was } = useMusic.getState();
@@ -50,8 +63,13 @@ export const loadMusic = async (build = useMusic.getState().build): Promise<void
     useMusic.setState({ build, state: null, art: null });
   }
   try {
+    const at = changed;
     const state = await window.launcher.music.state(build);
     if (useMusic.getState().build !== build) {
+      return;
+    }
+    if (at !== changed) {
+      await loadMusic(build);
       return;
     }
     useMusic.setState({ state });
@@ -66,10 +84,28 @@ export const loadMusic = async (build = useMusic.getState().build): Promise<void
   }
 };
 
+let reading = false;
+let another = false;
+
+/** A song came in while an import has more to come: it is shown (one read at a time, however many come). */
+export const songAdded = async () => {
+  another = true;
+  if (reading) {
+    return;
+  }
+  reading = true;
+  while (another) {
+    another = false;
+    await loadMusic();
+  }
+  reading = false;
+};
+
 export const changeMusic = async (change: MusicChange) => {
   const { build } = useMusic.getState();
   try {
     const state = await window.launcher.music.change(build, change);
+    changed++;
     useMusic.setState((s) => (s.build === build ? { state, pending: true, error: null } : s));
     return true;
   } catch (e) {
@@ -82,7 +118,10 @@ export const undoMusic = () => {
   const { build } = useMusic.getState();
   void window.launcher.music
     .undo(build)
-    .then((state) => useMusic.setState({ state, pending: true, error: null }))
+    .then((state) => {
+      changed++;
+      useMusic.setState({ state, pending: true, error: null });
+    })
     .catch(setMusicError);
 };
 
@@ -99,6 +138,38 @@ export const withSongs = async <T>(run: () => Promise<T>): Promise<T | null> => 
   }
 };
 
+export const openPlaylist = (id: string) =>
+  useMusic.setState({ view: "playlists", playlist: id, stage: null, song: null, search: "" });
+
+/** Whether some list of the game shown has the playlist. */
+const listed = (id: string) =>
+  Object.values(useMusic.getState().state?.lists ?? {}).some((l) => l.playlists.includes(id));
+
+/** Changes the playlists, then reads all of it again; answers the one it was. */
+export const changePlaylist = async (change: MusicPlaylistChange): Promise<MusicPlaylist | null> => {
+  try {
+    // (One that no stage plays changes nothing in the game.)
+    const played = change.op !== "create" && change.op !== "rename" && listed(change.id);
+    const playlist = await window.launcher.music.changePlaylist(change);
+    useMusic.setState((s) => ({ pending: s.pending || played, error: null }));
+    await loadMusic();
+    return playlist;
+  } catch (e) {
+    setMusicError(e);
+    return null;
+  }
+};
+
+/** The first "Playlist 1", "Playlist 2".. that no playlist is called. */
+export const newPlaylistName = (playlists: MusicPlaylist[]): string => {
+  const names = new Set(playlists.map((p) => p.name));
+  let n = playlists.length + 1;
+  while (names.has(Messages.playlistNo(n))) {
+    n++;
+  }
+  return Messages.playlistNo(n);
+};
+
 /** Imports songs from disk; answers those added (or there already). */
 export const importSongs = async (paths: string[]): Promise<MusicSong[]> => {
   const got = await withSongs(() => window.launcher.music.importSongs(paths));
@@ -109,8 +180,8 @@ export const importSongs = async (paths: string[]): Promise<MusicSong[]> => {
 };
 
 /**
- * Songs the page brought in, in the library by now: on the stage that is open (`here`: on the Music tab), else shown
- * among the player's.
+ * Songs the page brought in, in the library by now: on the stage or in the playlist that is open (`here`: on the Music
+ * tab), else shown among the player's.
  */
 export const songsCame = async (songs: MusicSong[], here: boolean) => {
   await loadMusic(useSkinsView.getState().build);
@@ -119,11 +190,21 @@ export const songsCame = async (songs: MusicSong[], here: boolean) => {
     useSkinsView.getState().show({ build: PPLUS });
     await loadMusic(PPLUS);
   }
-  const { state, stage, song } = useMusic.getState();
+  const { state, view, stage, playlist, song } = useMusic.getState();
+  if (here && !song && view === "playlists" && state?.playlists.some((p) => p.id === playlist)) {
+    await changePlaylist({ op: "add", id: playlist!, songs: songs.map((s) => s.id) });
+    return;
+  }
   const place = here && state && !song ? placesOf(state, Messages.menu()).find((p) => p.id === stage) : undefined;
   useMusic.setState({ pending: true, error: null });
   if (!place) {
-    useMusic.setState({ view: "custom", stage: null, song: songs.length === 1 ? songs[0].id : null, search: "" });
+    useMusic.setState({
+      view: "songs",
+      stage: null,
+      playlist: null,
+      song: songs.length === 1 ? songs[0].id : null,
+      search: "",
+    });
     return;
   }
   for (const s of songs) {
@@ -173,6 +254,23 @@ export const oddsForOrder = (rows: MusicRow[], keys: string[], moved: string): R
   const most = Math.max(...odds);
   const scaled = most > 100 ? odds.map((o) => Math.max(1, Math.round((o * 100) / most))) : odds;
   return Object.fromEntries(keys.map((k, i) => [k, scaled[i]] as const).filter(([k, o]) => was.get(k) !== o));
+};
+
+/** The key of a playlist's song: the player's are in it by their id, built-in ones by their key. */
+export const keyInPlaylist = (song: string) => (song.includes(":") ? song : `c:${song}`);
+
+/** Every song of the build itself: its title by its key. */
+export const builtInSongs = (lists: MusicState["lists"]): Map<string, string> => {
+  const all = new Map<string, string>();
+  for (const { rows } of Object.values(lists)) {
+    for (const r of rows) {
+      // (A song that is in a list twice has a second key there, which no other list knows.)
+      if (!r.key.startsWith("c:") && !r.key.includes("#")) {
+        all.set(r.key, r.was ?? r.title);
+      }
+    }
+  }
+  return all;
 };
 
 export const clock = (seconds: number) => {

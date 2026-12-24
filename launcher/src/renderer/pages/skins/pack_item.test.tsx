@@ -88,7 +88,8 @@ describe("a pack in Downloaded", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
-    useSkinsView.setState({ ...fresh, tab: "downloaded" }, true);
+    localStorage.setItem("skins-auto-art", "false");
+    useSkinsView.setState({ ...fresh, view: "downloaded" }, true);
     lib = [...PACK, ASSASSIN];
     (window as any).launcher = {
       skins: {
@@ -166,6 +167,31 @@ describe("a pack in Downloaded", () => {
       false,
     );
     expect(screen.queryByTestId("skin-next-start")).toBeNull();
+  });
+
+  it("turns off a pack that is partly on when the game can have no more", async () => {
+    await screen.findByTestId("skin-pack");
+    cleanup();
+    const others = Array.from({ length: 62 }, (_, i) => skin(100 + i, `Other${i}`, { enabled: true, kind: 1 }));
+    lib = [...PACK.map((s, i) => ({ ...s, enabled: i < 2 })), ASSASSIN, ...others];
+    render(<SkinsPage />);
+    const pack = await screen.findByTestId("skin-pack");
+    expect(within(pack).getByTestId("pack-on").textContent).toBe("2 / 3");
+    expect(box(SUNSHINE).checked).toBe(true);
+    expect(box(SUNSHINE).disabled).toBe(false);
+    // One that is off says why it can't be turned on.
+    expect(box(ASSASSIN.name).disabled).toBe(true);
+    fireEvent.mouseOver(box(ASSASSIN.name).closest("[class*=switch]")!);
+    expect((await screen.findByRole("tooltip")).textContent).toBe("64 skins are on.");
+
+    fireEvent.click(box(SUNSHINE));
+    await waitFor(() => expect(within(pack).getByTestId("pack-on").textContent).toBe("0 / 3"));
+    expect(turnSkins).toHaveBeenLastCalledWith(
+      [PACK[0], PACK[1]].map((s) => s.sha256),
+      "pplus",
+      false,
+    );
+    expect(box(ASSASSIN.name).disabled).toBe(false);
   });
 
   it("removes them together", async () => {

@@ -4,8 +4,11 @@ import { RankedGameArt } from "@/components/profile/ranked_games";
 import { SplitButton } from "@/components/split_button/split_button";
 
 import { fixtureApi, fixtureState } from "../music/fixture";
+import { fixtureApi as stagesApi, fixtureLibrary } from "../stages/fixture";
+import type { StagesTab } from "../stages/stages_store";
+import { useStages } from "../stages/stages_store";
 import { SkinsPage } from "./skins_page";
-import type { SkinsTab } from "./skins_store";
+import type { CharactersView, SkinsTab } from "./skins_store";
 import { useSkinsView } from "./skins_store";
 
 // The library's thumbnails are made by the game (ppo-skins thumbnail_service.rs), so here the tiles show the
@@ -58,7 +61,11 @@ const LISTING: ListingItem[] = Array.from({ length: 30 }, (_, i) => ({
   page: `https://gamebanana.com/mods/${1000 + i}`,
   downloads: 10000 - i * 250,
   likes: 30 - i,
+  views: 30000 - i * 700,
+  added: 1766000000 - i * 1000000,
+  refreshed: 1766000000 - i * 900000,
   updated: 0,
+  mature: i % 7 === 5,
   checked: i % 5 === 3 ? "offline" : "verified",
 }));
 
@@ -123,7 +130,7 @@ const stub: Partial<SkinsApi> = {
   },
   onHdTexturesProgress: () => () => undefined,
   async importFiles() {
-    return { added: [], refused: [{ reason: "noCostume" }], packs: 0, songs: [], refusedSongs: [] };
+    return { added: [], refused: [{ reason: "noCostume" }], packs: 0, songs: [], refusedSongs: [], stages: [] };
   },
   async removeSkins() {
     return { skins: LIBRARY, folder: "C:/skins/library" };
@@ -140,6 +147,7 @@ const stub: Partial<SkinsApi> = {
   async makePictures(wanted) {
     wanted.forEach(({ sha256 }, i) => setTimeout(() => picturesMade?.(sha256, true), 2000 * (i + 1)));
   },
+  async cancelPictures() {},
   onPicturesMade(handle) {
     picturesMade = handle;
     return () => undefined;
@@ -155,6 +163,9 @@ const stub: Partial<SkinsApi> = {
         "Mario, in metal.<br><br>Two sets of costumes:<br><ul><li>Gold</li><li>Metal</li><li>Metal64</li></ul><br>Thanks to everyone who helped with the textures!",
     };
   },
+  async listingItem(id) {
+    return LISTING.find((i) => i.id === id) ?? LISTING[0];
+  },
   async lookAtListing(item) {
     const skins = [
       skin(100, item.name, 0, { checks: SAFE, hasCsp: true, hasStc: true }),
@@ -164,9 +175,16 @@ const stub: Partial<SkinsApi> = {
     ];
     return { key: "x", folder: "C:/skins/looked", result: { added: skins, refused: [] } };
   },
-  async listing() {
-    return { items: LISTING, more: false, checked: true };
+  async listing({ sort, featured, since }) {
+    const items = LISTING.filter((i) => i.added >= (since ?? 0) && (!featured || i.likes > 25));
+    const by = { popular: "downloads", liked: "likes", viewed: "views", new: "added", updated: "refreshed" } as const;
+    items.sort((a, b) => (sort === "name" ? a.name.localeCompare(b.name) : b[by[sort]] - a[by[sort]]));
+    return { items, more: false, checked: true };
   },
+  async listingDownloads() {
+    return {};
+  },
+  async cancelListing() {},
   async installListing({ source, id }) {
     for (let done = 1; done <= 100; done++) {
       await new Promise((resolve) => setTimeout(resolve, 60));
@@ -193,6 +211,7 @@ const stub: Partial<SkinsApi> = {
   ...(window as any).launcher,
   skins: stub,
   music: fixtureApi(fixtureState()),
+  stages: stagesApi(fixtureLibrary()),
   shell: { openExternal: async () => undefined },
   utils: { getFilePath: () => "" },
 };
@@ -217,8 +236,9 @@ const LAUNCH = (
   />
 );
 
-const Page = ({ tab, width = 900 }: { tab: SkinsTab; width?: number }) => {
-  useSkinsView.setState({ tab });
+type PageProps = { tab?: SkinsTab; view?: CharactersView; width?: number };
+const Page = ({ tab = "characters", view = "install", width = 900 }: PageProps) => {
+  useSkinsView.setState({ tab, view });
   return (
     <div style={{ display: "flex", height: 640, width }}>
       <SkinsPage launch={LAUNCH} />
@@ -226,8 +246,17 @@ const Page = ({ tab, width = 900 }: { tab: SkinsTab; width?: number }) => {
   );
 };
 
-export const Install = () => <Page tab="install" />;
-export const Downloaded = () => <Page tab="downloaded" />;
+export const Install = () => <Page view="install" />;
+export const Downloaded = () => <Page view="downloaded" />;
 export const Textures = () => <Page tab="textures" />;
 export const Music = () => <Page tab="music" />;
-export const Narrow = () => <Page tab="downloaded" width={560} />;
+export const Narrow = () => <Page view="downloaded" width={560} />;
+
+const Stages = ({ view, stage = null }: { view: StagesTab; stage?: number | null }) => {
+  useStages.setState({ view, stage });
+  return <Page tab="stages" />;
+};
+export const StagesGrid = () => <Stages view="stages" />;
+export const StagesOne = () => <Stages view="stages" stage={1} />;
+export const StagesDownloaded = () => <Stages view="downloaded" />;
+export const StagesInstall = () => <Stages view="install" />;

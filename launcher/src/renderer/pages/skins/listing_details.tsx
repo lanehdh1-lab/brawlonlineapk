@@ -10,7 +10,8 @@ import type { LibrarySkin, ListingItem, LookedMod } from "@skins/types";
 import { skinOnline, skinUsable } from "@skins/types";
 import { useEffect, useMemo, useState } from "react";
 
-import { PPLUS, turnOn } from "./builds";
+import { isAtLimit, PPLUS, turnOn } from "./builds";
+import { WithCopyLink } from "./copy_link";
 import { Author, ModName } from "./credit";
 import { DetailFrame } from "./detail_frame";
 import { FighterIcon, fighterName } from "./fighter";
@@ -101,7 +102,9 @@ export const ListingDetails = ({ item, have, busy, onBack, onInstall, onUninstal
       }
     >
       <div className={styles.about}>
-        <ModName name={item.name} page={item.page} />
+        <WithCopyLink modId={item.id}>
+          <ModName name={item.name} page={item.page} />
+        </WithCopyLink>
         <Author name={item.author} page={about?.authorPage} />
         <ListingStats item={item} />
       </div>
@@ -213,6 +216,7 @@ const Costumes = ({
                   name={own.name}
                   on={own.enabled}
                   disabled={turnOn([own], have.values(), PPLUS.id) === "no"}
+                  atLimit={isAtLimit(have.values(), PPLUS.id)}
                   onToggle={(on) => onToggle([own], on)}
                 />
               ) : (

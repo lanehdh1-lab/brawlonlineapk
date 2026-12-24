@@ -54,9 +54,17 @@ pub struct CardMusic {
     pub stages: Vec<Stage>,
     /// By the names the stages have for them.
     pub lists: BTreeMap<String, List>,
+    /// Where a song of the build is, by its key (changes.rs): the first list that has it, and its place there.
+    first: BTreeMap<String, (String, usize)>,
 }
 
 impl CardMusic {
+    /// A song of the build by its key, from any of its lists.
+    pub fn song(&self, key: &str) -> Option<&Entry> {
+        let (list, at) = self.first.get(key)?;
+        self.lists.get(list)?.shipped.get(*at)
+    }
+
     /// The build has this song in a list, but never plays it from there.
     pub fn hides(&self, id: u32) -> bool {
         self.hides && id >= HIDDEN_FROM
@@ -65,7 +73,7 @@ impl CardMusic {
 
 /// The buttons of an `.asl` entry: the GameCube controller's bits. None for the entries no button picks alone (0x4000
 /// and up: random, events).
-fn keys_of(flags: u16) -> Option<String> {
+pub fn keys_of(flags: u16) -> Option<String> {
     const BUTTONS: [(u16, &str); 8] =
         [(0x800, "Y"), (0x400, "X"), (0x200, "B"), (0x100, "A"), (0x1000, "Start"), (0x40, "L"), (0x20, "R"), (0x10, "Z")];
     if flags >= 0x4000 {
@@ -78,13 +86,13 @@ fn u16_at(b: &[u8], at: usize) -> Option<usize> {
     Some(usize::from(u16::from_be_bytes(b.get(at..at + 2)?.try_into().ok()?)))
 }
 
-fn text_at(b: &[u8], at: usize) -> Option<String> {
+pub fn text_at(b: &[u8], at: usize) -> Option<String> {
     let text = b.get(at..)?;
     Some(String::from_utf8_lossy(&text[..text.iter().position(|&c| c == 0)?]).into_owned())
 }
 
 /// `pf/stage/stageslot/<id>.asl`: (buttons, the layout's `.param`).
-fn parse_asl(b: &[u8]) -> Option<Vec<(u16, String)>> {
+pub fn parse_asl(b: &[u8]) -> Option<Vec<(u16, String)>> {
     let (count, names) = (u16_at(b, 4)?, u16_at(b, 6)?);
     (0..count).map(|i| Some((u16_at(b, 8 + i * 4)? as u16, text_at(b, names + u16_at(b, 10 + i * 4)?)?))).collect()
 }
@@ -96,7 +104,7 @@ fn list_of_param(b: &[u8]) -> Option<String> {
 }
 
 /// A folder's files with this ending, by their names in lower case without it: the name, the bytes.
-fn read_folder(vol: &Fat32Volume, dir: &str, ending: &str) -> Result<BTreeMap<String, (String, Vec<u8>)>, String> {
+pub fn read_folder(vol: &Fat32Volume, dir: &str, ending: &str) -> Result<BTreeMap<String, (String, Vec<u8>)>, String> {
     let text = |e: ppo_brawl_assets::js::Error| e.to_string();
     let mut out = BTreeMap::new();
     let Some(d) = vol.lookup(dir).map_err(text)?.filter(|d| d.is_directory) else { return Ok(out) };
@@ -155,7 +163,13 @@ pub fn read(vol: &Fat32Volume, build: &str, folder: &str) -> Result<CardMusic, S
     }
     add(MENU);
     let custom = !DISC_SONGS_ONLY.contains(&build) && has(&format!("{sound}/strm"));
-    Ok(CardMusic { sound, folders, custom, hides: HIDE_SONGS.contains(&build), stages, lists })
+    let mut first = BTreeMap::new();
+    for (name, list) in &lists {
+        for (at, key) in crate::changes::keys(&list.shipped).into_iter().enumerate() {
+            first.entry(key).or_insert_with(|| (name.clone(), at));
+        }
+    }
+    Ok(CardMusic { sound, folders, custom, hides: HIDE_SONGS.contains(&build), stages, lists, first })
 }
 
 #[cfg(test)]

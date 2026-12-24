@@ -81,13 +81,13 @@ turning it on gives it a normal id.
 
 ## 2. The page
 
-Music is a tab of the **Skins** page: Install | Downloaded | Textures | Music. Inside it are three views: **Stages**,
-**Custom**, **Install**, with the page's own search and game picker (the game picked is the one Downloaded and Textures
-have too).
+Music is a tab of the **Skins** page: Characters | Textures | Stages | Music. Inside it are four views: **Stages**,
+**Songs**, **Playlists**, **Install**, with the page's own search and game picker (the game picked is the one Characters > Downloaded
+and Textures have too).
 
 The page's one **Import**, **Link** and drop take songs as well as skins and textures, and nobody is asked which it is:
 a song file, a GameBanana sound, or an archive or folder that has songs and no skin. From the Music tab, songs come first
-of what has both. A song brought in while a stage is open goes on that stage, else it opens in Custom.
+of what has both. A song brought in while a stage or a playlist is open goes there, else it opens in Songs.
 
 One colour means "yours" everywhere: amber, with the person icon the Skins page uses. Built-in songs are the theme
 colour.
@@ -103,10 +103,15 @@ the L, R and Z layouts along the top; the launcher extracts only the small icons
 - A stage with one track shows its title on the picture.
 - **Hover** opens the card into its song list with chances and play buttons. **Click** opens the stage.
 - **Search** finds stages and songs: a song's name leaves the stages that have it.
-- **Custom** is the switch for all custom songs at once. **Reset to default** resets every stage, after a
-  confirmation.
 - The game picker chooses the build. Each build has its own changes; the custom songs are shared.
 - The menu's list is a card after the stages.
+- **Many stages at once**: each card has a checkbox (shown on hover), and the bar over the grid has **All**. With some
+  ticked, the bar's **Add** puts a song on every layout of each, in one change, so one Undo takes it back.
+  - While something is ticked, a click on a card ticks it instead of opening it, Shift+click ticks a range, and the X or Esc
+    clears all. The ticks stay after a song is added.
+  - **Playlists**, beside Add, has a tick for each playlist: on all of the ticked stages, or off them (§2.6).
+  - All ticks what the search leaves, and what was ticked before stays: "mario", All, "zelda", All. It never ticks the
+    menu's card, which can be ticked by hand.
 
 ### 2.2 One stage (`out/stage.png`)
 
@@ -121,13 +126,13 @@ on all of them, so one song for a whole stage is one choice. Its list has the so
 - **Off** songs are below the line. Dragging a song there, or its switch, turns it off. The last song that is on can't
   be turned off.
 - **Balance**: every song that is on gets the same chance.
-- **Reset to default**: this list as the build ships it. Custom songs leave the list and stay in Custom.
-- **Add**: pick from Custom, import a file, or take a song of another stage.
+- **Reset to default**: this list as the build ships it. Custom songs leave the list and stay in Songs.
+- **Add**: pick from Songs, import a file, or take a song of another stage.
 - A song's menu: One track, Replace, Reset, and for a custom song Edit and Remove. (One track in the menu is the
   two-click way to a single song.)
 
-Every change is saved at once, and Undo takes back the last ones. The page says that changes play from the next game
-start.
+Every change is saved at once. A line under the filters says that changes play from the next game start, and its
+**Undo** takes back the last ones.
 
 ### 2.3 One track (`out/one.png`)
 
@@ -146,27 +151,54 @@ struck through. Reset on the row undoes it.
   never plays over it. The custom song has a **Last stock** slot for a second file, written as its own `_b`.
 - The built-in file is never overwritten.
 
-### 2.5 Custom (`out/custom.png`, `out/song.png`)
+### 2.5 Songs (`out/custom.png`, `out/song.png`)
 
 Every custom song: play, waveform, author, length, size, the stages it is on, a switch (off everywhere, places
-kept) and remove. Files can be dropped anywhere on the page.
+kept) and remove. **All**, over their switches, turns all of them off for the picked game. Files can be dropped anywhere
+on the page.
 
 A song's own page has its name (the game shows it as the match starts), the loop, the volume, the last-stock file and the
-stages it plays on. Clicking stages is the fast way to put one song on many.
+stages it plays on. Clicking stages puts the song on them, and **All** on every stage.
 
 **Loop** plays the last seconds and then the start of the loop, so the seam can be heard.
 
-### 2.6 Install (`out/install.png`)
+### 2.6 Playlists
+
+A playlist is a list of songs, the player's own and built-in ones, for every game. A stage keeps the playlist, not a copy
+of its songs: a song that joins or leaves it does so on every stage that has it.
+
+- **Songs into playlists**: each song in Songs, and its own page, has a button with a tick for every playlist and **New
+  playlist**. The menu stays open, for several. The button is amber when the song is in one.
+- **A playlist's page**: its name, its songs, and the stages it is on, as on a song's page. **Add** lists the player's songs
+  and, below a line, every song of the picked game, and stays open too.
+- **Built-in songs** are kept by their key (§4), so a game that has no such song leaves it out, on its stages and on the
+  playlist's page. They take no room on the card, and play on with the custom songs off.
+- **On stages**: from the playlist's page, from the bar over the ticked stages, and with **Playlists** on a stage's page
+  (for the layout shown, or all).
+- **Its songs play instead of the stage's**: every other song there, the build's and the player's, moves to Off, and One
+  track ends. One of those can be switched on beside the playlist, and Add puts one more beside it. Two playlists on a
+  stage play together. Taken off, the list is as it was before it: the switches and added songs from then are kept
+  (`beside` in the file has only what plays with the playlist, `muted` the playlist's songs that are off there). An
+  empty playlist, or one whose songs are all off, leaves the stage's own songs playing.
+- Each of its songs has its own chance and switch on each list, and the playlist's name beside it. To take one off a
+  stage, turn it off there or take it out of the playlist.
+- A song put on a stage by itself too stays there without the playlist. On a song's page, the stages that have it only for
+  a playlist show the playlist icon instead of the tick.
+- A song is refused when a stage that has the playlist would get too long a list (§4: some 60 songs) or the card has no
+  room (§5.2), in any game.
+- Undo is for what is on stages, not for the playlists themselves. Removing a playlist with songs asks first.
+
+### 2.7 Install (`out/install.png`)
 
 GameBanana's Sound section for Brawl, which has 295 entries: 190 are music and 105 are voices and effects, left out by their
 root category. All 190 have a preview MP3 in the listing (`_aPreviewMedia._aMetadata._sAudioUrl`), so a song can be
 played before it is installed. Archives are read by `ppo-mod-pack` (zip, rar,
 7z); every BRSTM or audio file in one becomes a custom song. One entry is 364 MB, over the 256 MB archive limit.
 
-### 2.7 Words
+### 2.8 Words
 
 Approved: One track, Balance, Loop, Last stock. New since: Music, "Only you hear it.", Undo, Just here, Everywhere, "Changes play from
-the next game start.", and the errors in `crates/music`. The rest are the launcher's own. Song
+the next game start.", Playlists, New playlist, "Playlist 1", and the errors in `crates/music`. The rest are the launcher's own. Song
 names are data.
 
 ## 3. Importing music
@@ -180,6 +212,11 @@ is the only compressed one its streaming has, and a lower rate or mono would sou
 
 - Prototype: a 3:06 stereo MP3 became a 6.8 MB BRSTM with 29.5 dB SNR against the decoded MP3. ffmpeg reads it back at
   the same length.
+
+**Time**: about half a second to a second for each minute of sound. An import converts up to four files at the same time
+(one, of those over 24 MB), and each song is in the library, and on the page (`music_added`), as soon as it is done. The
+library's lock is held only to save a song, so everything else in the tab is answered meanwhile (bug report #1003). A
+damaged file is refused and doesn't stop those beside it.
 
 **Size**: 2.2 MB a minute in stereo. P+'s 304 songs are 958 MB: half of them are under 2.9 MB (they loop early), the
 largest is 9.6 MB. A song with a short loop can be cut to it; a whole 3-minute song is about 7 MB.
@@ -199,9 +236,9 @@ song quieter than that is also raised in the conversion. The slider on the song'
 ## 4. What is stored
 
 - `<userData>/music/songs/<sha256>.brstm` and `library.json`: name, author, source, length, loop, volume, on/off, the
-  last-stock file.
-- `<userData>/music/<game>.json`: per list, only what the player changed: the odds by song, songs added and replaced, One
-  track. A song's key is its disc id or its file name, not its 0xF0xx id, which is only its place in a list.
+  last-stock file; and the playlists: name and songs.
+- `<userData>/music/<game>.json`: per list, only what the player changed: the odds by song, songs added and replaced, the
+  playlists on it, One track. A song's key is its disc id or its file name, not its 0xF0xx id, which is only its place in a list.
 
 Only changes are kept, so a new P+ release brings its new songs, and Reset to default deletes the list's changes. A
 changed song that a release no longer has is ignored.
@@ -267,7 +304,7 @@ costs no disk space beyond the songs.
 ### 5.3 Someone who only replaces songs
 
 A 3-minute song is about 7 MB, so some 120 full-length ones fit in one game. Before that nobody sees anything about room.
-Songs in Custom that are on no list take none.
+Those in Songs that are on no list take none.
 
 ### 5.4 EmissaryRecomp
 
@@ -277,8 +314,11 @@ Dolphin does. Nothing in it is there for music alone.
 ### 5.5 Playing songs in the page
 
 On Windows the launcher's own process plays them (`song_player.rs`), as it does its notification sounds: a song the page
-plays is WebView2's in the volume mixer, whose volume there is lost with each of its updates. Elsewhere the page plays
-them. Both loop at the sample, as the game does.
+plays is WebView2's in the volume mixer, whose volume there is lost with each of its updates. On Linux it plays them too,
+through PulseAudio's library (PipeWire's stand-in for it as well): the page would decode and play with the system's
+GStreamer, which without gst-plugins-good reads no WAV and has no output, so nothing was heard (bug report #995). The
+page plays them on macOS, on a Linux without libpulse-simple and with the AppImage's own WebKitGTK. All loop at the
+sample, as the game does. A song nothing can play says "This song can't be played.", and main.log says why.
 
 ## 6. Which games
 

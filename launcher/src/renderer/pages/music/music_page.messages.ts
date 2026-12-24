@@ -1,8 +1,8 @@
 export const MusicMessages = {
-  // Reused: stages, custom (stage lists), install, importFile, link, search, newest, installed (skins), add, edit,
-  // remove, replace, reset, resetToDefault (hotkeys), off, name, save, close, all, menu, undo, play, pause, retry.
+  // Reused: stages, install, importFile, link, search, newest, installed (skins), add, edit,
+  // remove, replace, reset, off, name, save, close, all, menu, undo, play, pause, retry.
   stages: () => "Stages",
-  custom: () => "Custom",
+  songs: () => "Songs",
   install: () => "Install",
   importFile: () => "Import file",
   search: () => "Search",
@@ -13,7 +13,6 @@ export const MusicMessages = {
   remove: () => "Remove",
   replace: () => "Replace",
   reset: () => "Reset",
-  resetToDefault: () => "Reset to default",
   cancel: () => "Cancel",
   off: () => "Off",
   name: () => "Name",
@@ -33,7 +32,12 @@ export const MusicMessages = {
   loop: () => "Loop",
   lastStock: () => "Last stock",
   // New.
+  playlists: () => "Playlists",
+  newPlaylist: () => "New playlist",
+  playlistNo: (n: number) => `Playlist ${n}`,
   undo: () => "Undo",
+  // As crates/music says it of a file it can't read.
+  cantPlay: () => "This song can't be played.",
   here: () => "Just here",
   everywhere: () => "Everywhere",
   nextStart: () => "Changes play from the next game start.",

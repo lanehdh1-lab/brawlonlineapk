@@ -18,6 +18,7 @@ import Slider from "@mui/material/Slider";
 import Switch from "@mui/material/Switch";
 import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
+import Tooltip from "@mui/material/Tooltip";
 import type { MusicArt, MusicRow, MusicState } from "@music/types";
 import { clsx } from "clsx";
 import { useRef, useState } from "react";
@@ -26,6 +27,7 @@ import { MusicMessages as Messages } from "./music_page.messages";
 import styles from "./music_page.module.css";
 import { changeMusic, oddsForOrder, playing, plays } from "./music_store";
 import { Mix, PlayButton, playKey } from "./parts";
+import { StagePlaylists } from "./playlist_menu";
 import { SongPicker } from "./song_picker";
 import type { Place } from "./stages";
 import { pictureOf } from "./stages";
@@ -174,10 +176,13 @@ export const StageView = ({ state, art, place, onBack, onSong }: Props) => {
           <span className={styles.grip} />
         )}
         <PlayButton id={playKey(row)} title={row.title} mine={Boolean(row.song)} build={state.build} />
-        <div className={styles.rowTitle} title={row.was ? `${row.title} (${row.was})` : row.title}>
-          <span>{row.title}</span>
-          {row.was && <s>{row.was}</s>}
-        </div>
+        <Tooltip title={row.was ? `${row.title} (${row.was})` : row.title} placement="bottom-start">
+          <div className={styles.rowTitle}>
+            <span>{row.title}</span>
+            {row.was && <s>{row.was}</s>}
+            {row.playlist && <em>{state.playlists.find((p) => p.id === row.playlist)?.name}</em>}
+          </div>
+        </Tooltip>
         {one === null && playsHere && on.length > 1 && (
           <Slider
             className={styles.odds}
@@ -199,7 +204,7 @@ export const StageView = ({ state, art, place, onBack, onSong }: Props) => {
           <Switch
             size="small"
             checked={playsHere}
-            // (One of the player's that is off is switched on in Custom.)
+            // (One of the player's that is off is switched on in Songs.)
             disabled={row.silent}
             onChange={(_, checked) => void changeMusic({ op: "on", lists, key: row.key, on: checked })}
             inputProps={{ "aria-label": row.title }}
@@ -295,6 +300,7 @@ export const StageView = ({ state, art, place, onBack, onSong }: Props) => {
           {Messages.reset()}
         </Button>
         <span className={styles.grow} />
+        {state.custom && <StagePlaylists state={state} lists={lists} />}
         <Button size="small" variant="contained" startIcon={<AddIcon />} onClick={() => setAdding(true)}>
           {Messages.add()}
         </Button>
@@ -340,6 +346,7 @@ export const StageView = ({ state, art, place, onBack, onSong }: Props) => {
           )}
         {menu?.row.song && item(<EditOutlinedIcon fontSize="small" />, Messages.edit(), (row) => onSong(row.song!))}
         {menu?.row.added &&
+          !menu.row.playlist &&
           item(
             <DeleteOutlineIcon fontSize="small" />,
             Messages.remove(),

@@ -1,5 +1,4 @@
 import { formatBytes } from "@common/disk_space";
-import AutoFixHighIcon from "@mui/icons-material/AutoFixHigh";
 import CheckroomIcon from "@mui/icons-material/Checkroom";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import DownloadIcon from "@mui/icons-material/Download";
@@ -14,13 +13,14 @@ import { skinUsable } from "@skins/types";
 import { clsx } from "clsx";
 import { useCallback, useMemo } from "react";
 
-import { ProgressRing } from "@/components/progress_ring/progress_ring";
 import { useLocalStorage } from "@/lib/hooks/use_local_storage";
 
 import { BuildSelect } from "./build_select";
-import { hasFighter, isOn, PPLUS, roomFor, turnOn } from "./builds";
+import { hasFighter, isAtLimit, isOn, PPLUS, roomFor, turnOn } from "./builds";
+import { CharacterViews } from "./character_views";
 import { ClearMenu } from "./clear_menu";
 import { FighterIcon, fighterName, FighterPicker } from "./fighter";
+import { GenerateArt } from "./generate_art";
 import { NextStartMark, OfflineMark, UnusableMark } from "./marks";
 import { PACK_FACES, PackItem } from "./pack_item";
 import type { PackLine, SkinPack } from "./packs";
@@ -36,9 +36,8 @@ import { SkinsOn } from "./skins_on";
 import { SkinsPageMessages as Messages } from "./skins_page.messages";
 import styles from "./skins_page.module.css";
 import { useSkinsView } from "./skins_store";
+import type { PictureArt } from "./use_auto_art";
 import { useInBuild } from "./use_online";
-import type { PictureArt } from "./use_picture_art";
-import { missingArt } from "./use_picture_art";
 import { splitName } from "./variant";
 import { VirtualGrid } from "./virtual_grid";
 
@@ -46,6 +45,8 @@ type View = "tiles" | "list";
 
 const TILE = { minWidth: 206, gap: 12, height: 226 };
 const ROW = { gap: 6, height: 60 };
+
+const lineKey = (line: PackLine) => ("pack" in line ? line.pack.key : line.skin.sha256);
 
 export type SkinsPictures = {
   /** The game's own pictures of the skins, by sha256: undefined while one is being made, null when it can't be. */
@@ -94,7 +95,7 @@ export const Downloaded = ({
   onRemove,
   onClearCache,
 }: Props) => {
-  const { kind, search, build, openPacks, show } = useSkinsView();
+  const { ownKind: kind, ownSearch: search, build, openPacks, reveal, show } = useSkinsView();
   const [view, setView] = useLocalStorage<View>("skins-view", "tiles");
 
   const counts = useMemo(() => {
@@ -102,7 +103,7 @@ export const Downloaded = ({
     skins.forEach((s) => out.set(s.kind, (out.get(s.kind) ?? 0) + 1));
     return out;
   }, [skins]);
-  // (A fighter picked in Install of whom there is no skin here: every fighter's.)
+  // (The last skin of the fighter picked was removed: every fighter's.)
   const of = kind !== null && counts.has(kind) ? kind : null;
   const query = search.trim().toLowerCase();
   const listed = useMemo(
@@ -130,6 +131,15 @@ export const Downloaded = ({
     });
   }, [listed, openPacks]);
 
+  /** The entry the skin just brought in is in. */
+  const revealed = useMemo(() => {
+    const line = sections
+      .flatMap((s) => s.items)
+      .find((l) => ("pack" in l ? !l.open && l.pack.skins.some((s) => s.sha256 === reveal) : l.skin.sha256 === reveal));
+    return line && lineKey(line);
+  }, [sections, reveal]);
+  const onRevealed = useCallback(() => show({ reveal: null }), [show]);
+
   const { isOffline, places } = useInBuild(skins, build);
   const { want } = shown;
   const onShown = useCallback(
@@ -144,19 +154,23 @@ export const Downloaded = ({
   );
 
   if (skins.length === 0) {
-    return ready ? (
-      <div className={styles.empty} data-testid="skins-empty">
-        <CheckroomIcon />
-        <Button variant="contained" startIcon={<DownloadIcon />} onClick={() => show({ tab: "install" })}>
-          {Messages.install()}
-        </Button>
-      </div>
-    ) : null;
+    return (
+      <>
+        <div className={styles.filters}>
+          <CharacterViews count={0} />
+        </div>
+        {ready && (
+          <div className={styles.empty} data-testid="skins-empty">
+            <CheckroomIcon />
+            <Button variant="contained" startIcon={<DownloadIcon />} onClick={() => show({ view: "install" })}>
+              {Messages.install()}
+            </Button>
+          </div>
+        )}
+      </>
+    );
   }
 
-  const making = art.progress !== undefined && listed.some((s) => art.making[s.sha256]);
-  const percent = making ? Math.floor((art.progress ?? 0) * 100) : 0;
-  const without = listed.filter((s) => !art.making[s.sha256] && missingArt(s).length > 0);
   const game = builds.find((b) => b.id === build);
   const packItem = (pack: SkinPack, open: boolean) => (
     <PackItem
@@ -199,59 +213,44 @@ export const Downloaded = ({
   return (
     <>
       <div className={styles.filters}>
-        <FighterPicker value={of} onChange={(k) => show({ kind: k })} counts={counts} />
-        <SearchBox value={search} onChange={(s) => show({ search: s })} />
+        <CharacterViews count={skins.length} />
+        <FighterPicker value={of} onChange={(k) => show({ ownKind: k })} counts={counts} />
+        <SearchBox value={search} onChange={(s) => show({ ownSearch: s })} />
         {builds.length > 0 && (
           <BuildSelect value={build} builds={builds} onChange={(b) => show({ build: b })} testId="skins-build" />
         )}
-        <span className={styles.spacer} />
-        {(making || without.length > 0) && (
-          <Tooltip title={making ? `${Messages.generateMissing()} ${percent}%` : Messages.generateMissing()}>
-            <span>
-              <IconButton
-                size="small"
-                className={styles.filterIcon}
-                aria-label={Messages.generateMissing()}
-                disabled={making}
-                onClick={() => art.makeMissing(without)}
-                data-testid="skins-generate"
+        <div className={styles.tools}>
+          <GenerateArt listed={listed} art={art} />
+          {disk.skins > 0 && <span className={styles.count}>{formatBytes(disk.skins)}</span>}
+          <ClearMenu skins={skins} disk={disk} onRemove={onRemove} onClearCache={onClearCache} />
+          <div className={styles.seg}>
+            <Tooltip title={Messages.tiles()}>
+              <button
+                type="button"
+                aria-label={Messages.tiles()}
+                aria-pressed={view === "tiles"}
+                onClick={() => setView("tiles")}
               >
-                {/* (It turns until the first is made: the game has to start.) */}
-                {making && <ProgressRing value={percent || undefined} size="100%" />}
-                <AutoFixHighIcon fontSize="small" />
-              </IconButton>
-            </span>
-          </Tooltip>
-        )}
-        {disk.skins > 0 && <span className={styles.count}>{formatBytes(disk.skins)}</span>}
-        <ClearMenu skins={skins} disk={disk} onRemove={onRemove} onClearCache={onClearCache} />
-        <div className={styles.seg}>
-          <Tooltip title={Messages.tiles()}>
-            <button
-              type="button"
-              aria-label={Messages.tiles()}
-              aria-pressed={view === "tiles"}
-              onClick={() => setView("tiles")}
-            >
-              <GridViewIcon />
-            </button>
-          </Tooltip>
-          <Tooltip title={Messages.list()}>
-            <button
-              type="button"
-              aria-label={Messages.list()}
-              aria-pressed={view === "list"}
-              onClick={() => setView("list")}
-            >
-              <ViewListIcon />
-            </button>
-          </Tooltip>
+                <GridViewIcon />
+              </button>
+            </Tooltip>
+            <Tooltip title={Messages.list()}>
+              <button
+                type="button"
+                aria-label={Messages.list()}
+                aria-pressed={view === "list"}
+                onClick={() => setView("list")}
+              >
+                <ViewListIcon />
+              </button>
+            </Tooltip>
+          </div>
         </div>
       </div>
       {listed.length === 0 ? (
         <div className={styles.empty} data-testid="skins-none">
           <SearchOffIcon />
-          <Button variant="outlined" onClick={() => show({ search: "", kind: null })}>
+          <Button variant="outlined" onClick={() => show({ ownSearch: "", ownKind: null })}>
             {Messages.clear()}
           </Button>
         </div>
@@ -262,9 +261,11 @@ export const Downloaded = ({
           minWidth={view === "tiles" ? TILE.minWidth : 0}
           height={() => (view === "tiles" ? TILE.height : ROW.height)}
           gap={view === "tiles" ? TILE.gap : ROW.gap}
-          itemKey={(line) => ("pack" in line ? line.pack.key : line.skin.sha256)}
+          itemKey={lineKey}
           render={(line: PackLine) => ("pack" in line ? packItem(line.pack, line.open) : item(line.skin, line.of))}
           onShown={onShown}
+          reveal={revealed}
+          onRevealed={onRevealed}
         />
       )}
       <SkinsOn skins={skins} build={[PPLUS, ...builds].find((b) => b.id === build) ?? PPLUS} />
@@ -364,7 +365,15 @@ const SkinItem = ({
             />
           )}
         </span>
-        {ok && <SkinSwitch name={skin.name} on={on} disabled={noFighter || full} onToggle={onToggle} />}
+        {ok && (
+          <SkinSwitch
+            name={skin.name}
+            on={on}
+            disabled={noFighter || full}
+            atLimit={!noFighter && isAtLimit(skins, build)}
+            onToggle={onToggle}
+          />
+        )}
       </span>
     </div>
   );

@@ -1,9 +1,10 @@
 import CheckroomIcon from "@mui/icons-material/Checkroom";
-import DownloadIcon from "@mui/icons-material/Download";
+import LandscapeIcon from "@mui/icons-material/Landscape";
 import MusicNoteIcon from "@mui/icons-material/MusicNote";
 import TextureIcon from "@mui/icons-material/Texture";
 import UploadFileOutlinedIcon from "@mui/icons-material/UploadFileOutlined";
 import Alert from "@mui/material/Alert";
+import CircularProgress from "@mui/material/CircularProgress";
 import type { BrawlBuild, Imported, ImportResult, Library, LibrarySkin, ListingItem, SkinsDisk } from "@skins/types";
 import { skinUsable } from "@skins/types";
 import { clsx } from "clsx";
@@ -11,6 +12,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { MusicPage } from "../music/music_page";
 import { setMusicError, songsCame } from "../music/music_store";
+import { StageDetails } from "../stages/stage_details";
+import { StagesPage } from "../stages/stages_page";
+import { stagesCame, useStages } from "../stages/stages_store";
 import { isOn, PPLUS, turnOn } from "./builds";
 import { CostumePicker } from "./costume_picker";
 import { Downloaded } from "./downloaded";
@@ -19,7 +23,7 @@ import { InstallList } from "./install_list";
 import { LinkButton } from "./link_button";
 import { ListingDetails } from "./listing_details";
 import { useListingProgressEvents } from "./listing_progress";
-import { ClientSideMark } from "./marks";
+import { ClientSideMark, clientSideText } from "./marks";
 import { errorText, refusalText } from "./refusal";
 import { SkinDetails } from "./skin_details";
 import { useSkinPictures } from "./skin_pictures";
@@ -29,13 +33,14 @@ import type { SkinsTab } from "./skins_store";
 import { useSkinsView } from "./skins_store";
 import { byEntry, sourceKey } from "./source_key";
 import { TexturePacks } from "./texture_packs";
-import { usePictureArt } from "./use_picture_art";
+import { useAutoArt } from "./use_auto_art";
+import { useOpenMod } from "./use_open_mod";
 import { useThumbnails } from "./use_thumbnails";
 
 const TABS: { id: SkinsTab; label: () => string; icon: React.ReactNode }[] = [
-  { id: "install", label: Messages.install, icon: <DownloadIcon /> },
-  { id: "downloaded", label: Messages.downloaded, icon: <CheckroomIcon /> },
+  { id: "characters", label: Messages.characters, icon: <CheckroomIcon /> },
   { id: "textures", label: Messages.textures, icon: <TextureIcon /> },
+  { id: "stages", label: Messages.stages, icon: <LandscapeIcon /> },
   { id: "music", label: Messages.music, icon: <MusicNoteIcon /> },
 ];
 
@@ -45,12 +50,12 @@ const changeKey = (build: string, sha256: string) => `${build}:${sha256}`;
 type Detail = { listing: ListingItem } | { sha256: string };
 
 /**
- * The Skins page (docs/design/skins-library.md, skins-browse.md): skins to install, the player's own by fighter,
- * texture packs, and the games' music (docs/design/music.md). A skin opens on a page of its own over its list. `launch`:
+ * The Skins page (docs/design/skins-library.md, skins-browse.md): fighters' skins (the player's own, and those to
+ * install), texture packs, stages (docs/design/stages.md), and the games' music (docs/design/music.md). A skin opens on a page of its own over its list. `launch`:
  * Home's launch button, at the head's end.
  */
 export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
-  const { tab, build, show } = useSkinsView();
+  const { tab, view, build, show } = useSkinsView();
   const [skins, setSkins] = useState<LibrarySkin[]>([]);
   const [folder, setFolder] = useState("");
   const [ready, setReady] = useState(false);
@@ -87,10 +92,22 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
   const measure = useCallback(() => void window.launcher.skins.disk().then(setDisk), []);
   useEffect(measure, [measure, skins]);
 
+  /** A link's mod is on its way: its page comes in place of whatever is open. */
+  const opening = useOpenMod((item) => {
+    setPlacing(null);
+    setError(null);
+    if (item.stage) {
+      show({ tab: "stages" });
+      useStages.setState({ view: "install", detail: { listing: item } });
+    } else {
+      setDetail({ listing: item });
+    }
+  }, failed);
+
   useListingProgressEvents();
   const { thumbs, want: wantThumbs } = useThumbnails();
   const { pictures, want: wantPictures, again, showBefore } = useSkinPictures();
-  const art = usePictureArt({
+  const art = useAutoArt(skins, {
     onLibrary: apply,
     onChanged: (sha256) => {
       again(sha256);
@@ -113,29 +130,48 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
 
   const have = useMemo(() => new Map(skins.map((s) => [s.sha256, s])), [skins]);
   const installed = useMemo(() => byEntry(skins), [skins]);
-  const open = detail && "sha256" in detail ? have.get(detail.sha256) : undefined;
+  const open = !opening && detail && "sha256" in detail ? have.get(detail.sha256) : undefined;
   const toPlace = placing === null ? undefined : have.get(placing);
-  const listing = detail && "listing" in detail ? detail.listing : undefined;
+  const listing = !opening && detail && "listing" in detail ? detail.listing : undefined;
 
-  /** What an install or import answered: the library again, or why it added nothing. */
+  /** What an install or import answered: the library again, where Downloaded shows what came, or why it added nothing. */
   const added = useCallback(
     (result: ImportResult) => {
       setError(result.added.length === 0 ? refusalText(result) : null);
-      return window.launcher.skins.library().then(apply);
+      if (result.added.length > 0) {
+        show({ ownKind: null, ownSearch: "", reveal: result.added[0].sha256 });
+      }
+      return window.launcher.skins.library().then((lib) => {
+        // (What is new is on already, if there was room.)
+        const came = new Set(result.added.map((s) => s.sha256));
+        const on = lib.skins.filter(
+          (s) => came.has(s.sha256) && isOn(s, PPLUS.id) && !told.current.some((t) => t.sha256 === s.sha256),
+        );
+        setChanged((was) => new Set([...was, ...on.map((s) => changeKey(PPLUS.id, s.sha256))]));
+        apply(lib);
+      });
     },
-    [apply],
+    [apply, show],
   );
 
   /** The game textures are brought in for: the one picked on the tab. (Install is Project+'s.) */
-  const buildFor = tab === "install" ? PPLUS.id : build;
+  const buildFor = tab === "characters" && view === "install" ? PPLUS.id : build;
 
   const music = tab === "music";
+  const from = music || tab === "stages" ? tab : "skins";
+  const stageOpen = useStages((s) => s.detail !== null) && tab === "stages";
 
   /** Files, a folder or a link brought in: shown where it is now. */
   const broughtIn = async (result: Imported) => {
     setPacks((n) => n + result.packs);
     if (result.songs.length > 0) {
       await songsCame(result.songs, music);
+    }
+    if (result.stages.length > 0) {
+      setDetail(null);
+      setError(null);
+      show({ tab: "stages" });
+      return stagesCame(result.stages);
     }
     if (result.refusedSongs.length > 0) {
       setMusicError(result.refusedSongs.join("\n"));
@@ -148,7 +184,7 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
     }
     if (result.added.length > 0) {
       setDetail(null);
-      show({ tab: "downloaded", kind: result.added[0].kind, search: "" });
+      show({ tab: "characters", view: "downloaded" });
     } else if (result.packs > 0) {
       setDetail(null);
       setError(null);
@@ -164,7 +200,7 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
     }
     setImporting(true);
     window.launcher.skins
-      .importFiles(paths, buildFor, music)
+      .importFiles(paths, buildFor, from)
       .then(broughtIn)
       .catch(failed)
       .finally(() => setImporting(false));
@@ -182,7 +218,7 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
     setBusy((was) => new Set(was).add(key));
     window.launcher.skins
       .installListing(item, shas)
-      .then(added)
+      .then((result) => (result ? added(result) : undefined))
       .catch(failed)
       .finally(() =>
         setBusy((was) => {
@@ -292,24 +328,24 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
               className={styles.tab}
               onClick={() => {
                 setDetail(null);
-                show({ tab: id });
+                useStages.setState({ detail: null });
+                show({ tab: id, openMod: null });
               }}
               data-testid={`skins-tab-${id}`}
             >
               {icon}
               <span className={styles.tabName}>{label()}</span>
-              {id === "downloaded" && skins.length > 0 && <span className={styles.tabCount}>{skins.length}</span>}
             </button>
           ))}
         </div>
         <span className={styles.headMark}>
-          <ClientSideMark music={music} />
-          <span className={styles.headMarkText}>{music ? Messages.onlyYouHear() : Messages.clientSide()}</span>
+          <ClientSideMark of={from} />
+          <span className={styles.headMarkText}>{clientSideText(from)}</span>
         </span>
         <span className={styles.spacer} />
         <div className={styles.headButtons}>
           <LinkButton
-            onInstall={(url) => window.launcher.skins.importLink(url, buildFor, music).then(broughtIn).catch(failed)}
+            onInstall={(url) => window.launcher.skins.importLink(url, buildFor, from).then(broughtIn).catch(failed)}
           />
           <ImportButton busy={importing} onFiles={importFiles} onFolder={() => void importFolder().catch(failed)} />
           {launch}
@@ -322,18 +358,18 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
       )}
       <div className={styles.body}>
         {/* (Under an open skin's page the list keeps its place, out of reach.) */}
-        <div className={clsx(styles.lists, (open || listing) && styles.under)}>
-          {tab === "install" ? (
+        <div className={clsx(styles.lists, (open || listing || opening || stageOpen) && styles.under)}>
+          {tab === "characters" && view === "install" ? (
             <InstallList
               installed={installed}
               busy={busy}
-              isFull={(which) => turnOn(which, skins, PPLUS.id) === "no"}
+              library={skins}
               onOpen={(item) => setDetail({ listing: item })}
               onInstall={(item) => install(item)}
               onToggle={(which, on) => toggle(PPLUS.id, which, on)}
               onError={setError}
             />
-          ) : tab === "downloaded" ? (
+          ) : tab === "characters" ? (
             <Downloaded
               skins={skins}
               ready={ready}
@@ -351,10 +387,18 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
             />
           ) : tab === "textures" ? (
             <TexturePacks builds={builds} added={packs} />
+          ) : tab === "stages" ? (
+            <StagesPage />
           ) : (
             <MusicPage />
           )}
         </div>
+        {opening && (
+          <div className={clsx(styles.detail, styles.looking)} data-testid="mod-opening">
+            <CircularProgress size={28} />
+          </div>
+        )}
+        {stageOpen && !opening && <StageDetails />}
         {listing && (
           <ListingDetails
             key={sourceKey(listing.source, listing.id)}

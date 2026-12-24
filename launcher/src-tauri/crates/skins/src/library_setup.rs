@@ -11,12 +11,13 @@ use crate::costume_slots::costume_file_no;
 use crate::extra_slots::{overlay_files, read_fighter, replace_pictures, ReplacedLook, SkinData, PPLUS_ROOT};
 use crate::fighters::{by_cosmetic, by_kind, missing_from, Fighter};
 use crate::import::{find_skins, ArchiveFile, Found};
+use crate::installs::{turn_of, Installs, Looking, Telling};
 use crate::ipc::*;
 use crate::library::{ImportRefusal, ImportResult, Library, LibrarySkin, OnCostume, SkinSource, PPLUS};
 use crate::looked;
 use crate::texture_skins;
 use crate::stock_pictures::StockPictures;
-use crate::listing::{gamebanana_about, gamebanana_mod, readable_name, Gamebanana, ListingFile, ListingSort, SkinListing, GAMEBANANA, MAX_DOWNLOAD};
+use crate::listing::{gamebanana_about, gamebanana_downloads, gamebanana_item, gamebanana_mod, readable_name, Gamebanana, ListingFile, ListingQuery, ListingSort, SkinListing, GAMEBANANA, MAX_DOWNLOAD};
 use crate::online::{online_files, pictures, play_files};
 use crate::pack::DiscRead;
 use crate::portraits::portraits;
@@ -66,18 +67,19 @@ pub fn card_list(
 pub fn play_overlay(user_data: &Path, card: &Path, online_dir: &Path, out: &Path, more: &PlayerFiles) -> Result<bool, String> {
     let made = make_overlay(user_data, card, out, more);
     // (Also without skins, or when they can't be used: the last start's slots go.)
-    let own = made.as_ref().ok().and_then(|m| m.as_ref()).map_or(&[][..], |own| own);
-    online_files::write_skins_file(online_dir, own).map_err(|e| format!("Could not write skins.json: {e}"))?;
+    let none = play_files::PlayFiles::default();
+    let told = made.as_ref().ok().and_then(|m| m.as_ref()).unwrap_or(&none);
+    online_files::write_skins_file(online_dir, &told.own, &told.replaced).map_err(|e| format!("Could not write skins.json: {e}"))?;
     Ok(made?.is_some())
 }
 
-/// Writes [`play_overlay`]'s file; the slots in it.
-fn make_overlay(user_data: &Path, card: &Path, out: &Path, more: &PlayerFiles) -> Result<Option<Vec<play_files::OwnSlot>>, String> {
+/// Writes [`play_overlay`]'s file; the skins in it.
+fn make_overlay(user_data: &Path, card: &Path, out: &Path, more: &PlayerFiles) -> Result<Option<play_files::PlayFiles>, String> {
     let without_skins = || {
         if more.is_empty() {
             return Ok(None);
         }
-        write_play_overlay(card, &more.files, &more.hosted, out).map(|()| Some(Vec::new()))
+        write_play_overlay(card, &more.files, &more.hosted, out).map(|()| Some(play_files::PlayFiles::default()))
     };
     let mut library = open_library(user_data);
     // Skins added before the card or the disc could show their skeleton, or under older rules.
@@ -103,7 +105,7 @@ fn make_overlay(user_data: &Path, card: &Path, out: &Path, more: &PlayerFiles) -
     }
     let mut files = overlay_files(&vol, PPLUS_ROOT, &fighters, &skins)?;
     LOG.info(format!("Play: {} skins in extra slots ({} files)", skins.len(), files.len()));
-    replace_costumes(&library, &vol, &mut files)?;
+    let replaced = replace_costumes(&library, &vol, &mut files)?;
     if files.is_empty() {
         return without_skins();
     }
@@ -115,17 +117,19 @@ fn make_overlay(user_data: &Path, card: &Path, out: &Path, more: &PlayerFiles) -
     let dir = pictures::pictures_dir(user_data);
     library_pictures(&library, &dir);
     let placed: Vec<_> = placements.into_iter().filter_map(|p| library.get(&p.sha256).cloned().map(|s| (p, s))).collect();
-    let play = play_files::plan(PPLUS_ROOT, &placed, &|sha| library.pac_path(sha), &|sha| pictures::host_path(&dir, sha), room);
+    let play = play_files::plan(PPLUS_ROOT, &placed, &replaced, &|sha| library.pac_path(sha), &|sha| pictures::host_path(&dir, sha), room);
     files.extend(more.files.iter().cloned());
     let hosted: Vec<_> = play.virtual_files.iter().chain(&more.hosted).cloned().collect();
     write_play_overlay(card, &files, &hosted, out)?;
-    LOG.info(format!("Play: {} of {} skins show online", play.virtual_files.len(), play.own.len()));
-    Ok(Some(play.own))
+    LOG.info(format!("Play: {} of {} skins show online", play.virtual_files.len(), play.own.len() + replaced.len()));
+    Ok(Some(play))
 }
 
 /// Puts the skins that take the place of a costume of Project+'s in `files`, with their pictures. Everyone who
-/// plays that costume has the skin here, so only skins that may show online there do.
-fn replace_costumes(library: &Library, vol: &Fat32Volume, files: &mut Vec<CardFile>) -> Result<(), String> {
+/// plays that costume has the skin here, so only skins that may show online there do. Answers those skins, each
+/// with the CSS slots that show it.
+fn replace_costumes(library: &Library, vol: &Fat32Volume, files: &mut Vec<CardFile>) -> Result<Vec<(LibrarySkin, Vec<u32>)>, String> {
+    let mut done = Vec::new();
     let mut looks = Vec::new();
     let mut costumes: BTreeMap<u32, PplusCostumes> = BTreeMap::new();
     for (skin, no) in library.replacing() {
@@ -138,6 +142,7 @@ fn replace_costumes(library: &Library, vol: &Fat32Volume, files: &mut Vec<CardFi
             Some((file, true)) => {
                 files.push(file);
                 let [csp, stc, bp] = library.pictures(&skin.sha256);
+                done.push((skin.clone(), of.css_slots(no)));
                 looks.push(ReplacedLook { kind: skin.kind, slots: of.css_slots(no), csp, stc, bp });
             }
             _ => LOG.warn(format!("Play: {} can't replace costume {no} of {}", skin.name, of.costumes.describe())),
@@ -146,7 +151,8 @@ fn replace_costumes(library: &Library, vol: &Fat32Volume, files: &mut Vec<CardFi
     if !looks.is_empty() {
         LOG.info(format!("Play: {} costumes replaced", looks.len()));
     }
-    replace_pictures(vol, PPLUS_ROOT, files, &looks)
+    replace_pictures(vol, PPLUS_ROOT, files, &looks)?;
+    Ok(done)
 }
 
 /// A fighter's costume files in Project+, and the CSS slots that load them.
@@ -213,6 +219,8 @@ pub struct LibrarySetup {
     pub launch_thumbs: crate::thumbnail_service::LaunchThumbs,
     /// The render Dolphin is another's (a video being made, the live preview showing).
     pub render_busy: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// A game is open (Play's).
+    pub playing: Arc<dyn Fn() -> bool + Send + Sync>,
     /// The Brawl disc and DolphinTool (Settings' disc image), for stock costumes the card leaves to
     /// the disc.
     pub disc: DiscSource,
@@ -328,6 +336,16 @@ struct ListingPayload {
     page: u32,
     #[serde(default)]
     sort: ListingSort,
+    #[serde(default)]
+    featured: bool,
+    /// Only those added since (seconds since 1970).
+    #[serde(default)]
+    since: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct DownloadsPayload {
+    ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -371,6 +389,9 @@ struct PicturePayload {
 #[derive(Deserialize)]
 struct MakePayload {
     wanted: Vec<Asked>,
+    /// The page's Auto switch asks, not the player.
+    #[serde(default)]
+    auto: bool,
 }
 
 #[derive(Deserialize)]
@@ -386,7 +407,8 @@ type Wanted = Arc<std::sync::Mutex<BTreeMap<String, std::collections::BTreeSet<S
 fn photos_taken(wanted: &Wanted, lock: &Lock, user_data: &Path, events: &Events) -> Arc<dyn Fn(String, Option<Photos>) + Send + Sync> {
     let (wanted, lock, user_data, events) = (wanted.clone(), lock.clone(), user_data.to_owned(), events.clone());
     Arc::new(move |sha, photos| {
-        let kinds = wanted.lock().unwrap_or_else(|e| e.into_inner()).remove(&sha).unwrap_or_default();
+        // (Cancelled, or made with another asked for while it was photographed.)
+        let Some(kinds) = wanted.lock().unwrap_or_else(|e| e.into_inner()).remove(&sha) else { return };
         let (lock, user_data, events) = (lock.clone(), user_data.clone(), events.clone());
         tokio::spawn(async move {
             let id = sha.clone();
@@ -407,6 +429,21 @@ fn photos_taken(wanted: &Wanted, lock: &Lock, user_data: &Path, events: &Events)
             events.emit(SKINS_PICTURES_MADE, json!({ "sha256": id, "made": kept.is_ok() }));
         });
     })
+}
+
+/// Takes `cancelled` out of the pictures `wanted`. Answers the skins of whom none are left.
+fn unwant(wanted: &Wanted, cancelled: Vec<Asked>) -> Vec<String> {
+    let mut all = wanted.lock().unwrap_or_else(|e| e.into_inner());
+    let mut none_left = Vec::new();
+    for Asked { sha256, kinds } in cancelled {
+        let Some(of) = all.get_mut(&sha256) else { continue };
+        of.retain(|k| !kinds.contains(k));
+        if of.is_empty() {
+            all.remove(&sha256);
+            none_left.push(sha256);
+        }
+    }
+    none_left
 }
 
 fn png_url(png: &[u8]) -> String {
@@ -470,72 +507,15 @@ async fn fetch_source(src: &SourceRef) -> Result<Fetched, String> {
     }
 }
 
-/// How much of an entry's progress is its download; the rest is its costumes' checks.
-const DOWNLOAD_PART: f64 = 0.7;
-
-/// Tells the page how far an entry is (SKINS_LISTING_PROGRESS), once for each percent.
-struct Telling {
-    events: Events,
-    id: String,
-    /// The last one told.
-    percent: std::sync::atomic::AtomicU32,
-}
-
-impl Telling {
-    fn new(events: &Events, p: &InstallPayload) -> Arc<Telling> {
-        Arc::new(Telling { events: events.clone(), id: p.id.clone(), percent: 0.into() })
-    }
-
-    fn send(&self, progress: Option<f64>) {
-        self.events.emit(SKINS_LISTING_PROGRESS, json!({ "source": GAMEBANANA, "id": self.id, "progress": progress }));
-    }
-
-    /// `part` of the way there (never back: costumes are checked on several threads).
-    fn at(&self, part: f64) {
-        let percent = (part.clamp(0.0, 1.0) * 100.0) as u32;
-        if self.percent.fetch_max(percent, std::sync::atomic::Ordering::Relaxed) < percent {
-            self.send(Some(f64::from(percent) / 100.0));
-        }
-    }
-
-    fn downloaded(&self, here: u64, of: u64) {
-        if of > 0 {
-            self.at(DOWNLOAD_PART * here as f64 / of as f64);
-        }
-    }
-
-    fn checked(&self, done: usize, of: usize) {
-        self.at(DOWNLOAD_PART + (1.0 - DOWNLOAD_PART) * done as f64 / of.max(1) as f64);
-    }
-}
-
-/// Taken by whoever looks at an entry: an install pressed while its page is still looking at it waits for that and
-/// takes what it found, instead of downloading it a second time.
-fn turn_of(entry: &str) -> Arc<tokio::sync::Mutex<()>> {
-    type Turns = std::collections::BTreeMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>;
-    static TURNS: std::sync::Mutex<Turns> = std::sync::Mutex::new(Turns::new());
-    let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
-    turns.retain(|_, t| t.strong_count() > 0);
-    if let Some(turn) = turns.get(entry).and_then(std::sync::Weak::upgrade) {
-        return turn;
-    }
-    let turn = Arc::default();
-    turns.insert(entry.to_owned(), Arc::downgrade(&turn));
-    turn
-}
-
 /// The entry `id` of a list, downloaded and checked, or as it was found before (looked.rs): its key
 /// there, its library and what an install of all of it answers. The page is told how it goes.
 async fn look_at(events: &Events, u: &Path, card: String, p: &InstallPayload) -> Result<(String, Library, ImportResult), IpcError> {
     let turn = turn_of(&p.id);
     let _turn = turn.lock().await;
-    let tell = Telling::new(events, p);
-    let looked = look_at_now(&tell, u, card, p).await;
-    match &looked {
-        Ok(_) => tell.at(1.0),
-        Err(_) => tell.send(None),
-    }
-    looked
+    let looking = Looking(Telling::new(events, &p.id));
+    let looked = look_at_now(&looking.0, u, card, p).await?;
+    looking.done();
+    Ok(looked)
 }
 
 async fn look_at_now(tell: &Arc<Telling>, u: &Path, card: String, p: &InstallPayload) -> Result<(String, Library, ImportResult), IpcError> {
@@ -544,10 +524,17 @@ async fn look_at_now(tell: &Arc<Telling>, u: &Path, card: String, p: &InstallPay
     // (A new version of a mod is another file.)
     let key = format!("{GAMEBANANA}-{}-{}", p.id, file.id);
     let (u, card) = (u.to_owned(), PathBuf::from(card));
+    // (The turn goes with the work: that goes on when an install is cancelled, and the next must not meet it in the
+    // same folder.)
     let before = {
-        let _turn = LOOKS.lock().await;
+        let turn = LOOKS.lock().await;
         let (u, key, card) = (u.clone(), key.clone(), card.clone());
-        tokio::task::spawn_blocking(move || looked::kept(&u, &key, &card, disc_of_settings())).await.map_err(|e| IpcError::new(e.to_string()))?
+        tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            looked::kept(&u, &key, &card, disc_of_settings())
+        })
+        .await
+        .map_err(|e| IpcError::new(e.to_string()))?
     };
     if let Some((lib, result)) = before {
         return Ok((key, lib, result));
@@ -564,8 +551,9 @@ async fn look_at_now(tell: &Arc<Telling>, u: &Path, card: String, p: &InstallPay
     let (source, name, author, k) = (Gamebanana.source_of(&p.id, &file), p.name.clone(), p.author.clone(), key.clone());
     let t = tell.clone();
     let on_costume: OnCostume = Arc::new(move |done, of| t.checked(done, of));
-    let _turn = LOOKS.lock().await;
+    let turn = LOOKS.lock().await;
     let (lib, result) = tokio::task::spawn_blocking(move || {
+        let _turn = turn;
         let found = find_skins(files_of(&file.name, bytes)?);
         looked::look(&u, &k, found, &card, disc_of_settings(), source, &name, author.as_deref(), Some(on_costume))
     })
@@ -611,7 +599,8 @@ async fn add_fetched(l: &Lock, u: &Path, card: String, got: Fetched) -> Result<I
     }
     with_library(l, u, move |lib| {
         let found = find_skins(files_of(&file_name, bytes)?);
-        let result = lib.add(found, Some(Path::new(&card)), source, &name)?;
+        let card = Path::new(&card);
+        let result = lib.adding(card, |lib| lib.add(found, Some(card), source, &name))?;
         if let Some(a) = author {
             let shas: Vec<String> = result.added.iter().map(|s| s.sha256.clone()).collect();
             lib.set_author(&shas, &a)?;
@@ -623,6 +612,18 @@ async fn add_fetched(l: &Lock, u: &Path, card: String, got: Fetched) -> Result<I
 
 /// Serializes the library's changes (each a read, a change and a save of the manifest).
 type Lock = Arc<tokio::sync::Mutex<()>>;
+
+/// A link, fetched.
+pub struct Link {
+    /// The mod's, else the file's.
+    pub name: String,
+    pub file: String,
+    pub bytes: Vec<u8>,
+    pub source: SkinSource,
+    pub author: Option<String>,
+    /// The skins of it that were added.
+    pub result: Result<ImportResult, IpcError>,
+}
 
 /// The library, for what is imported (bring_in.rs).
 #[derive(Clone)]
@@ -657,23 +658,27 @@ impl Shelf {
         let card = (self.card)();
         let name = if ppo_common::fs_stat::is_dir(from) { from.file_name() } else { from.file_stem() };
         let name = name.unwrap_or_default().to_string_lossy().into_owned();
-        let result = with_library(&self.lock, &self.user_data, move |lib| lib.add(found, Some(Path::new(&card)), SkinSource::File, &name)).await?;
+        let result = with_library(&self.lock, &self.user_data, move |lib| {
+            let card = Path::new(&card);
+            lib.adding(card, |lib| lib.add(found, Some(card), SkinSource::File, &name))
+        })
+        .await?;
         self.thumbs.added(&result);
         Ok(result)
     }
 
-    /// Fetches a link and adds the skins in it: the mod's name (else the file's), its bytes, and what was added.
-    pub async fn add_link(&self, url: &str) -> Result<(String, String, Vec<u8>, Result<ImportResult, IpcError>), IpcError> {
+    /// Fetches a link and adds the skins in it.
+    pub async fn add_link(&self, url: &str) -> Result<Link, IpcError> {
         let src = parse_source(url).ok_or_else(|| IpcError::new("This link only opens in a browser."))?;
         let got = fetch_source(&src).await.map_err(IpcError::new)?;
         let file = Path::new(&got.file_name).file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let name = if got.name.is_empty() { file } else { got.name.clone() };
-        let (file, bytes) = (got.file_name.clone(), got.bytes.clone());
+        let (file, bytes, source, author) = (got.file_name.clone(), got.bytes.clone(), got.source.clone(), got.author.clone());
         let result = add_fetched(&self.lock, &self.user_data, (self.card)(), got).await;
         if let Ok(result) = &result {
             self.thumbs.added(result);
         }
-        Ok((name, file, bytes, result))
+        Ok(Link { name, file, bytes, source, author, result })
     }
 
     /// A file of the launcher's to unpack from, for one import.
@@ -729,6 +734,7 @@ pub fn setup(registry: &mut Registry, events: Events, deps: LibrarySetup) -> She
         card: deps.card.clone(),
         launch: deps.launch_thumbs.clone(),
         busy: deps.render_busy.clone(),
+        playing: deps.playing.clone(),
         on_ready: Arc::new(move |sha, png| {
             events_t.emit(SKINS_THUMB_READY, json!({ "sha256": sha, "url": png.as_deref().map(png_url) }));
         }),
@@ -893,17 +899,34 @@ pub fn setup(registry: &mut Registry, events: Events, deps: LibrarySetup) -> She
     });
 
     let checked = Arc::new(Checked::new(&deps.website, &user_data));
-    registry.handle(SKINS_LISTING, move |ListingPayload { kind, search, page, sort }| {
+    let known = checked.clone();
+    registry.handle(SKINS_LISTING_ITEM, move |AboutPayload { id }| {
+        let checked = known.clone();
+        async move {
+            let id = id.parse().map_err(|_| IpcError::new("Not a GameBanana mod"))?;
+            let mut item = gamebanana_item(id).await.map_err(IpcError::new)?;
+            checked.mark(std::slice::from_mut(&mut item), &Gamebanana).await;
+            Ok(json!({ "item": item }))
+        }
+    });
+
+    registry.handle(SKINS_LISTING, move |ListingPayload { kind, search, page, sort, featured, since }| {
         let checked = checked.clone();
         async move {
             let fighter = match kind {
                 Some(k) => Some(u32::from(by_kind(k).ok_or_else(|| IpcError::new("Unknown fighter"))?.cosmetic)),
                 None => None,
             };
-            let mut page = Gamebanana.list(fighter, search.as_deref().unwrap_or(""), page, sort).await.map_err(IpcError::new)?;
+            let query = ListingQuery { fighter, search: search.unwrap_or_default(), sort, featured, since, section: None };
+            let mut page = Gamebanana.list(&query, page).await.map_err(IpcError::new)?;
             page.checked = checked.mark(&mut page.items, &Gamebanana).await;
             Ok(json!({ "page": page }))
         }
+    });
+
+    registry.handle(SKINS_LISTING_DOWNLOADS, |DownloadsPayload { ids }| async move {
+        let ids: Vec<u64> = ids.iter().filter_map(|id| id.parse().ok()).collect();
+        Ok(json!({ "downloads": gamebanana_downloads(&ids).await.map_err(IpcError::new)? }))
     });
 
     registry.handle(SKINS_ABOUT_MOD, |AboutPayload { id }| async move {
@@ -927,15 +950,30 @@ pub fn setup(registry: &mut Registry, events: Events, deps: LibrarySetup) -> She
     });
 
     let (l, u, card, e, t) = (lock.clone(), user_data.clone(), deps.card.clone(), events.clone(), thumbs.clone());
+    let installs = Installs::default();
+    let i = installs.clone();
     registry.handle(SKINS_LISTING_INSTALL, move |p: InstallPayload| {
         let (l, u, card, e, t) = (l.clone(), u.clone(), card(), e.clone(), t.clone());
+        let (i, cancelled) = (i.clone(), i.begin(&p.id));
         async move {
-            let (key, from, mut result) = look_at(&e, &u, card, &p).await?;
-            result.added = with_library(&l, &u, move |lib| lib.take(&from, p.shas.as_deref())).await?;
+            let Some(looked) = i.unless_cancelled(&p.id, cancelled, look_at(&e, &u, card.clone(), &p)).await else {
+                LOG.info(format!("The install of {GAMEBANANA}-{} was cancelled", p.id));
+                return Ok(json!({ "result": null }));
+            };
+            let (key, from, looked) = looked?;
+            let result = with_library(&l, &u, move |lib| {
+                lib.adding(Path::new(&card), |lib| Ok(ImportResult { added: lib.take(&from, p.shas.as_deref())?, ..looked }))
+            })
+            .await?;
             LOG.info(format!("Installed {key}: {} skins ({} refused)", result.added.len(), result.refused.len()));
             t.added(&result);
             Ok(json!({ "result": result }))
         }
+    });
+
+    registry.handle(SKINS_LISTING_CANCEL, move |AboutPayload { id }| {
+        installs.cancel(&id);
+        async move { Ok(ppo_ipc::Success::OK) }
     });
 
     let (l, u, card) = (lock.clone(), user_data.clone(), deps.card.clone());
@@ -963,15 +1001,21 @@ pub fn setup(registry: &mut Registry, events: Events, deps: LibrarySetup) -> She
         }
     });
 
+    let (t, w) = (thumbs.clone(), wanted.clone());
+    registry.handle(SKINS_PICTURES_CANCEL, move |MakePayload { wanted: cancelled, .. }| {
+        t.dont_photograph(&unwant(&w, cancelled));
+        async move { Ok(ppo_ipc::Success::OK) }
+    });
+
     let t = thumbs.clone();
-    registry.handle(SKINS_PICTURES_MAKE, move |MakePayload { wanted: asked }| {
+    registry.handle(SKINS_PICTURES_MAKE, move |MakePayload { wanted: asked, auto }| {
         let shas: Vec<String> = asked.iter().map(|a| a.sha256.clone()).collect();
         let mut all = wanted.lock().unwrap_or_else(|e| e.into_inner());
         for Asked { sha256, kinds } in asked {
             all.entry(sha256).or_default().extend(kinds);
         }
         drop(all);
-        t.photograph(&shas);
+        t.photograph(&shas, auto);
         async move { Ok(ppo_ipc::Success::OK) }
     });
 
@@ -1053,7 +1097,7 @@ mod tests {
     fn progress_goes_from_the_download_to_the_checks_and_never_back() {
         let sent = Arc::new(ppo_ipc::RecordedEvents::default());
         let p: InstallPayload = serde_json::from_value(json!({ "id": "5", "name": "Mario" })).unwrap();
-        let tell = Telling::new(&Events::new(sent.clone()), &p);
+        let tell = Telling::new(&Events::new(sent.clone()), &p.id);
         tell.downloaded(10, 0); // A host that doesn't say how much there is.
         tell.downloaded(500, 1000);
         tell.downloaded(501, 1000); // (The same percent.)
@@ -1065,6 +1109,35 @@ mod tests {
             v["progress"].clone()
         }).collect();
         assert_eq!(told, [json!(0.35), json!(0.7), json!(1.0)]);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_install_is_dropped_where_it_is_and_the_page_is_told_once() {
+        let sent = Arc::new(ppo_ipc::RecordedEvents::default());
+        let p: InstallPayload = serde_json::from_value(json!({ "id": "5", "name": "Mario" })).unwrap();
+        let (installs, tell) = (Installs::default(), Telling::new(&Events::new(sent.clone()), &p.id));
+        let progress = || sent.take().into_iter().map(|(_, v)| v["progress"].clone()).collect::<Vec<_>>();
+
+        let cancelled = installs.begin("5");
+        let work = async {
+            let _looking = Looking(tell.clone());
+            tell.downloaded(500, 1000);
+            // (Another entry's, then its own.)
+            installs.cancel("6");
+            installs.cancel("5");
+            std::future::pending::<()>().await;
+        };
+        assert!(installs.unless_cancelled("5", cancelled, work).await.is_none());
+        // Its costumes may still be being checked.
+        tell.checked(1, 2);
+        assert_eq!(progress(), [json!(0.35), Value::Null]);
+
+        // Installed again, it isn't cancelled by that, and one that is through is no longer listed.
+        let (cancelled, tell) = (installs.begin("5"), Telling::new(&Events::new(sent.clone()), &p.id));
+        let work = async { Looking(tell).done() };
+        assert!(installs.unless_cancelled("5", cancelled, work).await.is_some());
+        assert_eq!(progress(), [json!(1.0)]);
+        assert!(installs.all().is_empty());
     }
 
     /// A frame of the live view: a fighter on the key colour.
@@ -1105,8 +1178,20 @@ mod tests {
         let skin = open_library(&dir).get(&sha).unwrap().clone();
         assert_eq!((skin.has_csp, skin.has_stc, skin.has_bp, skin.custom.len()), (false, true, true, 2));
 
+        let ask = |kinds: [&str; 2]| wanted.lock().unwrap().insert(sha.clone(), kinds.map(String::from).into());
+        ask(["bp", "stc"]);
         taken(sha.clone(), None);
-        assert_eq!(told(sent).await[0].1["made"], json!(false));
+        assert_eq!(told(sent.clone()).await[0].1["made"], json!(false));
+
+        // One of two cancelled: the other is still made. Both: nothing is, and the page is told nothing.
+        let cancel = |kind: &str| unwant(&wanted, vec![Asked { sha256: sha.clone(), kinds: vec![kind.into()] }]);
+        ask(["bp", "csp"]);
+        assert!(cancel("bp").is_empty());
+        assert_eq!(cancel("csp"), [sha.as_str()]);
+        taken(sha.clone(), Some(Photos { body: vec![photo()], head: vec![] }));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(sent.take().is_empty());
+        assert!(!open_library(&dir).get(&sha).unwrap().has_csp);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

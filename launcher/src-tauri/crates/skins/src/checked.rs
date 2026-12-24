@@ -1,6 +1,6 @@
 //! GameBanana's skins checked ahead (docs/design/skins-library.md §4.2), so that the Install list can say
 //! which mods work before anybody opens one. We run the launcher's own checks over them
-//! (examples/check_mods.rs) and publish only the results, `website/skins/checked.json`: one entry a mod.
+//! (crates/check_mods, daily on the server) and publish only the results, `website/skins/checked.json`: one entry a mod.
 //!
 //! An entry is about one file: its number on GameBanana (a new upload gets a new one) and its MD5. A mod
 //! whose date is another than when it was checked is asked for its files again, and is only known when
@@ -26,6 +26,7 @@ const REFRESH: Duration = Duration::from_secs(60 * 60);
 const MAX_LIST: usize = 8 << 20;
 /// The list as it was when this launcher was built, for when the website has none this launcher can read.
 const BUILT_IN: &str = include_str!("../../../../../website/skins/checked.json");
+const STAGES_BUILT_IN: &str = include_str!("../../../../../website/skins/checked-stages.json");
 
 /// What a mod turned out to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -97,7 +98,12 @@ pub struct CheckedMods {
 impl CheckedMods {
     /// None for a list of another version or made under other rules than this launcher's.
     pub fn read(json: &[u8]) -> Option<CheckedMods> {
-        serde_json::from_slice::<CheckedMods>(json).ok().filter(|l| l.v == VERSION && l.rules == CHECK_RULES)
+        CheckedMods::read_of(json, CHECK_RULES)
+    }
+
+    /// [`Self::read`], of the list of a kind of mods whose rules are `rules`.
+    pub fn read_of(json: &[u8], rules: u32) -> Option<CheckedMods> {
+        serde_json::from_slice::<CheckedMods>(json).ok().filter(|l| l.v == VERSION && l.rules == rules && !l.mods.is_empty())
     }
 
     /// One mod a line, so that git shows what changed.
@@ -115,10 +121,12 @@ struct Held {
     same_file: HashMap<(u64, u64), bool>,
 }
 
-/// The published list, kept in `<userData>/skins/checked.json`.
+/// The published list, kept in `<userData>/skins/checked.json` (the stages': `<userData>/stages/checked.json`).
 pub struct Checked {
     url: String,
     kept: PathBuf,
+    rules: u32,
+    built_in: &'static str,
     held: Mutex<Held>,
     asking: tokio::sync::Mutex<()>,
 }
@@ -126,9 +134,20 @@ pub struct Checked {
 impl Checked {
     /// `website`: where the list is published.
     pub fn new(website: &str, user_data: &Path) -> Checked {
+        Checked::of(format!("{website}/skins/checked.json"), user_data.join("skins"), CHECK_RULES, BUILT_IN)
+    }
+
+    /// The stages' list; `rules`: ppo-stages' CHECK_RULES.
+    pub fn stages(website: &str, user_data: &Path, rules: u32) -> Checked {
+        Checked::of(format!("{website}/skins/checked-stages.json"), user_data.join("stages"), rules, STAGES_BUILT_IN)
+    }
+
+    fn of(url: String, dir: PathBuf, rules: u32, built_in: &'static str) -> Checked {
         Checked {
-            url: format!("{website}/skins/checked.json"),
-            kept: user_data.join("skins").join("checked.json"),
+            url,
+            kept: dir.join("checked.json"),
+            rules,
+            built_in,
             held: Mutex::default(),
             asking: tokio::sync::Mutex::default(),
         }
@@ -146,7 +165,7 @@ impl Checked {
         }
         let got = tokio::time::timeout(Duration::from_secs(8), crate::listing::get(&self.url, MAX_LIST as u64)).await;
         let new = match got {
-            Ok(Ok(json)) => CheckedMods::read(&json).map(|l| (l, json)),
+            Ok(Ok(json)) => CheckedMods::read_of(&json, self.rules).map(|l| (l, json)),
             Ok(Err(e)) => {
                 LOG.warn(format!("{}: {e}", self.url));
                 None
@@ -166,7 +185,7 @@ impl Checked {
             }
             None => {
                 let before = self.held().list.clone();
-                before.or_else(|| std::fs::read(&self.kept).ok().and_then(|j| CheckedMods::read(&j)).or_else(|| CheckedMods::read(BUILT_IN.as_bytes())).map(Arc::new))
+                before.or_else(|| std::fs::read(&self.kept).ok().and_then(|j| CheckedMods::read_of(&j, self.rules)).or_else(|| CheckedMods::read_of(self.built_in.as_bytes(), self.rules)).map(Arc::new))
             }
         };
         let mut held = self.held();
@@ -205,7 +224,7 @@ impl Checked {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::listing::{ListingPage, ListingSort};
+    use crate::listing::{ListingPage, ListingQuery};
     use futures::future::BoxFuture;
 
     fn file(id: u64, md5: &str) -> ListingFile {
@@ -223,7 +242,7 @@ mod tests {
     /// Mod 2's file is still the one checked, mod 3 has a new one under its old name, mod 4's bytes differ.
     struct Files;
     impl SkinListing for Files {
-        fn list(&self, _: Option<u32>, _: &str, _: u32, _: ListingSort) -> BoxFuture<'_, Result<ListingPage, String>> {
+        fn list(&self, _: &ListingQuery, _: u32) -> BoxFuture<'_, Result<ListingPage, String>> {
             unreachable!()
         }
         fn files(&self, id: &str) -> BoxFuture<'_, Result<Vec<ListingFile>, String>> {
@@ -268,7 +287,7 @@ mod tests {
 
     #[tokio::test]
     async fn without_the_website_the_launchers_own_list_marks_the_mods() {
-        let own = CheckedMods::read(BUILT_IN.as_bytes()).expect("website/skins/checked.json is of other rules: run check_mods again");
+        let own = CheckedMods::read(BUILT_IN.as_bytes()).expect("website/skins/checked.json is of other rules: run crates/check_mods again");
         let (id, offline) = own.mods.iter().find(|(_, m)| m.standing() == Standing::Offline).unwrap();
         let dir = std::env::temp_dir().join(format!("ppo-checked-own-{}", std::process::id()));
         let mut items = vec![item(&id.to_string(), offline.updated)];

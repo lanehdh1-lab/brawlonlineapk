@@ -1,4 +1,4 @@
-import type { Imported, ImportResult, LibrarySkin, ListingItem, ListingPage } from "@skins/types";
+import type { Imported, ImportResult, LibrarySkin, ListingItem, ListingPage, ListingQuery } from "@skins/types";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -43,13 +43,27 @@ const LISTING: ListingPage = {
       page: "https://gamebanana.com/mods/247084",
       downloads: 1234,
       likes: 5,
+      views: 99,
+      added: 1,
+      refreshed: 1,
       updated: 1,
+      mature: false,
       checked: null,
     },
   ],
   more: false,
   checked: false,
 };
+
+/** What the Install list asks for, as it opens but for `over`. */
+const asked = (over: Partial<ListingQuery> = {}): ListingQuery => ({
+  kind: null,
+  search: "",
+  sort: "popular",
+  featured: false,
+  since: null,
+  ...over,
+});
 
 const { skins, showOpenDialog } = vi.hoisted(() => {
   const skins = {
@@ -62,7 +76,9 @@ const { skins, showOpenDialog } = vi.hoisted(() => {
     replaceCostume: vi.fn(),
     importFiles: vi.fn(),
     listing: vi.fn(),
+    listingDownloads: vi.fn(),
     installListing: vi.fn(),
+    cancelListing: vi.fn(),
     importLink: vi.fn(),
     thumbnails: vi.fn(),
     onThumbnail: vi.fn(),
@@ -72,9 +88,11 @@ const { skins, showOpenDialog } = vi.hoisted(() => {
     setPicture: vi.fn(),
     resetPicture: vi.fn(),
     makePictures: vi.fn(),
+    cancelPictures: vi.fn(),
     onPicturesMade: vi.fn(),
     disk: vi.fn(),
     clearCache: vi.fn(),
+    listingItem: vi.fn(),
     lookAtListing: vi.fn(),
     aboutMod: vi.fn(),
     preview: vi.fn(),
@@ -102,6 +120,8 @@ const fresh = useSkinsView.getState();
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
+  // (On at first: it would make the art of every test's skins.)
+  localStorage.setItem("skins-auto-art", "false");
   useSkinsView.setState(fresh, true);
   let lib = [METAL, ODD];
   skins.library.mockImplementation(async () => ({ skins: lib, folder: "C:/u/skins/library" }));
@@ -131,6 +151,7 @@ beforeEach(() => {
   skins.setPicture.mockImplementation(async () => ({ skins: lib, folder: "C:/u/skins/library" }));
   skins.resetPicture.mockImplementation(async () => ({ skins: lib, folder: "C:/u/skins/library" }));
   skins.makePictures.mockImplementation(async () => undefined);
+  skins.cancelPictures.mockImplementation(async () => undefined);
   skins.onPicturesMade.mockImplementation((h: typeof madeHandler) => {
     madeHandler = h;
     return () => undefined;
@@ -159,6 +180,7 @@ beforeEach(() => {
     return () => undefined;
   });
   skins.listing.mockImplementation(async () => LISTING);
+  skins.listingDownloads.mockImplementation(async () => ({}));
   skins.preview.mockImplementation(async () => ({ ok: true, url: "http://127.0.0.1:1/live" }));
   skins.stopPreview.mockImplementation(async () => undefined);
   skins.lookAtListing.mockImplementation(() => new Promise(() => undefined));
@@ -169,6 +191,7 @@ beforeEach(() => {
       packs: 0,
       songs: [],
       refusedSongs: [],
+      stages: [],
     }),
   );
   skins.installListing.mockImplementation(
@@ -181,6 +204,7 @@ beforeEach(() => {
       packs: 0,
       songs: [],
       refusedSongs: [],
+      stages: [],
     }),
   );
   skins.onHdTexturesProgress.mockImplementation(() => () => undefined);
@@ -197,7 +221,7 @@ afterEach(cleanup);
 
 /** The page, on the player's own skins. */
 const library = () => {
-  useSkinsView.setState({ tab: "downloaded" });
+  useSkinsView.setState({ view: "downloaded" });
   return render(<SkinsPage />);
 };
 
@@ -290,7 +314,7 @@ describe("SkinsPage", () => {
     const on = Array.from({ length: 64 }, (_, i) => skin({ sha256: sha(i), name: `On ${i}`, enabled: true }));
     skins.library.mockResolvedValue({ skins: [METAL, ...on], folder: "" });
     skins.enableSkin.mockResolvedValue({ skins: [METAL, { ...on[0], enabled: false }, ...on.slice(1)], folder: "" });
-    useSkinsView.setState({ tab: "downloaded" });
+    useSkinsView.setState({ view: "downloaded" });
     render(<SkinsPage />);
 
     await waitFor(() => expect(screen.getByTestId("skins-on").textContent).toContain("64 / 64"));
@@ -388,7 +412,7 @@ describe("SkinsPage", () => {
 
   it("installs from GameBanana, and turns what it installed on from there", async () => {
     render(<SkinsPage />);
-    await waitFor(() => expect(skins.listing).toHaveBeenCalledWith(null, "", 1, "popular"));
+    await waitFor(() => expect(skins.listing).toHaveBeenCalledWith(asked(), 1));
     const entry = await screen.findByTestId("listing-item");
     const gold = skin({
       sha256: "c".repeat(64),
@@ -413,9 +437,79 @@ describe("SkinsPage", () => {
     await screen.findByTestId("listing-item");
     fireEvent.click(screen.getByTestId("skins-fighter"));
     fireEvent.click(await screen.findByRole("button", { name: "Mario" }));
-    await waitFor(() => expect(skins.listing).toHaveBeenCalledWith(0, "", 1, "popular"));
+    await waitFor(() => expect(skins.listing).toHaveBeenCalledWith(asked({ kind: 0 }), 1));
     fireEvent.change(screen.getByPlaceholderText("Search"), { target: { value: "gold" } });
-    await waitFor(() => expect(skins.listing).toHaveBeenLastCalledWith(0, "gold", 1, "popular"));
+    await waitFor(() => expect(skins.listing).toHaveBeenLastCalledWith(asked({ kind: 0, search: "gold" }), 1));
+    // The X on the fighter: every fighter's again.
+    fireEvent.click(screen.getByTestId("skins-fighter-clear"));
+    await waitFor(() => expect(skins.listing).toHaveBeenLastCalledWith(asked({ search: "gold" }), 1));
+    expect(screen.queryByTestId("skins-fighter-clear")).toBeNull();
+  });
+
+  it("sorts the list, and shows on the cards what it is sorted by", async () => {
+    const added = Date.UTC(2019, 11, 20, 12) / 1000;
+    const gold = { ...LISTING.items[0], downloads: 0, added };
+    skins.listing.mockImplementation(async () => ({ ...LISTING, items: [gold] }));
+    skins.listingDownloads.mockImplementation(async () => ({ [gold.id]: 4296 }));
+    render(<SkinsPage />);
+    // (The downloads come after the list.)
+    expect((await screen.findByTestId("listing-downloads")).textContent).toBe("4.3K");
+    expect(skins.listingDownloads).toHaveBeenCalledWith([gold.id]);
+    const sort = (value: string) => fireEvent.change(screen.getByTestId("skins-sort"), { target: { value } });
+    sort("viewed");
+    await waitFor(() => expect(skins.listing).toHaveBeenLastCalledWith(asked({ sort: "viewed" }), 1));
+    expect((await screen.findByTestId("listing-views")).textContent).toBe("99");
+    sort("new");
+    await waitFor(() => expect(skins.listing).toHaveBeenLastCalledWith(asked({ sort: "new" }), 1));
+    expect((await screen.findByTestId("listing-added")).textContent).toContain("2019");
+    expect(screen.queryByTestId("listing-downloads")).toBeNull();
+  });
+
+  it("asks for the featured mods, or those of the past month, and clears the filters of an empty list", async () => {
+    render(<SkinsPage />);
+    await screen.findByTestId("listing-item");
+    fireEvent.click(screen.getByTestId("skins-filters"));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Featured" }));
+    await waitFor(() => expect(skins.listing).toHaveBeenLastCalledWith(asked({ featured: true }), 1));
+    skins.listing.mockImplementation(async () => ({ items: [], more: false, checked: false }));
+    fireEvent.click(screen.getByTestId("skins-age-month"));
+    await waitFor(() => expect(skins.listing.mock.lastCall![0].since).not.toBeNull());
+    const { since } = skins.listing.mock.lastCall![0];
+    expect(Math.abs(Date.now() / 1000 - since - 30 * 86400)).toBeLessThan(60);
+    expect(screen.getByTestId("skins-filters-count").textContent).toBe("2");
+    skins.listing.mockImplementation(async () => LISTING);
+    fireEvent.click(within(await screen.findByTestId("skins-none")).getByText("Clear"));
+    await waitFor(() => expect(skins.listing).toHaveBeenLastCalledWith(asked(), 1));
+    expect(await screen.findByTestId("listing-item")).toBeTruthy();
+  });
+
+  it("scrolls Downloaded to a skin just installed, with every fighter's listed", async () => {
+    const wide = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(900);
+    const tall = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(500);
+    try {
+      const many = Array.from({ length: 60 }, (_, i) =>
+        skin({ sha256: `${i}`.padStart(64, "1"), name: `Skin ${i}`, addedAt: i }),
+      );
+      const gold = skin({ sha256: "c".repeat(64), name: "Gold Link", kind: 2 });
+      skins.library.mockResolvedValue({ skins: many, folder: "" });
+      useSkinsView.setState({ ownKind: 0, ownSearch: "skin", kind: 0 });
+      render(<SkinsPage />);
+      const entry = await screen.findByTestId("listing-item");
+      skins.library.mockResolvedValue({ skins: [...many, gold], folder: "" });
+      fireEvent.click(within(entry).getByRole("button", { name: "Install" }));
+      await waitFor(() => expect(useSkinsView.getState().reveal).toBe(gold.sha256));
+      // Install keeps its own filter.
+      expect(useSkinsView.getState()).toMatchObject({ view: "install", kind: 0, ownKind: null, ownSearch: "" });
+      fireEvent.click(screen.getByTestId("skins-view-downloaded"));
+      await waitFor(() => expect(useSkinsView.getState().reveal).toBeNull());
+      const list = items()[0].parentElement!.parentElement!.parentElement!;
+      expect(list.scrollTop).toBeGreaterThan(1000);
+      fireEvent.scroll(list);
+      expect(screen.getByText("Gold Link")).toBeTruthy();
+    } finally {
+      wide.mockRestore();
+      tall.mockRestore();
+    }
   });
 
   it("groups the player's skins by fighter, and finds one by its name", async () => {
@@ -505,12 +599,28 @@ describe("SkinsPage", () => {
     await waitFor(() => expect(skins.preview).toHaveBeenCalled());
     fireEvent.click(page.getByTestId("skin-stc-edit"));
     fireEvent.click(screen.getByText("Auto generate"));
-    expect(skins.makePictures).toHaveBeenLastCalledWith([{ sha256: METAL.sha256, kinds: ["stc"] }]);
+    expect(skins.makePictures).toHaveBeenLastCalledWith([{ sha256: METAL.sha256, kinds: ["stc"] }], false);
     await waitFor(() => expect(skins.stopPreview).toHaveBeenCalled());
     expect(page.getByTestId("skin-stc-making")).toBeTruthy();
     fireEvent.click(page.getByText("Generate missing art"));
-    expect(skins.makePictures).toHaveBeenLastCalledWith([{ sha256: METAL.sha256, kinds: ["csp", "bp"] }]);
+    expect(skins.makePictures).toHaveBeenLastCalledWith([{ sha256: METAL.sha256, kinds: ["csp", "bp"] }], false);
     expect(page.queryByText("Generate missing art")).toBeNull();
+
+    // All cancelled: they can be made again.
+    fireEvent.click(page.getByTestId("skin-generate-cancel"));
+    expect(skins.cancelPictures).toHaveBeenLastCalledWith([{ sha256: METAL.sha256, kinds: ["stc", "csp", "bp"] }]);
+    expect(page.queryByTestId("skin-stc-making")).toBeNull();
+    // (Told of one that was just being made: no error.)
+    await act(async () => madeHandler?.(METAL.sha256, false));
+    expect(screen.queryByText("Something went wrong.")).toBeNull();
+    fireEvent.click(page.getByText("Generate missing art"));
+    expect(skins.makePictures).toHaveBeenLastCalledWith([{ sha256: METAL.sha256, kinds: ["csp", "bp", "stc"] }], false);
+    // One cancelled: the others are still made.
+    fireEvent.click(page.getByTestId("skin-stc-making"));
+    expect(skins.cancelPictures).toHaveBeenLastCalledWith([{ sha256: METAL.sha256, kinds: ["stc"] }]);
+    expect(page.queryByTestId("skin-stc-making")).toBeNull();
+    fireEvent.click(page.getByText("Generate missing art"));
+    expect(skins.makePictures).toHaveBeenLastCalledWith([{ sha256: METAL.sha256, kinds: ["stc"] }], false);
     const asked = skins.skinPictures.mock.calls.length;
     await act(async () => madeHandler?.(METAL.sha256, true));
     expect(page.queryByTestId("skin-stc-making")).toBeNull();
@@ -531,11 +641,13 @@ describe("SkinsPage", () => {
     await waitFor(() => expect(items()).toHaveLength(4));
     fireEvent.click(screen.getByTestId("skins-generate"));
     // (The odd one can't be shown by the game.)
-    expect(skins.makePictures).toHaveBeenCalledWith([
-      { sha256: METAL.sha256, kinds: ["csp", "bp", "stc"] },
-      { sha256: "f".repeat(64), kinds: ["bp", "stc"] },
-    ]);
-    expect(screen.getByTestId<HTMLButtonElement>("skins-generate").disabled).toBe(true);
+    expect(skins.makePictures).toHaveBeenCalledWith(
+      [
+        { sha256: METAL.sha256, kinds: ["csp", "bp", "stc"] },
+        { sha256: "f".repeat(64), kinds: ["bp", "stc"] },
+      ],
+      false,
+    );
     // Its ring turns while the game starts, then fills with each skin made.
     const filled = () =>
       Array.from(screen.getByTestId("skins-generate").querySelectorAll('[role="progressbar"]'))
@@ -550,7 +662,88 @@ describe("SkinsPage", () => {
     await act(async () => madeHandler?.(METAL.sha256, false));
     expect(filled()).toBeUndefined();
     expect(screen.getByText("Something went wrong.")).toBeTruthy();
-    expect(screen.getByTestId<HTMLButtonElement>("skins-generate").disabled).toBe(false);
+
+    // Cancelled: the button is what it was, and no skin has a spinner.
+    fireEvent.click(screen.getByRole("button", { name: "Generate missing art" }));
+    fireEvent.click(
+      within(screen.getByTestId("skins-generate").parentElement!).getByRole("button", { name: "Cancel" }),
+    );
+    expect(skins.cancelPictures).toHaveBeenLastCalledWith(skins.makePictures.mock.lastCall?.[0]);
+    expect(filled()).toBeUndefined();
+    expect(screen.queryByTestId("skin-stc-making")).toBeNull();
+    expect(screen.getByRole("button", { name: "Generate missing art" })).toBeTruthy();
+  });
+
+  it("answers a click with a tick when no art is missing", async () => {
+    skins.library.mockImplementation(async () => ({
+      skins: [skin({ hasCsp: true, hasStc: true, hasBp: true })],
+      folder: "C:/u/skins/library",
+    }));
+    library();
+    await waitFor(() => expect(items()).toHaveLength(1));
+    expect(screen.queryByTestId("skins-generate-none")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Generate missing art" }));
+    expect(screen.getByTestId("skins-generate-none")).toBeTruthy();
+    expect(skins.makePictures).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByTestId("skins-generate-none")).toBeNull(), { timeout: 3000 });
+  });
+
+  it("makes missing art by itself with Auto on, once for each skin", async () => {
+    const half = skin({ sha256: "f".repeat(64), name: "Half", hasCsp: true });
+    const late = skin({ sha256: "e".repeat(64), name: "Late" });
+    let lib = [METAL, ODD, half];
+    skins.library.mockImplementation(async () => ({
+      skins: lib,
+      folder: "C:/u/skins/library",
+    }));
+    const all = ["csp", "bp", "stc"];
+    const auto = () => within(screen.getByTestId("skins-generate-auto")).getByRole("checkbox");
+    localStorage.removeItem("skins-auto-art");
+    library();
+    await waitFor(() => expect(items()).toHaveLength(3));
+
+    // On at first: those of the whole library.
+    expect((auto() as HTMLInputElement).checked).toBe(true);
+    expect(skins.makePictures.mock.calls).toEqual([
+      [
+        [
+          { sha256: METAL.sha256, kinds: all },
+          { sha256: half.sha256, kinds: ["bp", "stc"] },
+        ],
+        true,
+      ],
+    ]);
+    // One made, and one the game could not: neither is asked for again, and nothing pops up.
+    lib = [METAL, ODD, { ...half, hasBp: true, hasStc: true }];
+    await act(async () => madeHandler?.(half.sha256, true));
+    await act(async () => madeHandler?.(METAL.sha256, false));
+    expect(screen.queryByText("Something went wrong.")).toBeNull();
+    expect(skins.makePictures.mock.calls.slice(1)).toEqual([]);
+    // (The button still makes it.)
+    expect((screen.getByTestId("skins-generate") as HTMLButtonElement).disabled).toBe(false);
+
+    // Then one brought in, also when the page is opened again.
+    cleanup();
+    lib = [...lib, late];
+    library();
+    await waitFor(() =>
+      expect(skins.makePictures.mock.calls.slice(1)).toEqual([[[{ sha256: late.sha256, kinds: all }], true]]),
+    );
+    // Cancelled: it is left alone.
+    const bar = () => within(screen.getByTestId("skins-generate").parentElement!);
+    fireEvent.click(await waitFor(() => bar().getByRole("button", { name: "Cancel" })));
+    expect(skins.cancelPictures).toHaveBeenLastCalledWith([{ sha256: late.sha256, kinds: all }]);
+    expect(skins.makePictures).toHaveBeenCalledTimes(2);
+
+    // Off and on: all that is missing again. Off stops them.
+    fireEvent.click(auto());
+    expect(skins.cancelPictures).toHaveBeenCalledTimes(1);
+    fireEvent.click(auto());
+    const again = [METAL, late].map(({ sha256 }) => ({ sha256, kinds: all }));
+    expect(skins.makePictures).toHaveBeenCalledTimes(3);
+    expect(skins.makePictures).toHaveBeenLastCalledWith(again, true);
+    fireEvent.click(auto());
+    expect(skins.cancelPictures).toHaveBeenLastCalledWith(again);
   });
 
   it("shows what is in a mod, checked, before it is installed", async () => {
@@ -595,6 +788,73 @@ describe("SkinsPage", () => {
     // One of the two.
     fireEvent.click(within(costumes[1]).getByRole("button", { name: "Install" }));
     await waitFor(() => expect(skins.installListing).toHaveBeenCalledWith(LISTING.items[0], [other.sha256]));
+  });
+
+  it("copies the link to a mod's page, and says so over the button", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    skins.lookAtListing.mockImplementation(() => new Promise(() => undefined));
+    render(<SkinsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Gold Mario" }));
+    const copy = await screen.findByTestId("mod-copy");
+    fireEvent.mouseOver(copy);
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Copy");
+    fireEvent.click(copy);
+    await waitFor(() => expect(screen.getByRole("tooltip").textContent).toBe("Copied!"));
+    expect(writeText).toHaveBeenCalledWith("https://brawlonline.net/?mod=247084");
+    // It stays when the pointer leaves, then goes.
+    fireEvent.mouseLeave(copy);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(screen.getByRole("tooltip").textContent).toBe("Copied!");
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull(), { timeout: 3000 });
+    fireEvent.mouseOver(copy);
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Copy");
+  });
+
+  it("has a mod's link on an installed skin's page, and none for a skin from a file", async () => {
+    const source = { kind: "gamebanana", modId: 5, fileId: 1, page: "https://gamebanana.com/mods/5" } as const;
+    const gold = skin({ sha256: "c".repeat(64), name: "Gold Mario", source });
+    skins.library.mockImplementation(async () => ({ skins: [METAL, gold], folder: "C:/u/skins/library" }));
+    const writeText = vi.fn(async () => undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    library();
+    fireEvent.click(await screen.findByRole("button", { name: "Gold Mario" }));
+    fireEvent.click(within(screen.getByTestId("skin-details")).getByTestId("mod-copy"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://brawlonline.net/?mod=5"));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    fireEvent.click(screen.getByRole("button", { name: "Metal Mario" }));
+    expect(within(screen.getByTestId("skin-details")).queryByTestId("mod-copy")).toBeNull();
+  });
+
+  it("opens the mod a link asks for, over whatever is open", async () => {
+    const other = { ...LISTING.items[0], id: "5", name: "Paper Mario" };
+    let answer: (item: ListingItem) => void = () => undefined;
+    skins.listingItem.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    skins.lookAtListing.mockImplementation(() => new Promise(() => undefined));
+    useSkinsView.setState({ view: "downloaded", openMod: "5" });
+    render(<SkinsPage />);
+    expect(screen.getByTestId("mod-opening")).toBeTruthy();
+    await act(async () => answer(other));
+    expect(skins.listingItem).toHaveBeenCalledWith("5");
+    expect(within(screen.getByTestId("listing-details")).getByText("Paper Mario")).toBeTruthy();
+    expect(useSkinsView.getState()).toMatchObject({ tab: "characters", view: "install", openMod: null });
+
+    // The page is up already: another mod's in its place.
+    act(() => useSkinsView.getState().show({ openMod: "247084" }));
+    expect(screen.queryByTestId("listing-details")).toBeNull();
+    await act(async () => answer(LISTING.items[0]));
+    expect(within(screen.getByTestId("listing-details")).getByText("Gold Mario")).toBeTruthy();
+
+    // One that is gone, and one given up for a tab.
+    skins.listingItem.mockRejectedValueOnce(new Error("The file is gone from its host."));
+    act(() => useSkinsView.getState().show({ openMod: "9" }));
+    expect(await screen.findByText("The file is gone from its host.")).toBeTruthy();
+    expect(screen.queryByTestId("mod-opening")).toBeNull();
+    act(() => useSkinsView.getState().show({ openMod: "5" }));
+    fireEvent.click(screen.getByTestId("skins-tab-characters"));
+    await act(async () => answer(other));
+    expect(screen.queryByTestId("listing-details")).toBeNull();
+    expect(useSkinsView.getState()).toMatchObject({ tab: "characters", view: "install", openMod: null });
   });
 
   it("uninstalls an installed mod from its page, whole or one costume", async () => {
@@ -661,6 +921,31 @@ describe("SkinsPage", () => {
     expect(within(page).getByRole<HTMLButtonElement>("button", { name: "Install" }).disabled).toBe(false);
   });
 
+  it("cancels an install with a click on its progress", async () => {
+    let done: (r: ImportResult | null) => void = () => undefined;
+    skins.installListing.mockImplementation(() => new Promise((resolve) => (done = resolve)));
+    render(<SkinsPage />);
+    const entry = await screen.findByTestId("listing-item");
+    fireEvent.click(within(entry).getByRole("button", { name: "Install" }));
+    act(() => progressHandler!("gamebanana", "247084", 0.42));
+    const button = within(entry).getByRole("button", { name: "Cancel" });
+    // The pointer that pressed Install still sees the number; a double click there installs.
+    expect(button.className).not.toMatch(/cancellable/);
+    fireEvent.click(button, { detail: 2 });
+    expect(skins.cancelListing).not.toHaveBeenCalled();
+    fireEvent.pointerLeave(button);
+    expect(button.className).toMatch(/cancellable/);
+    fireEvent.click(button, { detail: 1 });
+    expect(skins.cancelListing).toHaveBeenCalledWith(LISTING.items[0]);
+    // It can be installed again, and nothing is said to be wrong.
+    await act(async () => {
+      progressHandler!("gamebanana", "247084", null);
+      done(null);
+    });
+    expect(within(entry).getByRole<HTMLButtonElement>("button", { name: "Install" }).disabled).toBe(false);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("says in plain words why a mod can't be installed", async () => {
     skins.lookAtListing.mockRejectedValueOnce(
       new Error("Error invoking remote method 'skins_listingLook': Error: The file is gone from its host."),
@@ -695,7 +980,7 @@ describe("SkinsPage", () => {
       checked,
     });
     const pages = (...all: ListingItem[][]) =>
-      skins.listing.mockImplementation(async (_k: number | null, _q: string, page: number) => ({
+      skins.listing.mockImplementation(async (_q: ListingQuery, page: number) => ({
         items: all[page - 1],
         more: page < all.length,
         checked: true,
@@ -725,11 +1010,63 @@ describe("SkinsPage", () => {
       expect((screen.getByTestId("skins-verified") as HTMLButtonElement).disabled).toBe(true);
     });
 
+    it("hides what is installed, except what was installed from the list, and mature mods", async () => {
+      const own = (modId: number) =>
+        skin({
+          sha256: String(modId).repeat(64),
+          name: `Mod ${modId}`,
+          source: { kind: "gamebanana", modId, fileId: 1, page: "" },
+        });
+      skins.library.mockImplementation(async () => ({ skins: [own(1)], folder: "C:/x" }));
+      pages([mod(1, "verified"), { ...mod(2, "verified"), mature: true }], [mod(3, "verified"), mod(4, "offline")]);
+      open();
+      await waitFor(() => expect(names()).toEqual(["Mod 1", "Mod 2", "Mod 3"]));
+      fireEvent.click(screen.getByTestId("skins-filters"));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Hide installed" }));
+      expect(names()).toEqual(["Mod 2", "Mod 3"]);
+      fireEvent.click(screen.getByRole("checkbox", { name: "Hide mature" }));
+      expect(names()).toEqual(["Mod 3"]);
+      expect(screen.getByTestId("skins-filters-count").textContent).toBe("2");
+      // Installed from here: it stays, with its switch.
+      skins.library.mockImplementation(async () => ({ skins: [own(1), own(3)], folder: "C:/x" }));
+      skins.installListing.mockImplementation(async () => ({ added: [own(3)], refused: [] }));
+      fireEvent.click(within(screen.getByTestId("listing-item")).getByText("Install"));
+      await within(screen.getByTestId("listing-item")).findByText("Installed");
+      expect(names()).toEqual(["Mod 3"]);
+      fireEvent.click(screen.getByTestId("skins-filters-clear"));
+      expect(names()).toEqual(["Mod 1", "Mod 2", "Mod 3"]);
+      expect(screen.queryByTestId("skins-filters-count")).toBeNull();
+    });
+
     it("has no filter without a list of checked mods", async () => {
       open();
       await waitFor(() => expect(screen.getAllByTestId("listing-item")).toHaveLength(1));
       expect(screen.queryByTestId("skins-verified")).toBeNull();
     });
+  });
+
+  it("says a skin that came is on from the next start", async () => {
+    library();
+    await waitFor(() => expect(items()).toHaveLength(2));
+    const [gold, red] = ["e", "f"].map((c) => skin({ sha256: c.repeat(64), name: `Came ${c}`, enabled: c === "e" }));
+    skins.importLink.mockResolvedValueOnce({
+      added: [gold, red],
+      refused: [],
+      packs: 0,
+      songs: [],
+      refusedSongs: [],
+      stages: [],
+    });
+    skins.library.mockResolvedValue({ skins: [METAL, ODD, gold, red], folder: "C:/x" });
+    fireEvent.click(screen.getByTestId("skins-link"));
+    fireEvent.change(await screen.findByTestId("skins-link-input"), { target: { value: "https://x.example/a.zip" } });
+    fireEvent.click(screen.getByRole("button", { name: "Install" }));
+    await waitFor(() => expect(items()).toHaveLength(4));
+    expect(screen.getAllByTestId("skin-next-start")).toHaveLength(1);
+    // Off again: the game never had it.
+    skins.enableSkin.mockResolvedValue({ skins: [METAL, ODD, { ...gold, enabled: false }, red], folder: "C:/x" });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Came e", hidden: true }));
+    await waitFor(() => expect(screen.queryByTestId("skin-next-start")).toBeNull());
   });
 
   it("clears out the skins that are off, and the cache", async () => {
@@ -759,14 +1096,16 @@ describe("SkinsPage", () => {
       target: { value: " https://gamebanana.com/mods/1 " },
     });
     fireEvent.submit(input.closest("form")!);
-    await waitFor(() => expect(skins.importLink).toHaveBeenCalledWith("https://gamebanana.com/mods/1", "pplus", false));
+    await waitFor(() =>
+      expect(skins.importLink).toHaveBeenCalledWith("https://gamebanana.com/mods/1", "pplus", "skins"),
+    );
   });
 
   it("says why an import added nothing", async () => {
     library();
     const input = screen.getByTestId("skins-import-input") as HTMLInputElement;
     fireEvent.change(input, { target: { files: [new File(["x"], "readme.zip")] } });
-    await waitFor(() => expect(skins.importFiles).toHaveBeenCalledWith(["C:/skins/readme.zip"], "pplus", false));
+    await waitFor(() => expect(skins.importFiles).toHaveBeenCalledWith(["C:/skins/readme.zip"], "pplus", "skins"));
     expect(await screen.findByText("No costume of a fighter found.")).toBeTruthy();
   });
 
@@ -783,25 +1122,48 @@ describe("SkinsPage", () => {
 
     // Textures only: the Textures tab, its list read again.
     showOpenDialog.mockResolvedValue({ canceled: false, filePaths: ["C:/mods/HUD"] });
-    skins.importFiles.mockResolvedValueOnce({ added: [], refused: [], packs: 1, songs: [], refusedSongs: [] });
+    skins.importFiles.mockResolvedValueOnce({
+      added: [],
+      refused: [],
+      packs: 1,
+      songs: [],
+      refusedSongs: [],
+      stages: [],
+    });
     folder();
-    await waitFor(() => expect(skins.importFiles).toHaveBeenCalledWith(["C:/mods/HUD"], "pplus", false));
+    await waitFor(() => expect(skins.importFiles).toHaveBeenCalledWith(["C:/mods/HUD"], "pplus", "skins"));
     expect(await screen.findByTestId("texture-packs")).toBeTruthy();
 
     // From there, for the game picked: a costume, in Downloaded.
     fireEvent.change(await screen.findByTestId("texture-build"), { target: { value: "cobalt-x" } });
-    skins.importFiles.mockResolvedValueOnce({ added: [METAL], refused: [], packs: 0, songs: [], refusedSongs: [] });
+    skins.importFiles.mockResolvedValueOnce({
+      added: [METAL],
+      refused: [],
+      packs: 0,
+      songs: [],
+      refusedSongs: [],
+      stages: [],
+    });
     await waitFor(() => expect(screen.getByTestId<HTMLButtonElement>("skins-import").disabled).toBe(false));
     folder();
-    await waitFor(() => expect(skins.importFiles).toHaveBeenLastCalledWith(["C:/mods/HUD"], "cobalt-x", false));
-    await waitFor(() => expect(useSkinsView.getState()).toMatchObject({ tab: "downloaded", kind: METAL.kind }));
+    await waitFor(() => expect(skins.importFiles).toHaveBeenLastCalledWith(["C:/mods/HUD"], "cobalt-x", "skins"));
+    await waitFor(() =>
+      expect(useSkinsView.getState()).toMatchObject({ tab: "characters", view: "downloaded", ownKind: null }),
+    );
   });
 
   it("takes songs too: the Music tab shows them", async () => {
     (window as any).launcher.music = fixtureApi(fixtureState());
     render(<SkinsPage />);
     const file = new File([], "a.mp3");
-    const songs = { added: [], refused: [], packs: 0, songs: [HIP_SHOP], refusedSongs: ["b: This BRSTM is damaged."] };
+    const songs = {
+      added: [],
+      refused: [],
+      packs: 0,
+      songs: [HIP_SHOP],
+      refusedSongs: ["b: This BRSTM is damaged."],
+      stages: [],
+    };
     skins.importFiles.mockResolvedValueOnce(songs);
     fireEvent.drop(screen.getByTestId("skins-page"), { dataTransfer: { types: ["Files"], files: [file] } });
     expect(await screen.findByTestId("music-song-page")).toBeTruthy();
@@ -810,7 +1172,7 @@ describe("SkinsPage", () => {
     // From there songs come first of what is brought in.
     skins.importFiles.mockResolvedValueOnce({ ...songs, songs: [], refusedSongs: [], added: [METAL] });
     fireEvent.drop(screen.getByTestId("skins-page"), { dataTransfer: { types: ["Files"], files: [file] } });
-    await waitFor(() => expect(skins.importFiles).toHaveBeenLastCalledWith(["C:/skins/a.mp3"], "pplus", true));
-    await waitFor(() => expect(useSkinsView.getState().tab).toBe("downloaded"));
+    await waitFor(() => expect(skins.importFiles).toHaveBeenLastCalledWith(["C:/skins/a.mp3"], "pplus", "music"));
+    await waitFor(() => expect(useSkinsView.getState()).toMatchObject({ tab: "characters", view: "downloaded" }));
   });
 });
