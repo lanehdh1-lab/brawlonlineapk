@@ -911,6 +911,27 @@ describe("SpectateView", () => {
     expect(flags).toEqual(["Japan"]);
   });
 
+  it("shows each player's rank before their name, and nothing for one without a rank (bug report #1044)", () => {
+    const ranked: LiveGameEntry = {
+      ...games[0],
+      players: [
+        { ...games[0].players[0], rank: { tier: "diamond", division: 2 } },
+        { ...games[0].players[1], rank: null },
+      ],
+    };
+    const shown = (entry: LiveGameEntry) => {
+      const { container, unmount } = view({ kind: "ready", games: [entry] });
+      const parts = container.querySelectorAll<HTMLElement>(
+        '[data-testid="live-players"] [data-tier], [data-testid="live-players"] [class*=name]',
+      );
+      const result = Array.from(parts).map((e) => e.dataset.tier ?? e.textContent);
+      unmount();
+      return result;
+    };
+    expect(shown(ranked)).toEqual(["diamond", "ann", "bob"]);
+    expect(shown(games[0])).toEqual(["ann", "bob"]);
+  });
+
   it("counts the game's time and the set's score", () => {
     expect(gameClock("2026-10-14T02:05:55Z", NOW)).toBe("4:05");
     expect(gameClock("2026-10-14T02:15:00Z", NOW)).toBe("0:00");
