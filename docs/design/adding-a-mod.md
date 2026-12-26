@@ -54,6 +54,8 @@ Legend: **[bug]** = a player or a test met it, with the commit or bug number tha
 - [ ] `bannedCharacters`. See section 4.
 - [ ] Hazards: do its stages read P+'s hazard switch? If not, `layout.hazards: [1]` and rules with
       hazards on. **[bug]** REX, R+ and vBrawl showed a switch that did nothing (`c4cd2b1ff`).
+- [ ] No hazard switch, and a Ranked stage that transforms? **[bug]** Minus's Pokémon Stadium 2 (#1049):
+      `hazardStages` in the queue's rules, and the plugin stops the stage itself (`freezeStadium`).
 - [ ] Auto L-cancel: does the mod have it, and is it on by default? **[bug]** Cobalt's matches had it on and
       its waiting room off (`8ce053023`); Combo Mode and vBrawl do not have it at all and showed the
       line anyway (`16e0b6ffa`).
@@ -115,6 +117,8 @@ Look at every one of these with a screenshot, in 4:3 and 16:9. Nearly all are nu
       `test_ranked_sss_portraits.py::test_ranked_stage_select_rank_badges`, both players ranked.
 - [ ] The (X) STRIKE hint (`sssHint`) if the mod has no legend of its own.
 - [ ] Strikes are drawn, the legal page is right, no player strip over it.
+- [ ] A set shows its stages on one page. **[bug]** Minus kept its own pages, with Pokémon Stadium 2 on the
+      second (#1049). `test_ranked_sss_page.py`; REX's older design still keeps its pages.
 - [ ] The room's stage switch: P+'s page or Brawl's own? They order the tiles differently and have other
       texts. **[bug]** On Minus (Brawl's own) the marks went on the wrong stages.
 - [ ] Holding START as the stage select opens does not pick a random stage. **[bug]** Minus's opens fast
