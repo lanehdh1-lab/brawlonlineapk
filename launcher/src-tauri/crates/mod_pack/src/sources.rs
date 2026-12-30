@@ -8,7 +8,7 @@
 //! - Any other link to a file (`.zip`, `.rar`, `.7z`, `.pac`, `.pcs`) is fetched as it is; anything
 //!   else is only opened in the browser.
 
-use ppo_common::fetch_error::{fetch_error_message, JsError};
+use ppo_common::fetch_error::fetch_error_message;
 use ppo_common::node_fetch::NodeFetch;
 use ppo_core::Scope;
 use serde::{Deserialize, Serialize};
@@ -147,6 +147,7 @@ pub fn file_in_page(page: &str) -> Option<String> {
 
 /// What a fetch got.
 pub struct Fetched {
+    pub status: u16,
     pub bytes: Vec<u8>,
     /// The file's name: the answer's `content-disposition`, else the last part of the final address.
     pub name: String,
@@ -188,6 +189,12 @@ fn percent_decode(s: &str) -> String {
 /// How long a host may send nothing. (A download of GameBanana's that stopped halfway waited for ever.)
 const STALL: Duration = Duration::from_secs(30);
 
+/// How long a mod's file may send nothing before it is asked for again from where it stopped, and how often it is asked
+/// for in all. GameBanana's downloads go silent for good while a new one of the same file comes at once (bug report
+/// #1152); the first byte of a file nobody fetched lately has taken 12 s.
+const FILE_STALL: Duration = Duration::from_secs(15);
+const FILE_ASKS: u32 = 4;
+
 const GONE: &str = "The file is gone from its host.";
 
 /// Told how a download goes: the bytes here, and of how many (0: the host doesn't say).
@@ -195,52 +202,118 @@ pub type OnBytes = std::sync::Arc<dyn Fn(u64, u64) + Send + Sync>;
 
 /// GET `url` (redirects followed), at most `max` bytes.
 pub async fn get(url: &str, max: u64) -> Result<Fetched, String> {
-    get_within(url, max, STALL, None).await
+    get_within(url, max, STALL, 1, None).await
 }
 
-/// [`get`], telling `on_bytes` how it goes.
-pub async fn get_telling(url: &str, max: u64, on_bytes: Option<&OnBytes>) -> Result<Fetched, String> {
-    get_within(url, max, STALL, on_bytes).await
-}
-
-async fn get_within(url: &str, max: u64, stall: Duration, on_bytes: Option<&OnBytes>) -> Result<Fetched, String> {
-    let headers = vec![("user-agent".to_owned(), "Mozilla/5.0 (compatible; BrawlOnline)".to_owned())];
-    let host = host_and_path(url).map(|(h, _)| h).unwrap_or_default();
-    let gone_quiet = || format!("{host} stopped answering");
-    // (The page says only that; the log says why.)
-    let silent = |_| {
-        LOG.warn(format!("{host}: nothing for {} s", stall.as_secs()));
-        gone_quiet()
-    };
-    let failed = |err: JsError| {
-        LOG.warn(format!("{host}: {}", fetch_error_message(&err)));
-        gone_quiet()
-    };
-    let answer = tokio::time::timeout(stall, NodeFetch.get_with(url, headers)).await.map_err(silent)?.map_err(failed)?;
-    if matches!(answer.status, 404 | 410) {
+/// [`get`] of a mod's file, telling `on_bytes` how it goes. A host that answers with a page has no such file (any more):
+/// GameBanana sends one who asks for a file its author replaced on to the mod's page, Dropbox and Google Drive say so.
+pub async fn get_file(url: &str, max: u64, on_bytes: Option<&OnBytes>) -> Result<Fetched, String> {
+    let got = get_within(url, max, FILE_STALL, FILE_ASKS, on_bytes).await?;
+    if is_page(&got.bytes) {
+        LOG.warn(format!("{url}: a page in place of the file"));
         return Err(GONE.into());
     }
-    if !answer.ok() {
-        return Err(format!("{host} answered {}", answer.status));
+    if got.bytes.is_empty() {
+        LOG.warn(format!("{url}: {} with nothing in it", got.status));
+        return Err(format!("{} stopped answering", host_and_path(url).map(|(h, _)| h).unwrap_or_default()));
     }
-    let total = answer.header("content-length").and_then(|l| l.parse::<u64>().ok()).unwrap_or(0);
-    if total > max {
-        return Err("The file is too large.".into());
-    }
-    let name = name_of(answer.header("content-disposition").as_deref(), if answer.url.is_empty() { url } else { &answer.url });
-    let mut bytes = Vec::new();
-    if let Some(mut body) = answer.body {
-        while let Some(chunk) = tokio::time::timeout(stall, body.chunk()).await.map_err(silent)?.map_err(failed)? {
-            bytes.extend_from_slice(&chunk);
-            if bytes.len() as u64 > max {
+    Ok(got)
+}
+
+/// GET `url`, asked for `asks` times at most: again, from the byte it stopped at, when nothing comes for `stall` or the
+/// download breaks off. (A host that can't be reached at all isn't asked again.)
+async fn get_within(url: &str, max: u64, stall: Duration, asks: u32, on_bytes: Option<&OnBytes>) -> Result<Fetched, String> {
+    let host = host_and_path(url).map(|(h, _)| h).unwrap_or_default();
+    // (The page says only that; the log says why.)
+    let gone_quiet = |here: usize, why: String| {
+        LOG.warn(format!("{host}: {why} ({here} bytes here)"));
+        format!("{host} stopped answering")
+    };
+    let silence = || format!("nothing for {} s", stall.as_secs());
+    let mut got = Fetched { status: 0, bytes: Vec::new(), name: String::new() };
+    let mut total = 0;
+    let mut quiet = String::new();
+    for _ in 0..asks {
+        let here = got.bytes.len();
+        let mut headers = vec![("user-agent".to_owned(), "Mozilla/5.0 (compatible; BrawlOnline)".to_owned())];
+        if here > 0 {
+            headers.push(("range".to_owned(), format!("bytes={here}-")));
+        }
+        let answer = match tokio::time::timeout(stall, NodeFetch.get_with(url, headers)).await {
+            Ok(answer) => answer.map_err(|e| gone_quiet(here, fetch_error_message(&e)))?,
+            Err(_) => {
+                quiet = gone_quiet(here, silence());
+                continue;
+            }
+        };
+        if matches!(answer.status, 404 | 410) {
+            return Err(GONE.into());
+        }
+        if !answer.ok() {
+            return Err(format!("{host} answered {}", answer.status));
+        }
+        // The rest of the same file, else all of it again.
+        let range = answer.header("content-range").unwrap_or_default();
+        let goes_on = here > 0 && answer.status == 206 && range.starts_with(&format!("bytes {here}-")) && range.ends_with(&format!("/{total}"));
+        if !goes_on {
+            got.bytes.clear();
+            if answer.status == 206 {
+                quiet = gone_quiet(here, format!("another part than asked for: {range}"));
+                continue;
+            }
+            total = answer.header("content-length").and_then(|l| l.parse::<u64>().ok()).unwrap_or(0);
+            if total > max {
                 return Err("The file is too large.".into());
             }
-            if let Some(tell) = on_bytes {
-                tell(bytes.len() as u64, total);
-            }
+            got.status = answer.status;
+            got.name = name_of(answer.header("content-disposition").as_deref(), if answer.url.is_empty() { url } else { &answer.url });
         }
+        let Some(mut body) = answer.body else { return Ok(got) };
+        quiet = loop {
+            let why = match tokio::time::timeout(stall, body.chunk()).await {
+                Ok(Ok(Some(chunk))) => {
+                    got.bytes.extend_from_slice(&chunk);
+                    if got.bytes.len() as u64 > max {
+                        return Err("The file is too large.".into());
+                    }
+                    if let Some(tell) = on_bytes {
+                        tell(got.bytes.len() as u64, total);
+                    }
+                    continue;
+                }
+                Ok(Ok(None)) => return Ok(got),
+                Ok(Err(e)) => fetch_error_message(&e),
+                Err(_) => silence(),
+            };
+            break gone_quiet(got.bytes.len(), why);
+        };
     }
-    Ok(Fetched { bytes, name })
+    Err(quiet)
+}
+
+/// The waits before [`get_json`] asks again.
+const AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
+
+/// [`get`] of an API's answer. One that is no JSON is asked for again: GameBanana has answered requests that succeeded
+/// with nothing in them for half a minute (bug report #1147).
+pub async fn get_json(url: &str, max: u64) -> Result<serde_json::Value, String> {
+    get_json_within(url, max, &AGAIN).await
+}
+
+async fn get_json_within(url: &str, max: u64, again: &[Duration]) -> Result<serde_json::Value, String> {
+    let host = host_and_path(url).map(|(h, _)| h).unwrap_or_default();
+    let mut waits = again.iter();
+    loop {
+        let got = get(url, max).await?;
+        let err = match serde_json::from_slice(&got.bytes) {
+            Ok(json) => return Ok(json),
+            Err(err) => err,
+        };
+        let start: String = String::from_utf8_lossy(&got.bytes[..got.bytes.len().min(80)]).escape_debug().collect();
+        LOG.warn(format!("{host}: {} with {} bytes that are no JSON ({err}): {start}", got.status, got.bytes.len()));
+        let Some(wait) = waits.next() else { return Err(format!("{host} stopped answering")) };
+        tokio::time::sleep(*wait).await;
+    }
 }
 
 /// Fetches the file a download link stands for (a MediaFire page read for its file first).
@@ -253,12 +326,7 @@ pub async fn fetch_link(url: &str) -> Result<Fetched, String> {
         }
         Resolve::Browser => return Err("This link only opens in a browser.".into()),
     };
-    let got = get(&file, MAX_DOWNLOAD).await?;
-    // (Dropbox and Google Drive answer 200 with a page that says so.)
-    if is_page(&got.bytes) {
-        return Err(GONE.into());
-    }
-    Ok(got)
+    get_file(&file, MAX_DOWNLOAD, None).await
 }
 
 /// `bytes` are a web page, not a file.
@@ -290,10 +358,58 @@ mod tests {
         let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let t = told.clone();
         let on_bytes: OnBytes = std::sync::Arc::new(move |here, of| t.lock().unwrap().push((here, of)));
-        let got = get_within(&url, 1000, Duration::from_millis(300), Some(&on_bytes)).await;
+        let got = get_within(&url, 1000, Duration::from_millis(300), 1, Some(&on_bytes)).await;
         assert!(got.as_ref().err().is_some_and(|e| e.ends_with("stopped answering")), "{:?}", got.err());
         assert_eq!(*told.lock().unwrap(), [(4, 100)]);
         host.abort();
+    }
+
+    /// A host whose address sends one on to the file, which stops after four bytes unless a part is asked for. `rest`: its
+    /// answer to that. Tells what was asked for.
+    async fn host_that_stops(rest: &'static str) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/dl/5", server.local_addr().unwrap());
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        tokio::spawn(async move {
+            let mut open = Vec::new();
+            while let Ok((mut c, _)) = server.accept().await {
+                let mut b = [0; 2048];
+                let n = c.read(&mut b).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&b[..n]).to_lowercase();
+                let range = request.lines().find_map(|l| l.strip_prefix("range: ")).unwrap_or("all").to_owned();
+                let answer = if request.starts_with("get /dl/") {
+                    "HTTP/1.1 302 Found\r\nconnection: close\r\nlocation: /mario.zip\r\ncontent-length: 0\r\n\r\n"
+                } else {
+                    let first = range == "all" && log.lock().unwrap().is_empty();
+                    log.lock().unwrap().push(range);
+                    if first { "HTTP/1.1 200 OK\r\ncontent-length: 8\r\n\r\nPK12" } else { rest }
+                };
+                c.write_all(answer.as_bytes()).await.unwrap();
+                open.push(c);
+            }
+        });
+        (url, asked)
+    }
+
+    #[tokio::test]
+    async fn a_file_that_stops_goes_on_from_there() {
+        let stall = Duration::from_millis(300);
+        let part = "HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 4-7/8\r\ncontent-length: 4\r\n\r\n3456";
+        let (url, asked) = host_that_stops(part).await;
+        let got = get_within(&url, 1000, stall, 2, None).await.unwrap();
+        assert_eq!((got.status, got.bytes.as_slice(), got.name.as_str()), (200, &b"PK123456"[..], "mario.zip"));
+        assert_eq!(*asked.lock().unwrap(), ["all", "bytes=4-"]);
+
+        // A host that knows no parts sends all of it.
+        let (url, _) = host_that_stops("HTTP/1.1 200 OK\r\ncontent-length: 8\r\n\r\nPK123456").await;
+        assert_eq!(get_within(&url, 1000, stall, 2, None).await.unwrap().bytes, b"PK123456");
+
+        // Another file by now: from the start.
+        let (url, asked) = host_that_stops("HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 4-8/9\r\ncontent-length: 5\r\n\r\nother").await;
+        assert!(get_within(&url, 1000, stall, 3, None).await.is_err());
+        assert_eq!(*asked.lock().unwrap(), ["all", "bytes=4-", "all"]);
     }
 
     /// A host that gives each of `answers` once, in turn.
@@ -316,9 +432,25 @@ mod tests {
     #[tokio::test]
     async fn a_page_in_place_of_the_file_is_no_file() {
         let page = b"\n<!DOCTYPE html><html>Gone</html>".to_vec();
-        let link = format!("{}/a.zip", host_of(vec![page, b"PK file".to_vec()]).await);
+        let link = format!("{}/a.zip", host_of(vec![page.clone(), page, b"PK file".to_vec()]).await);
+        assert_eq!(get_file(&link, 1000, None).await.err().as_deref(), Some(GONE));
         assert_eq!(fetch_link(&link).await.err().as_deref(), Some(GONE));
         assert_eq!(fetch_link(&link).await.unwrap().bytes, b"PK file");
+    }
+
+    #[tokio::test]
+    async fn an_empty_answer_is_no_file() {
+        let link = format!("{}/a.zip", host_of(vec![vec![]]).await);
+        assert!(get_file(&link, 1000, None).await.err().is_some_and(|e| e.ends_with("stopped answering")));
+    }
+
+    #[tokio::test]
+    async fn an_answer_with_nothing_in_it_is_asked_for_again() {
+        let again = [Duration::from_millis(1); 2];
+        let url = format!("{}/Mod/1", host_of(vec![vec![], b"<html>".to_vec(), b"{\"_idRow\":1}".to_vec()]).await);
+        assert_eq!(get_json_within(&url, 1000, &again).await, Ok(serde_json::json!({ "_idRow": 1 })));
+        let url = format!("{}/Mod/1", host_of(vec![vec![]; 3]).await);
+        assert!(get_json_within(&url, 1000, &again).await.is_err_and(|e| e.ends_with("stopped answering")));
     }
 
     #[test]

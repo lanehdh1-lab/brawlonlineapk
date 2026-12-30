@@ -62,6 +62,11 @@ pub const NO_REQUEST: &str = "No search received. Try again.";
 /// (2026-10-29, with Ranked's ping cap lowered to 150 ms).
 pub const NO_OPPONENT: &str = "No opponent in range\nTry making a room";
 
+/// A Wii's sign-in screen (`crate::wii_signin`) that stayed open for half an hour.
+pub const CODE_RAN_OUT: &str = "The code ran out.";
+/// A Wii that asked for too many codes.
+pub const TOO_MANY_CODES: &str = "Too many codes. Wait a moment.";
+
 /// Rooms (`docs/rooms-protocol.md`): a code that is no live room, or not a room code at all.
 pub const ROOM_NOT_FOUND: &str = "Room not found.";
 /// Rooms: every open slot is taken.
@@ -301,6 +306,11 @@ pub fn update_emissary_to(tag: Option<&str>) -> String {
     }
 }
 
+/// [`update_to`] for the PlayStation 3 port, which has no Dolphin to close.
+pub fn update_ps3_to(latest: &str) -> String {
+    format!("Update to {latest}")
+}
+
 /// A Direct ticket whose opponent did not search within its time.
 pub fn did_not_connect(code: &str) -> String {
     format!("{code} didn't connect in time.")
@@ -353,6 +363,7 @@ mod tests {
             not_available("Teams"),
             not_available("Party"),
             update_to("10.10.10"),
+            update_ps3_to("10.10.10"),
             did_not_connect("WWWW#999"),
             cannot_connect("WWWW#999"),
             netcode_differs("WWWW#999", true),

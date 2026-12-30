@@ -82,6 +82,8 @@ pub trait SettingsForMain: Send + Sync {
     fn interface_zoom(&self) -> Option<f64>;
     /// Whether `settings.isoPath` is set.
     fn iso_path_set(&self) -> bool;
+    /// "Network for online games": `a.b.c.d/prefix`, "" for Automatic.
+    fn netplay_network(&self) -> String;
     /// `String(settings.launchGameOnPlay)`.
     fn launch_game_on_play(&self) -> String;
     /// `updateSetting("pendingUpdateVersion", version)`.
@@ -183,6 +185,10 @@ pub trait AppForMain: Send + Sync {
     /// ([`crate::power_info::linux_power_line`]). Windows: the CPU's clocks and limit, the charger, battery and
     /// battery saver (`windows_power_line`). `None` elsewhere.
     fn power_state(&self) -> Option<String>;
+    /// Linux: what decides which graphics driver Dolphin gets ([`crate::drawing_info::linux_graphics_setup`]). `None` elsewhere.
+    fn graphics_setup(&self) -> Option<String> {
+        None
+    }
     fn show_save_dialog(&self, options: SaveDialogOptions) -> BoxFuture<'static, MainResult<SaveDialogResult>>;
     /// `shell.showItemInFolder(path)`.
     fn show_item_in_folder(&self, path: &str);
@@ -436,17 +442,18 @@ pub fn setup(registry: &mut Registry, events: Events, deps: MainSetup) -> Update
 
     // "Manual Port Forward": whether the port is open from the outside.
     // One at a time: a second one at once would find the port in use by the first.
-    let (network, one_at_a_time) = (deps.network.clone(), Arc::new(tokio::sync::Mutex::new(())));
+    let (network, settings, one_at_a_time) = (deps.network.clone(), deps.settings.clone(), Arc::new(tokio::sync::Mutex::new(())));
     registry.handle_wire(CHECK_MANUAL_PORT, move |raw: Value| {
         #[derive(Serialize)]
         struct Checked {
             status: ManualPortStatus,
         }
-        let (network, one_at_a_time) = (network.clone(), one_at_a_time.clone());
+        let (network, settings, one_at_a_time) = (network.clone(), settings.clone(), one_at_a_time.clone());
         async move {
             let _turn = one_at_a_time.lock().await;
             let port = ppo_common::manual_port::normalize_manual_port(&raw).port;
-            js_payload::hashed(&js_payload::of(&raw), Checked { status: check_manual_port(&network, port).await })
+            let status = check_manual_port(&network, port, &settings.netplay_network()).await;
+            js_payload::hashed(&js_payload::of(&raw), Checked { status })
         }
     });
 
@@ -597,6 +604,9 @@ pub async fn system_info(deps: &MainSetup) -> String {
     // On Linux, Wayland or X11 (bug report #626).
     if app.platform() == "linux" {
         lines.push(("Display session", describe_display_session(&|name| app.env(name), &|name| app.switch_value(name))));
+    }
+    if let Some(graphics) = app.graphics_setup() {
+        lines.push(("Graphics setup", graphics));
     }
     lines.push((
         "Displays",

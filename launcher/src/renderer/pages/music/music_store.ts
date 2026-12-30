@@ -1,3 +1,4 @@
+import { withoutIpcPrefix } from "@common/disk_space";
 import type {
   MusicArt,
   MusicChange,
@@ -49,9 +50,10 @@ export const useMusic = create<Store>(() => ({
   error: null,
 }));
 
-const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** A failed call's message as the page shows it. */
+const errorText = (e: unknown) => withoutIpcPrefix(e instanceof Error ? e.message : String(e));
 
-export const setMusicError = (error: unknown) => useMusic.setState({ error: error === null ? null : text(error) });
+export const setMusicError = (error: unknown) => useMusic.setState({ error: error === null ? null : errorText(error) });
 
 /** The changes answered so far: what was read before one is older than its answer. */
 let changed = 0;
@@ -129,6 +131,7 @@ export const undoMusic = () => {
 export const withSongs = async <T>(run: () => Promise<T>): Promise<T | null> => {
   try {
     const got = await run();
+    changed++;
     useMusic.setState({ pending: true, error: null });
     await loadMusic();
     return got;

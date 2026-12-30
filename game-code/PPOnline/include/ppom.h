@@ -670,6 +670,8 @@ namespace PPOM {
                           // eliminated (1 = first out; ports out on the same frame share it),
                           // 0 = still in. Dolphin reads it at the game's end for the placings.
         // Rooms (Dolphin, while in a room and no match runs): the room's view of this slot.
+        // Direct, until the next game is set up: only SLOT_READY, roomChar and roomCostume of the
+        // players locked in for it (the stage select's player strip, OnlineMatch::sssRecords).
         u8 roomSlot;      // RoomSlotBits
         u8 roomTeam;      // the player's colour (TEAM_*), TEAM_NONE empty
         u8 roomChar;      // gmCharacterKind of the player's lock-in while SLOT_READY, else 0xFF
@@ -1081,12 +1083,15 @@ namespace PPOM {
         u8 looks[SESSION_PLAYERS];    // +0x0C per in-game port, the match: the skin of this machine's that
                                       // the port shows here, 0 none: two ports with the same one look the
                                       // same, whatever their costumes (online_match.cpp, colour clash)
-        u32 _reserved0;       // +0x10
+        u32 songWanted;       // +0x10 Dolphin: the song a replay's game played (songPicked, as recorded),
+                              // 0 none (training_room.cpp hkPickBgm)
         u8 offlineSlot;       // +0x14
         u8 ownSlot;           // +0x15
         u8 count;             // +0x16, entries of map
         u8 _pad;
-        u32 _reserved2[2];    // +0x18
+        u32 songPicked;       // +0x18 game: the song last drawn from a tracklist, by what it is in any
+                              // list: a card song's file name, hashed (bit 31), else its id; 0 none
+        u32 _reserved2;       // +0x1C
         SkinSlot map[SKIN_MAP];   // +0x20
         // Pictures (skins.cpp):
         u32 picsBase;         // +0x220 game: its four 64 KB picture buffers (port p's at + p * 64 KB), 0 none

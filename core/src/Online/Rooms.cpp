@@ -29,6 +29,7 @@
 #include "BrawlOnline/Engine.h"
 #include "Core/Core.h"
 #include "BrawlOnline/Online/Chat.h"
+#include "BrawlOnline/Online/ChosenAdapter.h"
 #include "BrawlOnline/Online/GameAlive.h"
 #include "BrawlOnline/Online/GameBuild.h"
 #include "BrawlOnline/Online/GameSetup.h"
@@ -68,6 +69,7 @@ constexpr auto TICK_MS = 10;
 constexpr auto CONNECT_TIMEOUT = 5s;     // ENet connect to mm
 constexpr auto HELLO_TIMEOUT = 5s;       // hello-resp
 constexpr auto BACKOFF_MAX = 30s;
+constexpr auto BACKOFF_ROOM = 2s;        // ... with a room to go back to: mm keeps the slot 60 s
 constexpr auto STABLE_ONLINE = 60s;      // online this long: the backoff starts over
 constexpr auto PENDING_TIMEOUT = 20s;    // a create/join waiting for the connection or answer
 constexpr auto ERROR_SHOWN = 5s;         // an error's time on the line while in a room
@@ -247,7 +249,7 @@ struct State
   bool harness_lock = false;
   bool harness_screen = false;  // tests: the harness's screen, not the game's
   Clock::time_point next_ready{};
-  Clock::time_point next_back{};  // a 2v2 party's room-back not answered yet
+  Clock::time_point next_back{};  // a room-back not answered yet
 
   // The launcher.
   std::optional<Launch> launch;
@@ -741,8 +743,9 @@ void OnDropped(Clock::time_point now, const std::string& why, bool count)
     s.conn_error = why;
   const int shift = std::min(s.attempts, 5);
   auto delay = std::chrono::duration_cast<Clock::duration>(1s * (1 << shift));
-  if (delay > BACKOFF_MAX)
-    delay = BACKOFF_MAX;
+  const Clock::duration most = s.view || !s.rejoin.empty() ? BACKOFF_ROOM : BACKOFF_MAX;
+  if (delay > most)
+    delay = most;
   static std::mt19937 rng{std::random_device{}()};
   delay += std::chrono::milliseconds(rng() % 1000);
   s.next_attempt = now + delay;
@@ -1399,6 +1402,7 @@ void EndGame(bool played, const std::string& error, std::optional<u8> pickers, b
     r.wins = wins;
     s.back_wins = wins;
     s.outbox.push_back(r);
+    s.next_back = Clock::now() + READY_RETRY;
   }
   if (!error.empty())
     SetError(error, shown);
@@ -1729,8 +1733,11 @@ void Thread()
           host->maximumPacketSize = 64 * 1024;
           host->maximumWaitingData = 256 * 1024;
         }
-        // Outside the lock: it can take seconds while the player's DNS is broken.
+        // Outside the lock: it can take seconds while the player's DNS is broken, and the first
+        // check of the adapter chosen in the launcher (Online/ChosenAdapter.h).
         const bool resolved = host && ServerAddress::Resolve(mm_host, &addr);
+        if (resolved)
+          ChosenAdapter::Use(host->socket, ChosenAdapter::Current([] { return !s_run.load(); }));
         std::lock_guard lk(s_mutex);
         if (!resolved)
         {
@@ -1902,6 +1909,7 @@ void Thread()
       {
         close(false);
         OnDropped(now, TEXT_NO_SERVER, false);
+        ChosenAdapter::Forget();
       }
       if (host && s.conn == Conn::Online)
       {
@@ -2019,8 +2027,10 @@ void Thread()
           }
         }
         // A 2v2 party whose group ended for this player: back on the party's CSS (no search, no
-        // session), the party is told (mm took this player as in the match).
-        if (s.phase == Phase::In && s.view && s.view->twos && !twos_busy &&
+        // session), the party is told (mm took this player as in the match). A room the same: mm
+        // keeps a dropped player's slot as it was, and the room-back can go with the connection
+        // (bug report #1102), which would leave the room in the game.
+        if (s.phase == Phase::In && s.view && !twos_busy && !s.rg.active &&
             s.screen == static_cast<u8>(Screen::Room) && now >= s.next_back)
         {
           const auto& me = s.view->slots[s.view->you - 1].player;
@@ -2031,7 +2041,7 @@ void Thread()
             Send(peer, *RequestJson(r));
             ++s.sent;
             s.next_back = now + READY_RETRY;
-            Log("back on the 2v2 party's CSS: sent room-back");
+            Log("back on the room's CSS: sent room-back");
           }
         }
         // The game left the room CSS without leaving the room: leave for it. Not a 2v2 party

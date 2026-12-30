@@ -12,7 +12,7 @@ import TextField from "@mui/material/TextField";
 import Tooltip from "@mui/material/Tooltip";
 import type { MusicArt, MusicSong, MusicSongEdit, MusicState } from "@music/types";
 import { clsx } from "clsx";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 import { MusicMessages as Messages } from "./music_page.messages";
 import styles from "./music_page.module.css";
@@ -33,13 +33,26 @@ const precise = (seconds: number) => {
   return `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, "0")}`;
 };
 
+/** A song's volume is 0-127 in the game's lists; every whole percent has a value of its own there. */
+const LOUDEST = 127;
+const percentOf = (volume: number) => Math.round((volume * 100) / LOUDEST);
+const volumeOf = (percent: number) => Math.round((percent * LOUDEST) / 100);
+
+type Loop = [number, number];
+
 type Props = { state: MusicState; art: MusicArt | null; places: Place[]; song: MusicSong; onBack: () => void };
 
 /** One of the player's songs: its name, loop, volume, last-stock song, playlists and stages. */
 export const SongView = ({ state, art, places, song, onBack }: Props) => {
   const [name, setName] = useState(song.name);
-  const [loop, setLoop] = useState(song.loop);
-  const [volume, setVolume] = useState(song.volume);
+  /** The loop as it is being set here, until the launcher has it: answers to older ones don't move it back. */
+  const [own, setOwn] = useState<{ loop: Loop | null } | null>(null);
+  const loop = own ? own.loop : song.loop;
+  /** The marker that is held: how far from its place it was taken, in seconds. */
+  const held = useRef<{ x: number; off: number; moved: boolean } | null>(null);
+  const unsaved = useRef<{ loop: Loop | null } | null>(null);
+  const saving = useRef(false);
+  const [volume, setVolume] = useState(percentOf(song.volume));
   const wave = useRef<HTMLDivElement>(null);
   const lastStock = useRef<HTMLInputElement>(null);
   const id = `c:${song.id}`;
@@ -52,8 +65,6 @@ export const SongView = ({ state, art, places, song, onBack }: Props) => {
       .map((p) => p.id),
   );
 
-  useEffect(() => setLoop(song.loop), [song.loop]);
-
   const edit = (e: MusicSongEdit) => void withSongs(() => window.launcher.music.editSong(song.id, e));
   const rename = () => {
     const next = name.trim();
@@ -63,15 +74,35 @@ export const SongView = ({ state, art, places, song, onBack }: Props) => {
       setName(song.name);
     }
   };
-  const moved = (end: 0 | 1, to: number): [number, number] => {
+  const moved = (end: 0 | 1, to: number): Loop => {
     const [a, b] = loop!;
     return end === 0
       ? [Math.max(0, Math.min(to, b - SHORTEST)), b]
       : [a, Math.min(song.seconds, Math.max(to, a + SHORTEST))];
   };
-  const keep = (next: [number, number] | null) => {
-    setLoop(next);
-    edit({ loop: next });
+  const settle = () => {
+    if (!saving.current && !held.current) {
+      setOwn(null);
+    }
+  };
+  /** One at a time and then only the newest, as the launcher writes the song's file again for each (seconds). */
+  const save = async (next: Loop | null) => {
+    unsaved.current = { loop: next };
+    if (saving.current) {
+      return;
+    }
+    saving.current = true;
+    while (unsaved.current) {
+      const e: MusicSongEdit = unsaved.current;
+      unsaved.current = null;
+      await withSongs(() => window.launcher.music.editSong(song.id, e));
+    }
+    saving.current = false;
+    settle();
+  };
+  const keep = (next: Loop | null) => {
+    setOwn({ loop: next });
+    void save(next);
     if (heard) {
       setPlayerLoop(next);
     }
@@ -95,14 +126,28 @@ export const SongView = ({ state, art, places, song, onBack }: Props) => {
       onPointerDown={(e) => {
         e.stopPropagation();
         e.currentTarget.setPointerCapture(e.pointerId);
+        held.current = { x: e.clientX, off: timeAt(e.clientX) - loop![end], moved: false };
       }}
-      onPointerMove={(e) => e.buttons === 1 && setLoop(moved(end, timeAt(e.clientX)))}
-      onPointerUp={(e) => {
-        const next = moved(end, timeAt(e.clientX));
-        // (A click that didn't move it.)
-        if (loop![0] !== song.loop?.[0] || loop![1] !== song.loop?.[1]) {
-          keep(next);
+      onPointerMove={(e) => {
+        const h = held.current;
+        if (h && (h.moved || e.clientX !== h.x)) {
+          h.moved = true;
+          setOwn({ loop: moved(end, timeAt(e.clientX) - h.off) });
         }
+      }}
+      onPointerUp={(e) => {
+        const h = held.current;
+        held.current = null;
+        // (A click doesn't move it.)
+        if (h?.moved) {
+          keep(moved(end, timeAt(e.clientX) - h.off));
+        } else {
+          settle();
+        }
+      }}
+      onPointerCancel={() => {
+        held.current = null;
+        settle();
       }}
       onKeyDown={(e) => {
         const by = { ArrowLeft: -0.1, ArrowRight: 0.1 }[e.key];
@@ -194,12 +239,14 @@ export const SongView = ({ state, art, places, song, onBack }: Props) => {
           className={styles.songVolume}
           size="small"
           min={0}
-          max={127}
+          max={100}
           value={volume}
           aria-label={Messages.volume()}
+          getAriaValueText={(v) => `${v}%`}
           onChange={(_, v) => setVolume(v as number)}
-          onChangeCommitted={(_, v) => edit({ volume: v as number })}
+          onChangeCommitted={(_, v) => edit({ volume: volumeOf(v as number) })}
         />
+        <span className={styles.time}>{volume}%</span>
         <span className={styles.grow} />
         {Messages.lastStock()}
         {song.lastStock ? (

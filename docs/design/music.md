@@ -165,6 +165,10 @@ stages it plays on. Clicking stages puts the song on them, and **All** on every 
 
 **Loop** plays the last seconds and then the start of the loop, so the seam can be heard.
 
+The loop's markers are taken by their boxes; everywhere else a click on the song plays from there. Each change of the loop
+writes the song's file again (about 2 s), so one is saved at a time and then only the newest, and the markers stay where
+they were put meanwhile (bug reports #1088, #1090).
+
 ### 2.6 Playlists
 
 A playlist is a list of songs, the player's own and built-in ones, for every game. A stage keeps the playlist, not a copy
@@ -309,7 +313,7 @@ Who gets it:
 | Play (Unranked, Ranked, Direct, P+ rooms, a game switched to in a search) | yes, on this player's machine only |
 | A game by itself, Project+ too | yes |
 | Rooms of Other Games | no: the whole machine is run on the host's card, so everybody needs the same bytes. The card is read as it is |
-| Replays, spectating, video renders | no |
+| Replays, spectating, video renders | yes: the song the game had, when this player's list has it (`replays.md` §6.4; bug report #1127), else one of the list's. Not an older Project+ release's replays |
 
 My Music's changes to a list the launcher has not changed are saved on the card and show in the tab. In a list the
 launcher has changed, they last until the game is closed.
@@ -319,19 +323,19 @@ launcher has changed, they last until the game is closed.
 The cards are nearly full: P+ has 47 MB free (20 minutes of music). The songs replaced can't make room either, because
 the card's file is not written.
 
-So the game sees a **card 1 GB larger than the file** (`skins-library.md` §7.1), with the skins and the music on it. It
+So the game sees a **card 2 GB larger than the file** (`skins-library.md` §7.1), with the skins and the music on it. It
 costs no disk space beyond the songs.
 
 - **Skins come first.** Songs can take what is free on the larger card less 256 MB. All the skins that can be on at once
-  (64) take some 200 MB, so music never pushes one out. On P+ that leaves about 800 MB, or 6 hours of songs. (On a card
-  that can't be made that much larger, songs can take half of what is free.)
+  (64) take some 200 MB, so music never pushes one out. On P+ that leaves about 1,790 MB, or 13 hours of songs. (A card that
+  can't be made that much larger takes less: vBrawl's 420 MB. It was 1 GB larger until bug report #1100, 800 MB of songs.)
 - **Plugin updates** write the real card, whose free space is untouched. What the game saves goes back there too.
 - A song past the limit is refused as it is put on a list: "There is no room for this song on the game's SD card."
 - If the overlay can't be made with the music, the game starts with the skins alone, and the launcher logs why.
 
 ### 5.3 Someone who only replaces songs
 
-A 3-minute song is about 7 MB, so some 120 full-length ones fit in one game. Before that nobody sees anything about room.
+A 3-minute song is about 7 MB, so some 270 full-length ones fit in one game. Before that nobody sees anything about room.
 Those in Songs that are on no list take none.
 
 ### 5.4 EmissaryRecomp

@@ -104,9 +104,16 @@ def _shown(v: Game, frame: int, what: str, timeout: float = 120) -> dict[str, An
         _status(v)), timeout, what)
 
 
+def _song(v: Game) -> int:
+    """The id of the song sndSystem plays, 0 for none (its handle empty, or stopBGM called)."""
+    snd = v.c.read_u32(0x805A01D0)
+    handle, song = struct.unpack(">Ii", v.c.read_mem(snd + 0x6E0, 8))
+    return song if handle and song != -1 else 0
+
+
 def _seek_around(v: Game, path: Path) -> dict[str, Any]:
     """Plays `path` holding at its end, and on the way: pause, steps forward and back, jumps of
-    5 s back and 10 s forward, a seek to the start, then on to the end. Every frame run again
+    5 s back and 10 s forward, a seek to the start, on to the end, and back from it. Every frame run again
     after a keyframe was put back is checked against the file's checksum like the others."""
     def ctl(action: str, arg: float | None = None) -> None:
         v.c.call("replay_control", action=action, **({"arg": arg} if arg is not None else {}))
@@ -124,6 +131,8 @@ def _seek_around(v: Game, path: Path) -> dict[str, Any]:
     ctl("pause")
     st = _wait(lambda: (lambda s: s if s["paused"] and not s["seeking"] else None)(_status(v)), 30, "the pause")
     f = st["shown"]
+    song = _song(v)
+    assert song, "the match has no song"
     time.sleep(1)
     assert _status(v)["shown"] == f, "paused, the frame must not move"
     # Paused, the picture stays (the engine shows the last frame again: EmissaryRecomp from the
@@ -149,6 +158,14 @@ def _seek_around(v: Game, path: Path) -> dict[str, Any]:
     ctl("play")
     st = _wait(lambda: (lambda s: s if s["at_end"] else None)(_status(v)), 600, "the end, held")
     v.shot(f"{path.stem[:30]}-end")
+    # The game stopped its song as the match ended (~17 frames before the last): back from there the
+    # replay has it again (bug report #1124).
+    assert not _song(v), "the song plays on at the end"
+    ctl("jump", -5)
+    _shown(v, st["last_frame"] - 300, "a jump back from the end")
+    ctl("play")
+    _wait(lambda: _song(v) == song, 3, "the song to play again after a jump back from the end")
+    _wait(lambda: (lambda s: s if s["at_end"] else None)(_status(v)), 60, "the end, held again")
     ctl("back")
     _shown(v, st["last_frame"] - 1, "a step back from the end")
     ctl("play")
@@ -335,6 +352,7 @@ def _recorded_direct_game(backend: OnlineBackend, dolphin: Callable[..., Dolphin
 
 def _comm_viewer(backend: OnlineBackend, dolphin: Callable[..., DolphinInstance], gpu_backend: str,
                  fa: R.Replay, out: Path, gcpad_ini: dict[str, dict[str, Any]] | None = None,
+                 core_ini: dict[str, Any] | None = None, before_launch: Callable[[Path], Any] | None = None,
                  ) -> tuple[Game, DolphinInstance, Callable[[], dict[str, Any]]]:
     """The launcher's playback Dolphin: started with `-i <comm.json>` (written before it starts,
     as PlaybackDolphinInstance does), no account, nothing driving it. Returns it, its instance
@@ -345,11 +363,14 @@ def _comm_viewer(backend: OnlineBackend, dolphin: Callable[..., DolphinInstance]
     comm.write_text(json.dumps({"mode": "normal", "replay": str(fa.path), "commandId": "c1"}))
     cfg = InstanceConfig(cpu_thread=True, video_backend=gpu_backend, extra_args=("-i", str(comm)),
                          dolphin_ini={"Online": {"UseDevServer": True, "MatchmakingPort": backend.mm_port,
-                                                 "DevAccountsUrl": backend.accounts_url}},
+                                                 "DevAccountsUrl": backend.accounts_url},
+                                      "Core": core_ini or {}},
                          gcpad_ini=gcpad_ini or {})
     inst = dolphin("viewer", config=cfg, client_timeout=60.0)
     d = inst.create()
     patch_sd.patch_image(d / "Wii" / "sd.raw", [(PLUGIN.read_bytes(), patch_sd.plugin_sd_path(PLUGIN))])
+    if before_launch:
+        before_launch(d)
     inst.launch()
     inst.connect()
     v = Game(inst, types.SimpleNamespace(display_name="viewer"), out / "viewer")  # no account
@@ -843,7 +864,9 @@ def test_launcher_comm_file_renders_highlights(backend: OnlineBackend,
     clip after another to one MP4 (Rollback/ClipRecorder.h). The status counts the clips written
     and ends once the file is complete. A second request for the same replay goes on in the running
     match into a new file. With ffprobe on PATH, the file is H.264 1280x720 at 59.94 with AAC at
-    48 kHz, as long as its clips; frames as many as the clips have."""
+    48 kHz, as long as its clips; frames as many as the clips have; its picture and its sound both
+    start at 0, and no clip begins with a black picture (bug report #1155: the fast-forward's last
+    frames were not drawn)."""
     fa, out = _recorded_direct_game(backend, dolphin, gpu_backend, "render", ("rhea", "sven"))
     last = fa.last_frame
     assert last > 1200, last
@@ -883,7 +906,7 @@ def test_launcher_comm_file_renders_highlights(backend: OnlineBackend,
         return
     probe = json.loads(subprocess.run(
         [ffprobe, "-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,r_frame_rate,"
-         "sample_rate,nb_frames,duration", "-of", "json", str(files[0])],
+         "sample_rate,nb_frames,duration,start_time", "-of", "json", str(files[0])],
         check=True, capture_output=True, text=True).stdout)
     streams = {st["codec_type"]: st for st in probe["streams"]}
     video, audio = streams["video"], streams["audio"]
@@ -893,6 +916,15 @@ def test_launcher_comm_file_renders_highlights(backend: OnlineBackend,
     assert abs(float(video["duration"]) - seconds) < 0.25, (video, seconds)
     assert abs(float(audio["duration"]) - float(video["duration"])) < 0.1, (audio, video)
     assert abs(int(video["nb_frames"]) - frames[0]) <= 2, (video, frames)
+    assert abs(float(video["start_time"])) < 0.002 and abs(float(audio["start_time"])) < 0.002, (video, audio)
+    if ffmpeg := shutil.which("ffmpeg"):
+        gray = subprocess.run([ffmpeg, "-v", "error", "-i", str(files[0]), "-map", "0:v", "-fps_mode", "passthrough",
+                               "-vf", "scale=16:9,format=gray", "-f", "rawvideo", "-"],
+                              check=True, capture_output=True).stdout
+        light = [sum(gray[n:n + 144]) / 144 for n in range(0, len(gray), 144)]
+        cut = clips[0][1] - clips[0][0] + 1  # the second clip's first picture
+        for n in (0, cut):
+            assert light[n] > light[n + 2] / 2, (n, light[n:n + 4])
     print(f"rendered {frames} frames, {video['duration']} s")
 
 

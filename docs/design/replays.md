@@ -339,6 +339,8 @@ Use Slippi's contract unchanged: `-i <comm.json>` (`refs/slippi-wiki/COMM_SPEC.m
 
 Custom textures (2026-11-17): the playback User folder's `Load/Textures` starts empty and custom textures are off by default there, so a texture pack showed in Play and never in replays, highlights or spectating. When the netplay Dolphin has custom textures on (its GFX.ini) and the playback User folder has no textures of its own, the launcher starts the playback (and render) Dolphin with `-C Dolphin.General.LoadPath=<netplay User>/Load -C Graphics.Settings.HiresTextures=True` (`L/src-tauri/crates/dolphin_base/src/playback_textures.rs`). Command-line settings only: no ini is written. When Play has Prefetch Custom Textures off (`[Settings] CacheHiresTextures = False`), playback gets `-C Graphics.Settings.CacheHiresTextures=False` too, since its own default is on and would load the whole pack into memory at boot (2026-11-19, PR #57 review).
 
+Picture (2026-12-29, bug report #1149): the playback User folder's GFX.ini starts empty too, so replays, highlights and spectating ran at 1x without anti-aliasing whatever Play ran at (the reporter's: 6x, MSAA 4x). Each group of picture settings the playback GFX.ini doesn't set (internal resolution; MSAA and SSAA; texture filtering; output resampling; true color; copy filter; mipmap detection) is now the netplay Dolphin's, as `-C Graphics.<section>.<key>=<value>` (`L/src-tauri/crates/dolphin/src/manager/playback_graphics.rs`). What the player sets in Settings > Replays > Replay Dolphin > Configure is in the playback GFX.ini and wins. Not a rendered video (Settings > Clips has its resolution), nor a Multiview cell (multiview.md §2.7). EmissaryRecomp's playback starts from the player's Config.toml and always looked as Play does.
+
 | `comm.json` field | Ours |
 |---|---|
 | `mode` `normal` / `queue` | yes (`queue` plays a set: `launcher-profile-ux.md:166`) |
@@ -395,6 +397,15 @@ Dolphin side:
 2. If T is ahead and no keyframe lies in (current, T], fast-forward from here. Otherwise load the newest keyframe at or before T.
 3. Fast-forward to T with `SetRollbackResimulating(true)`: unthrottled (`CoreTiming.cpp:399-403`), no audio (`AudioCommon.cpp:208-211`), no presentation (`VideoInterface.cpp:877`). Slippi overclocks to 4× instead (`ISH/Core/Slippi/SlippiPlayback.cpp:307-321`).
 4. Compare frame T's checksum with the file, then resume or stay paused.
+
+**The song (bug report #1124, 2026-12-27).** The music is the sound system's, in no keyframe, so it plays on through a seek. The game stops it as the match ends (`sndSystem::stopBGM` 17 frames before the replay's last frame: the song id at `+0x6E4` becomes -1), and nothing in the state a seek puts back starts it again, so a seek back from the end left the rest of the replay without music. Each keyframe now keeps the id of the song that played then, and a seek to it calls `sndSystem::playBGM` (`0x80073DB0`) at the next loop top when no song plays any more. The song starts from its beginning. One that still plays is left alone.
+
+**Which song (bug report #1127, 2026-12-29).** Until then a replay drew any song of the build's own list for the stage. Now:
+- The plugin writes the song it drew into PPOM SKINS `songPicked` (`training_room.cpp` `hkPickBgm`): a song of the disc by its id, one of the card's by its file name hashed (its id only says where it stood in that player's list). The recorder puts it in `SETP` as `song`.
+- Playback writes that number to `songWanted`, and the draw takes that song if the list has it. The draw makes the same random calls either way.
+- The playback Dolphin's card has the player's own lists and songs, as Play's does (`docs/design/music.md` §5.1), and also the songs that are off, at odds 0, so a song switched off since the game still plays in its replay.
+- A file without `song` (a game from before this), and a song this machine hasn't got (another player's own, one deleted or taken off the stage), play a song drawn from the viewer's list.
+- Test: `harness/tests/test_music.py::test_a_replay_plays_the_games_song`.
 
 **Rewind ring:** during the last 8 frames of every fast-forward, and on every paused frame step, a whole-machine save goes into RollbackManager's 8-slot ring (`RollbackManager.h:32`). Up to 7 steps back are then instant; the next step refills the ring through a keyframe.
 

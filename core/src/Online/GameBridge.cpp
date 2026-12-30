@@ -17,6 +17,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -28,6 +29,7 @@
 #include "Common/Logging/Log.h"
 #include "Common/ScopeGuard.h"
 #include "Common/StringUtil.h"
+#include "Common/Thread.h"
 #include "Common/UPnP.h"
 #include "BrawlOnline/Config/OnlineSettings.h"
 #include "Core/Config/GraphicsSettings.h"
@@ -37,6 +39,7 @@
 #include "Core/System.h"
 #include "Core/NetPlayClient.h"
 #include "BrawlOnline/Online/Chat.h"
+#include "BrawlOnline/Online/ChosenAdapter.h"
 #include "BrawlOnline/Online/GameSetup.h"
 #include "BrawlOnline/Online/InputView.h"
 #include "BrawlOnline/Online/QuickChat.h"
@@ -173,6 +176,9 @@ constexpr u32 H_SKINS_OFF = 0x20, H_SKINS_SIZE = 0x22;
 constexpr u32 SK_PANELS = 0x04, SK_PORTS = 0x08, SK_LOOKS = 0x0C, SK_OWN_SLOT = 0x15;
 // The extra slot of the lock-in whose skin may not show online (ppom.h offlineSlot; 0 in a plugin from before).
 constexpr u32 SK_OFFLINE_SLOT = 0x14;
+// A replay's song (ppom.h songWanted, songPicked; reserved before 2026-12-29, a plugin from before
+// ignores the one and leaves the other 0).
+constexpr u32 SK_SONG_WANTED = 0x10, SK_SONG_PICKED = 0x18;
 constexpr u32 SK_SEQ = 0x00, SK_COUNT = 0x16, SK_MAP = 0x20, SK_ENTRY = 8, SK_MAP_SIZE = 64;
 constexpr u32 SKINS_SIZE = SK_MAP + SK_ENTRY * SK_MAP_SIZE;  // 0x220
 // SKINS' pictures (a plugin with them has the larger section): picsBase (the plugin's: where its
@@ -2019,6 +2025,23 @@ void PutTwosLobby(std::vector<u8>& session, const Gprb::Session::Lobby& lobby)
   session[S_ROOM_FLAGS] = RF_TWOS;
 }
 
+// A session outside a room (Direct): each player locked in for the next game, for the player strip
+// on the stage select (the plugin's sssRecords). SESSION's own players are empty until the game is
+// set up, and in Direct the stage is picked before that (bug report #1111: the strip had no icons).
+void PutLockedPlayers(std::vector<u8>& session, const Gprb::Session::Lobby& lobby)
+{
+  for (int i = 0; i < SESSION_PLAYERS; ++i)
+  {
+    const auto lock = Gprb::Session::GetPlayerLock(i);
+    if (!lock || !lock->ready || lock->game != lobby.game || !Gprb::PeerData::ValidCharKind(lock->char_kind))
+      continue;
+    const u32 p = S_PLAYERS + i * SP_SIZE;
+    session[p + SP_ROOM_SLOT] = SLOT_READY;
+    session[p + SP_ROOM_CHAR] = lock->char_kind;
+    session[p + SP_ROOM_COSTUME] = RandomShown(*lock);
+  }
+}
+
 // v9, the room CSS (docs/design/special-rules.md): the MATCH SETUP page's values (the room's
 // ruleset's bans, DSR, strike pattern and alternate stages) and each ready member's picked HP
 // (a stamina match), as SP_ROOM_STOCKS shows their stock count.
@@ -2104,11 +2127,10 @@ static bool s_told_standard = false;
 // (a stage's camera is made with it; the plugin's match_hud squeezes its text by it): a Standard
 // byte with the 16:9 camera drew Final Destination's backdrop for 4:3 twice over. So as the main
 // menu closes the byte is put back to the camera's shape (gfCameraManager +0x738): after a restart
-// that can be 16:9 (a match puts a 4:3 one back as it ends), and the plugin draws the 4:3 picture
-// from the 16:9 camera as it does online; after the menu's own change to Standard this boot the
-// camera is 4:3 and the game draws it itself, as offline. Not while a session runs (its start
-// pins the byte). Never under a
-// whole-machine session.
+// it was 16:9. Since bug report #1108 the plugin makes the camera the byte's shape on the main menu
+// (LocalAspect::frame), so a kept Standard is a 4:3 camera from the first main menu on and the game
+// draws its menus and offline matches itself, as offline; the byte then stays as it is here. Not
+// while a session runs (its start pins the byte). Never under a whole-machine session.
 //
 // Wide is bit 0x80 alone (m_isWidescreen: every read of the byte in the DOL is
 // `rlwinm rX, rX, 25, 31, 31`); 0x40 is another flag, which the boot sets with it and Options >
@@ -2129,6 +2151,12 @@ static bool s_told_standard = false;
 // makes it 16:9 (OnlineMatch::setupMatch), and the menu's own change this run is seen anyway. It
 // is kept as Standard; the player gets Wide back by picking Wide on the menu, which the game
 // saves too. ONLINE_SCREEN_STANDARD is one choice for every build, each build has its own save.
+//
+// Dolphin's Config > Wii > Aspect Ratio is the same choice (WiiPane; bug report #1108: it was the
+// Wii's own, which the launcher sets to 16:9 at every start), picked while no game runs. So the
+// choice is read again at every boot, and one the player has made (the key is in Dolphin.ini) wins
+// over the save both ways: a kept Wide is written over a save at Standard. Only a player who never
+// chose gets the save's.
 constexpr u32 GG_RECORD = 0x24;
 constexpr u32 RECORD_SCREEN = 0x810 + 0x28;
 constexpr u8 SCREEN_WIDE = 0x80;        // the bit the game reads
@@ -2137,6 +2165,7 @@ constexpr u32 CAMERA_MANAGER_PTR = 0x8059FFC0;  // gfCameraManager*
 constexpr u32 CAMERA_ASPECT = 0x738;            // 16/9 or 4/3 (fn_8001A108)
 static std::atomic<bool> s_screen_standard{false};
 static bool s_screen_loaded = false;      // CPU thread
+static bool s_screen_chosen = false;      // the player has picked Standard or Wide (Dolphin.ini has it)
 static bool s_screen_on_menu = false;     // the last frame was on the main menu
 static u8 s_screen_seen = SCREEN_WIDE;    // the byte as that frame left it
 
@@ -2146,6 +2175,8 @@ void WatchScreenSetting(const Core::CPUThreadGuard& guard)
   {
     s_screen_loaded = true;
     s_screen_standard.store(Config::Get(Config::ONLINE_SCREEN_STANDARD), std::memory_order_relaxed);
+    const auto base = Config::GetLayer(Config::LayerType::Base);
+    s_screen_chosen = base && base->Exists(Config::ONLINE_SCREEN_STANDARD.GetLocation());
   }
   const Gprb::Guest g(guard.GetSystem().GetMemory());
   const bool on_menu = !Machine::IsArmed() && Gprb::CurrentSceneName(g) == "muMenuMain";
@@ -2181,24 +2212,27 @@ void WatchScreenSetting(const Core::CPUThreadGuard& guard)
   if (!was_on_menu)
   {
     // The main menu came up with a 4:3 camera: the game is at Standard on its own, from its save
-    // (bug report #866). Kept as this player's choice, as a pick on the menu would be.
+    // (bug report #866). Kept as this player's choice, as a pick on the menu would be, if they
+    // have not made one.
     const auto manager = g.Ptr32(CAMERA_MANAGER_PTR);
-    if (!standard && manager &&
+    if (!standard && !s_screen_chosen && manager &&
         std::bit_cast<float>(R32(guard, *manager + CAMERA_ASPECT)) < 1.5f)
     {
       standard = true;
+      s_screen_chosen = true;
       s_screen_standard.store(true, std::memory_order_relaxed);
       Config::SetBase(Config::ONLINE_SCREEN_STANDARD, true);
       Config::Save();
       NOTICE_LOG_FMT(NETPLAY, "GameBridge: Options > Screen is Standard in the game's save (kept)");
     }
-    // Options > Screen as this player chose it. Only Standard is put back.
-    if (standard && (screen & SCREEN_WIDE) != 0)
+    // Options > Screen as this player chose it. The plugin makes the camera follow.
+    if (standard == ((screen & SCREEN_WIDE) != 0))
     {
-      const u8 now = static_cast<u8>(screen & ~SCREEN_WIDE);
+      const u8 now = standard ? static_cast<u8>(screen & ~SCREEN_WIDE) :
+                                static_cast<u8>(screen | SCREEN_WIDE_BOOT);
       PowerPC::MMU::HostWrite<u8>(guard, now, addr);
-      INFO_LOG_FMT(NETPLAY, "GameBridge: Options > Screen back to Standard ({:02x} -> {:02x})",
-                   screen, now);
+      INFO_LOG_FMT(NETPLAY, "GameBridge: Options > Screen back to {} ({:02x} -> {:02x})",
+                   standard ? "Standard" : "Wide", screen, now);
       screen = now;
     }
     s_screen_seen = screen;
@@ -2210,6 +2244,7 @@ void WatchScreenSetting(const Core::CPUThreadGuard& guard)
   const bool now_standard = (screen & SCREEN_WIDE) == 0;
   if (now_standard == standard)
     return;
+  s_screen_chosen = true;
   s_screen_standard.store(now_standard, std::memory_order_relaxed);
   Config::SetBase(Config::ONLINE_SCREEN_STANDARD, now_standard);
   Config::Save();
@@ -2686,6 +2721,13 @@ PortSkins PlaybackSkins(const Gprb::Session::PlaybackView& pv, const std::vector
   return out;
 }
 
+// The song the next match has to play (a replay's, a watched game's: PlaybackView::song), 0 for none.
+void PutSongWanted(const Core::CPUThreadGuard& guard, const Located& loc, u32 song)
+{
+  if (loc.skins != 0 && R32(guard, loc.skins + SK_SONG_WANTED) != song)
+    W32(guard, song, loc.skins + SK_SONG_WANTED);
+}
+
 void SyncPlayback(const Core::CPUThreadGuard& guard, const Located& loc,
                   const Gprb::Session::PlaybackView& pv)
 {
@@ -2740,6 +2782,7 @@ void SyncPlayback(const Core::CPUThreadGuard& guard, const Located& loc,
   }
   const std::vector<u8> session = PlaybackSession(pv.session, loc.version);
   PutPortSkins(guard, loc, {}, PlaybackSkins(pv, session));
+  PutSongWanted(guard, loc, pv.song);
   WriteBlock(guard, loc.session, session, &s_session_written, &s_session_seq);
 }
 
@@ -2796,6 +2839,7 @@ bool SyncRoomWatch(const Core::CPUThreadGuard& guard, const Located& loc,
     session[S_ROOM_FLAGS] &= ~RF_WATCH;
   }
   PutPortSkins(guard, loc, {}, pv.starting ? PlaybackSkins(pv, session) : PortSkins{});
+  PutSongWanted(guard, loc, pv.starting ? pv.song : 0);
   WriteBlock(guard, loc.session, session, &s_session_written, &s_session_seq);
   return true;
 }
@@ -2897,6 +2941,7 @@ void SyncSession(const Core::CPUThreadGuard& guard, const Located& loc)
     if (SyncRoomWatch(guard, loc, pv))
       return;
   }
+  PutSongWanted(guard, loc, 0);
   // Rooms (v5): the game's screen in, the room out (LOCAL and SESSION's spare bytes).
   const bool v5 = loc.version >= 5;
   const Rooms::Snapshot room = Rooms::GetSnapshot();
@@ -3305,6 +3350,8 @@ void SyncSession(const Core::CPUThreadGuard& guard, const Located& loc)
   // only. RF_TWOS without RF_IN: no room of the game's takes it for its own.
   if (v5 && lobby.active && lobby.twos)
     PutTwosLobby(session, lobby);
+  else if (v5 && lobby.active && !in_room && !lobby.setup_ready)
+    PutLockedPlayers(session, lobby);
   if (loc.version >= 6 && in_room && !party_session)
   {
     // What the room plays and its set (RoomPlay), for the room CSS.
@@ -3709,6 +3756,7 @@ void Reset()
   s_draws_for_screen.store(false, std::memory_order_relaxed);
   s_draws_standard.store(false, std::memory_order_relaxed);
   s_screen_on_menu = false;
+  s_screen_loaded = false;  // Config > Wii > Aspect Ratio may have changed since the last boot
   // Start watching for user.json at boot, as Slippi does when its EXI device is created: the
   // main menu's first GET_ONLINE_STATUS must already see the login (it comes ~10 s later).
   Client::GetUser();
@@ -3717,9 +3765,22 @@ void Reset()
   Rooms::OnBoot();
 #ifdef USE_UPNP
   // The router's UPnP service, for the searches' port mapping (Matchmaking::StartMatchmaking).
-  if (Config::Get(Config::ONLINE_UPNP))
+  if (Config::Get(Config::ONLINE_UPNP) && Config::GetChosenAdapterAddress().empty())
     Common::UPnP::StartDiscovery();
 #endif
+  // An adapter chosen in the launcher: whether it leads to the server (up to 3 s) decides which
+  // router that is.
+  if (!Config::GetChosenAdapterAddress().empty())
+  {
+    std::thread([] {
+      Common::SetCurrentThreadName("Chosen adapter");
+      ChosenAdapter::Current();
+#ifdef USE_UPNP
+      if (Config::Get(Config::ONLINE_UPNP))
+        Common::UPnP::StartDiscovery();
+#endif
+    }).detach();
+  }
   // The matchmaking server's IPv6 address (Online/Ipv6.h), looked up off the searches' path.
   Ipv6::StartDiscovery();
   {
@@ -3772,6 +3833,12 @@ u32 SessionSize()
 {
   std::lock_guard lk(s_mutex);
   return s_located ? SessionSize(s_located->version) : 0;
+}
+
+u32 SongPickedAddress()
+{
+  std::lock_guard lk(s_mutex);
+  return s_located && s_located->skins ? s_located->skins + SK_SONG_PICKED : 0;
 }
 
 void SetHandOff(bool hand_off)

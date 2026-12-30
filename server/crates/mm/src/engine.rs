@@ -88,7 +88,8 @@
 //! else and was paired with the first again 30 s later). A match one of whose players searched again
 //! within `UNPLAYED_SET` (60 s) of it was quit at the start: it holds those two back but does not end
 //! a run with the opponent before (prod 2026-12-17: a third player's 12 s quit let the same two meet
-//! twice more after a minute each). Two Ranked players
+//! twice more after a minute each). A restart (every deploy) keeps the last opponents: they are
+//! read back with the recent matches ([`Input::MatchesRestored`]). Two Ranked players
 //! whose set ended in its ping check (bug report #226: the real round trip was one the game's
 //! match quality aborts a game for, and either chose not to play it) are not paired again for
 //! `ranked_avoid` (3 h): each game's next search names the other (`search.avoid`, `after`), which
@@ -117,9 +118,11 @@
 //! that used to last only until the window had passed (60 s after the last match), so two players
 //! whose networks cannot reach each other were paired three times a minute, minute after minute
 //! (UWU#684 and RASH#34: 12 failed matches in 6 minutes). Prod 2026-11-10..17: 165 matches of a
-//! pair within 30 min of its third failed connect in a row, 162 of them failed again.
+//! pair within 30 min of its third failed connect in a row, 162 of them failed again. In these two
+//! queues a failed connect counts for as long, not only within `requeue_window`: a pair the rating
+//! band lets meet after 100 s only never got to three (bug report #1148).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -219,10 +222,10 @@ pub struct EngineConfig {
     /// `update_feed_dir` only: the recomp feed of the platforms without a `latest-emissary*.yml`
     /// ([`Engine::set_emissary_release`]). None: recomps are held to the Dolphin feeds.
     pub emissary_release_url: Option<String>,
-    /// The Android app's releases on GitHub (`versions::ANDROID_RELEASES_URL`), read with
-    /// `update_feed_dir` only ([`Engine::set_android_release`]). None: its games are held to the
-    /// Dolphin feeds.
-    pub android_releases_url: Option<String>,
+    /// The releases on GitHub of `versions::APPS` (the Android app, the PlayStation 3 port), by
+    /// platform, read with `update_feed_dir` only ([`Engine::set_app_release`]). An app not here:
+    /// its games are held to the Dolphin feeds.
+    pub app_releases_urls: BTreeMap<&'static str, String>,
     pub rulesets: Rulesets,
     /// The builds of the game that may play, each with its modes and stage lists.
     pub games: Games,
@@ -321,7 +324,7 @@ impl Default for EngineConfig {
             latest_version: None,
             update_feed_dir: None,
             emissary_release_url: None,
-            android_releases_url: None,
+            app_releases_urls: BTreeMap::new(),
             rulesets: Rulesets::default(),
             games: Games::default(),
             published_games: true,
@@ -411,12 +414,17 @@ pub enum Input {
         seq: u64,
         result: FetchResult,
     },
+    /// What came of [`Output::WiiSignin`].
+    WiiSignin {
+        conn: ConnId,
+        step: crate::wii_signin::Step,
+    },
     /// EmissaryRecomp's latest release, read again (`emissary_release_url`; only when it changed):
     /// [`Engine::set_emissary_release`], and a new version is told to the running recomps older
     /// than it (`emissary-update`).
     EmissaryRelease(crate::versions::EmissaryRelease),
-    /// The Brawl Online release of the Android app's newest release (`android_releases_url`).
-    AndroidRelease(String),
+    /// The Brawl Online release of an app's newest release, by its platform (`app_releases_urls`).
+    AppRelease(&'static str, String),
     /// accounts: a launcher invite to the P+ room `code` was accepted by `uid`, who may now join it
     /// while it is invite only ([`RoomBook::allow_invited`], `docs/design/rooms.md` §1.5).
     RoomInviteAccepted {
@@ -514,6 +522,11 @@ pub enum Output {
         conn: ConnId,
         seq: u64,
         uid: Uuid,
+    },
+    /// Get this connection's Wii a sign-in code and wait for its approval ([`crate::wii_signin::run`]); comes back as
+    /// [`Input::WiiSignin`]s, until the connection is gone.
+    WiiSignin {
+        conn: ConnId,
     },
     RecordMatch(MatchRecord),
     /// Look a ruleset up (a code, or the account's remembered one) for a room; comes back as
@@ -824,6 +837,8 @@ enum State {
     Validating(Pending),
     Waiting(Waiting),
     Online(Online),
+    /// A real Wii with no account that shows a sign-in code (`crate::wii_signin`): the key its account is sealed to.
+    WiiSignin([u8; 32]),
     Done,
 }
 
@@ -865,7 +880,10 @@ struct LastOpponent {
 #[derive(Debug, Clone, Copy)]
 struct PairHistory {
     last_match: Instant,
+    /// Failed connects in a row before that match.
     failures: u32,
+    /// That match's connect failed too (Unranked and Ranked: [`Engine::forget_failed_opponent`]).
+    failed: bool,
 }
 
 pub struct Engine {
@@ -912,6 +930,8 @@ pub struct Engine {
     hello_limiter: RateLimiter<Uuid>,
     /// `speed-check`s per account (each search sends one): every one is a row.
     speed_check_limiter: RateLimiter<Uuid>,
+    /// Wii sign-in codes asked for, per source address.
+    wii_code_limiter: RateLimiter<IpAddr>,
     rooms: RoomBook,
     mod_rooms: ModRoomBook,
     chat: ChatBook,
@@ -928,8 +948,8 @@ pub struct Engine {
     emissary_release: Option<Vec<(&'static str, String)>>,
     /// That release's own version (`v0.7.2`), for `emissary-update` and the recomp's refusals.
     emissary_tag: Option<String>,
-    /// The Android app's newest release (`android_releases_url`). None until it is first read.
-    android_release: Option<String>,
+    /// The apps' newest releases (`app_releases_urls`), by platform, once first read.
+    app_releases: BTreeMap<&'static str, String>,
     geoip_read: Option<Instant>,
 }
 
@@ -1203,6 +1223,7 @@ impl Engine {
             ip_limiter,
             hello_limiter,
             speed_check_limiter: RateLimiter::new(&SPEED_CHECK_WINDOWS),
+            wii_code_limiter: RateLimiter::new(&common::ratelimit::WII_CODE_IP_WINDOWS),
             mod_rooms: ModRoomBook::new(mod_rooms_cfg),
             rooms: RoomBook::new(rooms_cfg),
             chat,
@@ -1214,7 +1235,7 @@ impl Engine {
             feed_read: None,
             emissary_release: None,
             emissary_tag: None,
-            android_release: None,
+            app_releases: BTreeMap::new(),
             geoip_read: None,
         }
     }
@@ -1294,10 +1315,10 @@ impl Engine {
         self.merge_feed();
     }
 
-    /// The Brawl Online release of the Android app's newest release (`android_releases_url`): the
-    /// oldest its games may be, whatever the launcher's newest build is.
-    pub fn set_android_release(&mut self, version: String) {
-        self.android_release = Some(version);
+    /// The Brawl Online release of the newest release of the app of `platform`
+    /// (`app_releases_urls`): the oldest its games may be, whatever the launcher's newest build is.
+    pub fn set_app_release(&mut self, platform: &'static str, version: String) {
+        self.app_releases.insert(platform, version);
         self.merge_feed();
     }
 
@@ -1350,8 +1371,11 @@ impl Engine {
 
     /// What a game too old to play is told: [`msg::update_to`], or for a recomp
     /// [`msg::update_emissary_to`] with its latest release's version (not in the Android app,
-    /// which has releases of its own).
+    /// which has releases of its own), or on a PlayStation 3 [`msg::update_ps3_to`].
     fn update_message(&self, client: &ClientBuild, latest: &str) -> String {
+        if client.platform == crate::versions::PS3 {
+            return msg::update_ps3_to(latest);
+        }
         if client.engine == common::client_engine::EMISSARY {
             let tag = self.emissary_tag.as_deref().filter(|_| client.platform != crate::versions::ANDROID);
             msg::update_emissary_to(tag)
@@ -1365,8 +1389,8 @@ impl Engine {
         if let Some(pairs) = &self.emissary_release {
             feed = feed.with_emissary_release(pairs);
         }
-        if let Some(v) = &self.android_release {
-            feed = feed.with_android_release(v);
+        for (platform, v) in &self.app_releases {
+            feed = feed.with_app_release(platform, v);
         }
         if feed != self.feed {
             tracing::info!(%feed, "newest client builds");
@@ -1398,9 +1422,9 @@ impl Engine {
         let have = parse_version(&client.app_version);
         // Until the recomp's release is first read (mm just started), a recomp is not held to the
         // Dolphin feed, which a launcher release moves past every recomp build. The same for the
-        // Android app's games and its release.
-        let release_unread = if client.platform == crate::versions::ANDROID && self.cfg.android_releases_url.is_some() {
-            self.feed.android().is_none()
+        // games of an app with releases of its own.
+        let release_unread = if self.cfg.app_releases_urls.contains_key(client.platform.as_str()) {
+            self.feed.app(&client.platform).is_none()
         } else {
             client.engine == common::client_engine::EMISSARY
                 && self.cfg.emissary_release_url.is_some()
@@ -1674,6 +1698,7 @@ impl Engine {
                 }
             }
             Input::UserFetched { conn, seq, result } => self.on_user(now, wall, conn, seq, result, &mut out),
+            Input::WiiSignin { conn, step } => self.on_wii_signin_step(wall, conn, step, &mut out),
             Input::AccountsChanged(users) => {
                 for u in users {
                     self.on_account_changed(now, wall, u, &mut out);
@@ -1731,7 +1756,7 @@ impl Engine {
             }
             Input::MatchesRestored(rows) => self.on_matches_restored(now, rows, &mut out),
             Input::EmissaryRelease(release) => self.on_emissary_release(release, &mut out),
-            Input::AndroidRelease(version) => self.set_android_release(version),
+            Input::AppRelease(platform, version) => self.set_app_release(platform, version),
             Input::RoomInviteAccepted { code, uid } => {
                 self.rooms.allow_invited(&code, uid);
             }
@@ -1773,7 +1798,9 @@ impl Engine {
     }
 
     /// The recent matches an earlier mm made (it restarted): back in the live book, with the names
-    /// of the players whose game is online again already.
+    /// of the players whose game is online again already, and the Unranked and Ranked ones back as
+    /// their players' last opponents ([`Self::remember_opponents`]; board card, prod 2026-12-29: a
+    /// deploy during a Ranked set forgot it, and its two players were paired again at once).
     fn on_matches_restored(&mut self, now: Instant, rows: Vec<common::db::RecentMatch>, out: &mut Vec<Output>) {
         let online: HashMap<Uuid, (String, String)> = self
             .conns
@@ -1786,6 +1813,13 @@ impl Engine {
         let n = rows.len();
         for r in rows {
             let Some(mode) = u8::try_from(r.mode).ok().and_then(Mode::from_u8) else { continue };
+            let age = Duration::from_millis(r.age_ms.max(0) as u64);
+            // (one this mm made itself before the rows came is remembered already)
+            if matches!(mode, Mode::Unranked | Mode::Ranked) && r.room_code.is_none() && !self.live.knows(&r.match_id) {
+                if let ([a, b], Some(at)) = (r.players.as_slice(), now.checked_sub(age)) {
+                    self.restore_opponents(now, at, *a, *b);
+                }
+            }
             let names = online.iter().filter(|(u, _)| r.players.contains(u)).map(|(u, n)| (*u, n.clone())).collect();
             let restored = RestoredMatch {
                 match_id: r.match_id,
@@ -1793,12 +1827,40 @@ impl Engine {
                 players: r.players,
                 host: r.is_host,
                 room: r.room_code,
-                age: Duration::from_millis(r.age_ms.max(0) as u64),
+                age,
                 game: r.game,
             };
             self.live.restore_match(now, restored, names, out);
         }
         tracing::info!(matches = n, "matches read back from the database");
+    }
+
+    /// `a` and `b`'s Unranked or Ranked match of `at`, made by an earlier mm: remembered as if this
+    /// one had made it. The searches between the matches are not in the database, so a player's
+    /// next match stands for the search before it: one within `FAILED_REQUEUE` means the two did
+    /// not connect, as in [`Self::forget_failed_opponent`].
+    fn restore_opponents(&mut self, now: Instant, at: Instant, a: Uuid, b: Uuid) {
+        if now.saturating_duration_since(at) >= self.cfg.rematch_memory {
+            return;
+        }
+        // This mm has paired one of them since.
+        if [a, b].iter().any(|x| self.last_opponent.get(x).is_some_and(|l| l.at > at)) {
+            return;
+        }
+        self.forget_failed_opponent(at, a);
+        self.forget_failed_opponent(at, b);
+        let failures = self.failures_in_a_row(at, a, b);
+        self.history.insert(pair_key(a, b), PairHistory { last_match: at, failures, failed: false });
+        self.remember_opponents(at, a, b);
+    }
+
+    /// `a` and `b` were paired in Unranked or Ranked at `at`: each is the other's last opponent.
+    fn remember_opponents(&mut self, at: Instant, a: Uuid, b: Uuid) {
+        let in_a_row = self.in_a_row(at, a, b) + 1;
+        for (x, y) in [(a, b), (b, a)] {
+            let before = self.last_opponent.get(&x).map(|l| (l.opponent, l.at, l.in_a_row));
+            self.last_opponent.insert(x, LastOpponent { opponent: y, at, in_a_row, before, unplayed: false });
+        }
     }
 
     /// `uid`'s online connection (`o`) closed: if it was their last, their recent Ranked sets
@@ -1969,6 +2031,56 @@ impl Engine {
         self.finish(out, conn);
     }
 
+    /// A real Wii with no account opened its sign-in screen (`docs/wii.md`, "Signing in").
+    fn on_wii_signin(&mut self, now: Instant, conn: ConnId, w: &common::wii_signin::WiiSignin, out: &mut Vec<Output>) {
+        let Some(c) = self.conns.get_mut(&conn) else { return };
+        let Some(key) = common::chat::decode_hex_exact::<32>(&w.kx) else {
+            return self.wii_signin_failed(conn, msg::INVALID_REQUEST, out);
+        };
+        if self.wii_code_limiter.check(&ip_key(c.addr.ip()), now).is_err() {
+            return self.wii_signin_failed(conn, msg::TOO_MANY_CODES, out);
+        }
+        c.state = State::WiiSignin(key);
+        out.push(Output::WiiSignin { conn });
+    }
+
+    fn on_wii_signin_step(
+        &mut self,
+        wall: DateTime<Utc>,
+        conn: ConnId,
+        step: crate::wii_signin::Step,
+        out: &mut Vec<Output>,
+    ) {
+        use crate::wii_signin::Step;
+        use common::wii_signin::{seal_account, WII_SIGNIN_ACCOUNT, WII_SIGNIN_CODE};
+        let Some(Conn { state: State::WiiSignin(key), .. }) = self.conns.get(&conn) else { return };
+        let user = match step {
+            Step::Code(code) => {
+                return Self::send(out, conn, &serde_json::json!({"type": WII_SIGNIN_CODE, "code": code}));
+            }
+            Step::Failed(why) => return self.wii_signin_failed(conn, why, out),
+            Step::Approved(user) if user.is_banned(wall) => return self.wii_signin_failed(conn, msg::BANNED, out),
+            Step::Approved(user) => user,
+        };
+        let Some(code) = user.connect_code.as_deref() else {
+            return self.wii_signin_failed(conn, msg::NO_CONNECT_CODE, out);
+        };
+        let play_key = self.secret.derive(user.uid, user.play_key_version);
+        let account = [&user.uid.to_string(), &play_key, code, &user.display_name];
+        let Some((kx, sealed)) = seal_account(key, account) else {
+            return self.wii_signin_failed(conn, msg::INVALID_REQUEST, out);
+        };
+        tracing::info!(conn, uid = %user.uid, "signed in on a Wii with a code, in the game");
+        Self::send(out, conn, &serde_json::json!({"type": WII_SIGNIN_ACCOUNT, "kx": kx, "box": sealed}));
+        self.finish(out, conn);
+    }
+
+    fn wii_signin_failed(&mut self, conn: ConnId, why: &str, out: &mut Vec<Output>) {
+        tracing::info!(conn, "Wii sign-in ended: {why}");
+        Self::send(out, conn, &serde_json::json!({"type": common::wii_signin::WII_SIGNIN_CODE, "error": why}));
+        self.finish(out, conn);
+    }
+
     /// Ends an accepted ticket: `get-ticket-resp {error}`.
     fn fail_ticket(&mut self, out: &mut Vec<Output>, conn: ConnId, msg: impl Into<String>, latest: Option<String>) {
         let msg = msg.into();
@@ -2111,6 +2223,8 @@ impl Engine {
             // One account lookup in flight per connection: the game never sends a second
             // ticket before the answer to its first.
             State::Validating(_) => return self.refuse(out, conn, msg::INVALID_REQUEST),
+            // A sign-in screen has nothing more to say.
+            State::WiiSignin(_) => return self.refuse(out, conn, msg::INVALID_REQUEST),
             State::Online(o) => Some(o.clone()),
             State::Idle | State::Waiting(_) => None,
         };
@@ -2144,6 +2258,12 @@ impl Engine {
                 // Rooms, chat, Brawl Mods rooms and spectating need an online connection: `hello`
                 // first.
                 return self.fail_online(out, conn, msg::NOT_LOGGED_IN);
+            }
+            Ok(ClientMessage::WiiSignin(w)) => {
+                if matches!(self.conns.get(&conn), Some(Conn { state: State::Waiting(_), .. })) {
+                    return self.refuse(out, conn, msg::INVALID_REQUEST);
+                }
+                return self.on_wii_signin(now, conn, &w, out);
             }
             Ok(ClientMessage::ModsEndpoint(probe)) => {
                 // A Brawl Mods member's session, from its P2P socket: where its peers reach it.
@@ -2260,6 +2380,7 @@ impl Engine {
                 );
             }
             Ok(ClientMessage::ModsEndpoint(_)) => room_error(out, common::mods::MODS_ENDPOINT, msg::INVALID_REQUEST),
+            Ok(ClientMessage::WiiSignin(_)) => room_error(out, common::wii_signin::WII_SIGNIN, msg::INVALID_REQUEST),
             Ok(ClientMessage::Chat(req)) => self.on_chat(now, conn, &o, req, out),
             Ok(ClientMessage::Spectate(Ok(req))) => {
                 if let common::spectate::SpectateRequest::End(e) = &req {
@@ -3041,7 +3162,10 @@ impl Engine {
         self.unconnectable.retain(|_, at| now.saturating_duration_since(*at) < hold);
         self.twos_matches.retain(|_, (_, at)| now.saturating_duration_since(*at) < TWOS_MATCH_MEMORY);
         let window = self.cfg.requeue_window;
-        self.history.retain(|_, h| now.saturating_duration_since(h.last_match) < window);
+        let hold = self.cfg.unconnectable_hold;
+        self.history.retain(|_, h| {
+            now.saturating_duration_since(h.last_match) < if h.failed { window.max(hold) } else { window }
+        });
         let memory = self.cfg.rematch_memory;
         self.last_opponent.retain(|_, l| now.saturating_duration_since(l.at) < memory);
         self.rooms.tick(now, out);
@@ -3099,12 +3223,12 @@ impl Engine {
                 if now < not_before {
                     return; // on_tick retries
                 }
-                self.history.insert(key, PairHistory { last_match: now, failures });
+                self.history.insert(key, PairHistory { last_match: now, failures, failed: false });
             } else {
-                self.history.insert(key, PairHistory { last_match: now, failures: 0 });
+                self.history.insert(key, PairHistory { last_match: now, failures: 0, failed: false });
             }
         } else {
-            self.history.insert(key, PairHistory { last_match: now, failures: 0 });
+            self.history.insert(key, PairHistory { last_match: now, failures: 0, failed: false });
         }
         self.make_match(now, wall, &[conn, other], None, out);
     }
@@ -3120,7 +3244,7 @@ impl Engine {
     /// Pairs the tickets of a queue (Unranked or Ranked) until no pair is possible.
     fn pair_queue(&mut self, mode: Mode, now: Instant, wall: DateTime<Utc>, out: &mut Vec<Output>) {
         self.end_impossible_holds(mode, now);
-        while let Some((a, b, failures, game, boost)) = self.next_queue_pair(mode, now) {
+        while let Some((a, b, game, boost)) = self.next_queue_pair(mode, now) {
             let (ua, ub, both_in) = match (self.conns.get(&a), self.conns.get(&b)) {
                 (Some(Conn { state: State::Waiting(x), .. }), Some(Conn { state: State::Waiting(y), .. })) => {
                     if let Some(b) = boost {
@@ -3144,7 +3268,8 @@ impl Engine {
                 }
                 continue;
             }
-            self.history.insert(pair_key(ua, ub), PairHistory { last_match: now, failures });
+            let failures = self.failures_in_a_row(now, ua, ub);
+            self.history.insert(pair_key(ua, ub), PairHistory { last_match: now, failures, failed: false });
             let before = self.queue(mode).len();
             self.make_match(now, wall, &[a, b], None, out);
             if self.queue(mode).len() == before {
@@ -3156,11 +3281,7 @@ impl Engine {
                     self.reserved.remove(&x);
                 }
             }
-            let in_a_row = self.in_a_row(now, ua, ub) + 1;
-            for (x, y) in [(ua, ub), (ub, ua)] {
-                let before = self.last_opponent.get(&x).map(|l| (l.opponent, l.at, l.in_a_row));
-                self.last_opponent.insert(x, LastOpponent { opponent: y, at: now, in_a_row, before, unplayed: false });
-            }
+            self.remember_opponents(now, ua, ub);
         }
     }
 
@@ -3363,7 +3484,10 @@ impl Engine {
             return;
         }
         let key = pair_key(uid, last.opponent);
-        let failures = self.history.get(&key).filter(|h| h.last_match == last.at).map(|h| h.failures + 1);
+        let failures = self.history.get_mut(&key).filter(|h| h.last_match == last.at).map(|h| {
+            h.failed = true;
+            h.failures + 1
+        });
         if failures.is_some_and(|n| n >= self.cfg.max_connect_failures) && !self.unconnectable.contains_key(&key) {
             tracing::info!(%uid, other = %last.opponent, tries = failures, "queue pair kept apart: could not connect");
             self.unconnectable.insert(key, now);
@@ -3494,6 +3618,18 @@ impl Engine {
             && searched.saturating_duration_since(h.last_match) < FAILED_REQUEUE
     }
 
+    /// How many connects between `a` and `b` have failed in a row (Unranked and Ranked), however long
+    /// the two waited in between: a failure counts for `unconnectable_hold`. Bug report #1148: it
+    /// counted for `requeue_window` (60 s), and two players 642 rating points apart meet only after
+    /// 100 s of searching (`rating_band`), so every failure was their first and they were paired
+    /// again and again (8 failed matches in 26 minutes).
+    fn failures_in_a_row(&self, now: Instant, a: Uuid, b: Uuid) -> u32 {
+        self.history
+            .get(&pair_key(a, b))
+            .filter(|h| h.failed && now.saturating_duration_since(h.last_match) < self.cfg.unconnectable_hold)
+            .map_or(0, |h| h.failures + 1)
+    }
+
     /// How many matches in a row `a` and `b` have just had with each other: 0 unless they were
     /// each other's last opponent (within `rematch_memory`), or the last before an `unplayed` one.
     fn in_a_row(&self, now: Instant, a: Uuid, b: Uuid) -> u32 {
@@ -3536,8 +3672,8 @@ impl Engine {
     /// `rematch_hold` (`rematch_repeat_hold` after two or more matches in a row). A pair matched within `requeue_window` whose new search came within
     /// `FAILED_REQUEUE` of it failed its P2P connect (Slippi requeues with a new ticket): anyone
     /// else in the queue goes first; the same two again only after the backoff, and not for
-    /// `unconnectable_hold` after `max_connect_failures`. Returns (older, newer, failures so far).
-    fn next_queue_pair(&self, mode: Mode, now: Instant) -> Option<(ConnId, ConnId, u32, String, Option<Boost>)> {
+    /// `unconnectable_hold` after `max_connect_failures`. Returns (older, newer, game, boost).
+    fn next_queue_pair(&self, mode: Mode, now: Instant) -> Option<(ConnId, ConnId, String, Option<Boost>)> {
         let ranked = mode == Mode::Ranked;
         let queue: Vec<(ConnId, &Waiting)> = self
             .queue(mode)
@@ -3563,7 +3699,7 @@ impl Engine {
                     && wb.game == wa.game
                     && self.hold_check(mode, now, wa, wb, r.until) == HoldCheck::Pair
             }) {
-                return Some((*a, *b, 0, wa.game.clone(), None));
+                return Some((*a, *b, wa.game.clone(), None));
             }
         }
         for (i, (a, wa)) in queue.iter().enumerate() {
@@ -3573,7 +3709,7 @@ impl Engine {
             }
             // (ticket, how good the pair is: lower is better); the first of equals wins.
             let mut fresh: Option<(ConnId, PairScore, String, Option<Boost>)> = None;
-            let mut retry: Option<(ConnId, u32, PairScore, String, Option<Boost>)> = None;
+            let mut retry: Option<(ConnId, PairScore, String, Option<Boost>)> = None;
             for (b, wb) in &queue[i + 1..] {
                 if wa.user.uid == wb.user.uid {
                     continue;
@@ -3643,16 +3779,13 @@ impl Engine {
                 let not_before = h.last_match + P2P_CONNECT_WINDOW + self.cfg.repair_backoff * failures;
                 if failures < self.cfg.max_connect_failures
                     && now >= not_before
-                    && retry.as_ref().is_none_or(|(_, _, d, _, _)| diff < *d)
+                    && retry.as_ref().is_none_or(|(_, d, _, _)| diff < *d)
                 {
-                    retry = Some((*b, failures, diff, game, boost));
+                    retry = Some((*b, diff, game, boost));
                 }
             }
-            if let Some((b, _, game, boost)) = fresh {
-                return Some((*a, b, 0, game, boost));
-            }
-            if let Some((b, failures, _, game, boost)) = retry {
-                return Some((*a, b, failures, game, boost));
+            if let Some((b, _, game, boost)) = fresh.or(retry) {
+                return Some((*a, b, game, boost));
             }
         }
         None
@@ -4149,6 +4282,60 @@ mod tests {
 
     fn disconnected(out: &[Output], conn: ConnId) -> bool {
         out.contains(&Output::Disconnect { conn })
+    }
+
+    #[test]
+    fn a_wii_with_no_account_is_signed_in_with_a_code() {
+        use crate::wii_signin::Step;
+        let mut h = Harness::new(EngineConfig::default());
+        let a = user("AAAA#1", "alice");
+        let own = common::chat::random_secret();
+        let ask = json!({"type": "wii-signin", "kx": hex::encode(common::chat::kx_public(&own))}).to_string();
+        h.connect(1, 1);
+        assert_eq!(h.raw(1, ask.as_bytes()), vec![Output::WiiSignin { conn: 1 }]);
+        let out = h.input(Input::WiiSignin { conn: 1, step: Step::Code("012345".into()) });
+        assert_eq!(sent(&out, 1), vec![json!({"type": "wii-signin-code", "code": "012345"})]);
+        // The screen may stay open far past the time a silent connection gets.
+        assert!(h.advance(Duration::from_secs(1200)).is_empty());
+        let out = h.input(Input::WiiSignin { conn: 1, step: Step::Approved(Box::new(a.clone())) });
+        let answer = &sent(&out, 1)[0];
+        assert_eq!(answer["type"], "wii-signin-account");
+        let (kx, sealed) = (answer["kx"].as_str().unwrap(), answer["box"].as_str().unwrap());
+        let key = h.secret.derive(a.uid, a.play_key_version);
+        assert!(!answer.to_string().contains(&key));
+        let opened = common::wii_signin::open_account(&own, kx, sealed).unwrap();
+        assert_eq!(opened, [a.uid.to_string(), key, "AAAA#1".into(), "alice".into()]);
+        assert!(disconnected(&out, 1));
+
+        // Banned meanwhile, a code that ran out, no key at all, and an answer for a connection that is gone.
+        let mut banned = a.clone();
+        banned.banned_until = Some(Utc::now() + chrono::Duration::days(3650));
+        for (conn, step, why) in [
+            (2, Step::Approved(Box::new(banned)), msg::BANNED),
+            (3, Step::Failed(msg::CODE_RAN_OUT), msg::CODE_RAN_OUT),
+        ] {
+            h.connect(conn, 1);
+            h.raw(conn, ask.as_bytes());
+            let out = h.input(Input::WiiSignin { conn, step });
+            assert_eq!(sent(&out, conn), vec![json!({"type": "wii-signin-code", "error": why})]);
+            assert!(disconnected(&out, conn));
+        }
+        h.connect(4, 1);
+        let out = h.raw(4, br#"{"type": "wii-signin", "kx": "12"}"#);
+        assert_eq!(sent(&out, 4)[0]["error"], msg::INVALID_REQUEST);
+        assert!(h.input(Input::WiiSignin { conn: 9, step: Step::Code("1".into()) }).is_empty());
+
+        // Ten codes a minute from one address.
+        for i in 0..11u32 {
+            h.connect_from(20 + i as ConnId, "198.51.100.7:5000");
+            let out = h.raw(20 + i as ConnId, ask.as_bytes());
+            if i < 10 {
+                assert_eq!(out.len(), 1);
+                h.input(Input::Disconnected { conn: 20 + i as ConnId });
+            } else {
+                assert_eq!(sent(&out, 30)[0]["error"], msg::TOO_MANY_CODES);
+            }
+        }
     }
 
     #[test]
@@ -5073,6 +5260,59 @@ mod tests {
         assert_eq!(pair_of(&m[0]), pair_key(u[0].uid, u[1].uid));
     }
 
+    /// Bug report #1148: DDK#449 and ANGE#185, 642 rating points apart, met only after 100 s of
+    /// searching each time; by then their last failed connect was forgotten and never added up.
+    #[test]
+    fn ranked_failures_add_up_however_long_the_pair_waits_in_between() {
+        let mut h = Harness::new(EngineConfig::default());
+        let mut u = h.users(2);
+        (u[0].rating, u[1].rating) = (2176.0, 1534.0);
+        for x in &u {
+            h.add(x);
+        }
+        let mut conn = 0;
+        let mut requeue = |h: &mut Harness| -> Vec<Output> {
+            conn += 2;
+            h.connect(conn - 1, 1);
+            h.connect(conn, 2);
+            let mut out = h.ranked(conn - 1, &u[0]);
+            out.extend(h.ranked(conn, &u[1]));
+            out
+        };
+        // Three matches, each 100 s into the search, each connect failed.
+        for _ in 0..3 {
+            assert!(matches(&requeue(&mut h)).is_empty());
+            assert!(matches(&h.advance(Duration::from_secs(99))).is_empty());
+            assert_eq!(matches(&h.advance(Duration::from_secs(1))).len(), 1);
+            h.now += Duration::from_secs(9);
+        }
+        // Kept apart now.
+        assert!(matches(&requeue(&mut h)).is_empty());
+        for _ in 0..5 {
+            assert!(matches(&h.advance(Duration::from_secs(100))).is_empty());
+        }
+        assert_eq!(h.e.waiting_count(), 2);
+    }
+
+    /// A connect that worked ends the run of failed ones.
+    #[test]
+    fn a_match_that_connected_ends_the_run_of_failed_connects() {
+        let mut h = Harness::new(EngineConfig { rematch_hold: Duration::ZERO, ..Default::default() });
+        let u = h.users(2);
+        let mut conn = 0;
+        // Two failed, one that lasted five minutes, two failed: never three in a row.
+        for lasted in [9, 9, 300, 9, 9] {
+            conn += 2;
+            h.connect(conn - 1, 1);
+            h.connect(conn, 2);
+            let mut out = h.ranked(conn - 1, &u[0]);
+            out.extend(h.ranked(conn, &u[1]));
+            out.extend(h.advance(Duration::from_secs(20)));
+            assert_eq!(matches(&out).len(), 1);
+            h.now += Duration::from_secs(lasted);
+        }
+    }
+
     #[test]
     fn unranked_regions_then_widening() {
         let regions = RegionMap::parse(r#"{"na": ["203.0.113.0/28"], "eu": ["203.0.113.16/28"]}"#).unwrap();
@@ -5703,6 +5943,86 @@ mod tests {
         let m = matches(&h.advance(Duration::from_secs(1)));
         assert_eq!(m.len(), 1);
         assert_eq!(pair_of(&m[0]), pair_key(u[0].uid, u[1].uid));
+    }
+
+    /// Prod 2026-12-29: a deploy restarted mm during a Ranked set, and its two players, who searched
+    /// again within 10 s of each other after it, were paired again at once. The matches read back
+    /// when mm starts are its players' last opponents: 60 s after one, 5 min after two in a row.
+    #[test]
+    fn the_rematch_hold_outlives_a_restart() {
+        let row = |id: &str, mode: Mode, p: [&MmUser; 2], age: u64| common::db::RecentMatch {
+            match_id: id.into(),
+            mode: mode.as_u8() as i16,
+            players: vec![p[0].uid, p[1].uid],
+            is_host: p[0].uid,
+            room_code: None,
+            age_ms: age as i64 * 1000,
+            game: String::new(),
+        };
+        // The rows of an earlier mm, then u0 and u1 search: how long until they are paired.
+        let waits = |rows: &dyn Fn(&[MmUser]) -> Vec<common::db::RecentMatch>| -> u64 {
+            let mut h = Harness::new(EngineConfig::default());
+            h.now += Duration::from_secs(3600);
+            h.advance(Duration::ZERO);
+            let u = h.rated(&[1500.0, 1510.0, 1490.0]);
+            h.input(Input::MatchesRestored(rows(&u)));
+            h.connect(1, 41000);
+            h.connect(2, 41000);
+            h.ranked(1, &u[0]);
+            let mut out = h.ranked(2, &u[1]);
+            for s in 0..=300 {
+                if let [m] = &matches(&out)[..] {
+                    assert_eq!(pair_of(m), pair_key(u[0].uid, u[1].uid));
+                    return s;
+                }
+                out = h.advance(Duration::from_secs(1));
+            }
+            panic!("never paired");
+        };
+        let (r, un) = (Mode::Ranked, Mode::Unranked);
+        assert_eq!(waits(&|_| vec![]), 0);
+        assert_eq!(waits(&|u| vec![row("a", r, [&u[0], &u[1]], 540)]), 60);
+        assert_eq!(waits(&|u| vec![row("a", un, [&u[1], &u[0]], 1100), row("b", r, [&u[0], &u[1]], 540)]), 300);
+        // Someone else since, too long ago, or a Direct match: nothing to hold them back for.
+        assert_eq!(waits(&|u| vec![row("a", r, [&u[0], &u[1]], 1100), row("b", r, [&u[0], &u[2]], 540)]), 0);
+        assert_eq!(waits(&|u| vec![row("a", r, [&u[0], &u[1]], 1800)]), 0);
+        assert_eq!(waits(&|u| vec![row("a", Mode::Direct, [&u[0], &u[1]], 540)]), 0);
+        // u0 did not connect to u2 and was paired with u1 8 s later: their second in a row.
+        let failed = |u: &[MmUser]| {
+            let (a, b, c) = (&u[0], &u[1], &u[2]);
+            vec![row("a", r, [a, b], 1100), row("b", r, [a, c], 548), row("c", r, [a, b], 540)]
+        };
+        assert_eq!(waits(&failed), 300);
+    }
+
+    /// The rows come up to a minute after mm started: a match it made meanwhile is the newer one,
+    /// and its own row does not count it twice.
+    #[test]
+    fn restored_matches_do_not_replace_newer_ones() {
+        let mut h = Harness::new(EngineConfig::default());
+        h.now += Duration::from_secs(3600);
+        h.advance(Duration::ZERO);
+        let u = h.rated(&[1500.0, 1510.0, 1490.0]);
+        h.connect(1, 41000);
+        h.connect(2, 41000);
+        h.ranked(1, &u[0]);
+        let made = matches(&h.ranked(2, &u[1]));
+        let id = made[0].match_id.clone();
+        h.now += Duration::from_secs(30);
+        h.advance(Duration::ZERO);
+        let row = |id: &str, a: &MmUser, b: &MmUser, age_ms: i64| common::db::RecentMatch {
+            match_id: id.into(),
+            mode: Mode::Ranked.as_u8() as i16,
+            players: vec![a.uid, b.uid],
+            is_host: a.uid,
+            room_code: None,
+            age_ms,
+            game: String::new(),
+        };
+        h.input(Input::MatchesRestored(vec![row("old", &u[0], &u[2], 600_000), row(&id, &u[0], &u[1], 29_990)]));
+        let now = h.now;
+        assert_eq!(h.e.in_a_row(now, u[0].uid, u[1].uid), 1);
+        assert_eq!(h.e.in_a_row(now, u[0].uid, u[2].uid), 0);
     }
 
     /// `MM_REMATCH_HOLD_SECS=0` (the test harness) turns the 5 min hold off as well.
@@ -6619,7 +6939,10 @@ mod tests {
     fn the_android_app_plays_on_until_its_own_release() {
         let mut h = Harness::new(EngineConfig {
             emissary_release_url: Some("https://example.invalid/releases/latest".into()),
-            android_releases_url: Some("https://example.invalid/releases".into()),
+            app_releases_urls: BTreeMap::from([
+                ("android", "https://example.invalid/releases".into()),
+                ("ps3", "https://example.invalid/ps3/releases".into()),
+            ]),
             ..Default::default()
         });
         h.e.set_feed_versions(FeedVersions::from_pairs(&[("win", "3.6.0"), ("mac", "3.6.0")]));
@@ -6645,15 +6968,21 @@ mod tests {
         assert_eq!(refusal(&mut h, "emissary", "android", "3.5.0"), None);
         assert_eq!(refusal(&mut h, "dolphin", "android", "3.5.0"), None);
         // The app's newest release is 3.5.0, a launcher release behind.
-        h.input(Input::AndroidRelease("3.5.0".into()));
+        h.input(Input::AppRelease("android", "3.5.0".into()));
         assert_eq!(refusal(&mut h, "emissary", "android", "3.5.0"), None);
         assert_eq!(refusal(&mut h, "dolphin", "android", "3.5.0"), None);
         assert_eq!(refusal(&mut h, "dolphin", "android", "3.4.0"), Some(msg::update_to("3.5.0")));
         assert_eq!(refusal(&mut h, "dolphin", "win", "3.5.0"), Some(msg::update_to("3.6.0")));
         // The app catches up: its older version is refused, without the desktop recomp's version.
-        h.input(Input::AndroidRelease("3.6.0".into()));
+        h.input(Input::AppRelease("android", "3.6.0".into()));
         assert_eq!(refusal(&mut h, "emissary", "android", "3.5.0"), Some(msg::update_emissary_to(None)));
         assert_eq!(refusal(&mut h, "emissary", "android", "3.6.0"), None);
+        // The PlayStation 3 port has its own: not read yet, then read.
+        assert_eq!(refusal(&mut h, "dolphin", "ps3", "3.4.0"), None);
+        h.input(Input::AppRelease("ps3", "3.4.0".into()));
+        assert_eq!(refusal(&mut h, "dolphin", "ps3", "3.4.0"), None);
+        assert_eq!(refusal(&mut h, "emissary", "ps3", "3.3.0"), Some(msg::update_ps3_to("3.4.0")));
+        assert_eq!(refusal(&mut h, "emissary", "android", "3.5.0"), Some(msg::update_emissary_to(None)));
     }
 
     /// A running recomp older than the latest release is told so (`emissary-update`) as it comes
@@ -6876,8 +7205,9 @@ mod tests {
         h.room(1, json!({"type": "room-back"}));
         let out = h.room(2, json!({"type": "room-back"}));
         assert_eq!(state_of(&out, 2)["status"], "waiting");
-        // The host's game closes: bob is the host, and the room stays.
-        let mut out = h.input(Input::Disconnected { conn: 1 });
+        // The host's game closes (it leaves the room first): bob is the host, and the room stays.
+        let mut out = h.room(1, json!({"type": "room-leave"}));
+        out.extend(h.input(Input::Disconnected { conn: 1 }));
         out.extend(h.room(2, json!({"type": "room-public", "public": false})));
         let s = state_of(&out, 2);
         assert_eq!((s["host"].as_u64(), s["public"].as_bool()), (Some(2), Some(false)));

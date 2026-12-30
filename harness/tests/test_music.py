@@ -2,11 +2,13 @@
 to the match.
 
 - test_an_own_song_plays_and_loops: a WAV of eight tones is imported and made Final Destination's one
-  track, offline, with a second song so long that Project+'s card has no room for it: the game reads a
-  larger card than the file. The match streams the song, its sound is the song's, and past the end of
-  the file it goes on at its start. The card's file is not written.
+  track, offline, after songs of 1.6 GB, which Project+'s card has no room for (bug #1100): the game reads a
+  larger card than the file, and the song from past its first 3 GB. The match streams the song, its sound is the
+  song's, and past the end of the file it goes on at its start. The card's file is not written.
 - test_only_the_owner_hears_it_online: an Unranked game where one player has it, and a skin on as well: their
   game plays it and shows the skin, the other's plays the stage's own, and the confirmed frames agree.
+- test_a_replay_plays_the_games_song: an Unranked game of one player with a song of their own, then its replay with
+  another song set as the stage's one track since (bug #1127): the replay plays the song of the game, in sync.
 - test_the_waiting_room_plays_the_players_songs: two songs for the online waiting room (bug #1021), whose stage keeps its own:
   the room draws one of the two, by the odds in the stage's file.
 - test_a_list_too_long_leaves_the_fighters_commands_alone: more songs on Battlefield than the game has room for, as an
@@ -37,11 +39,13 @@ import numpy as np
 import pytest
 
 from ppharness import brawl as B
+from ppharness import replay as R
 from ppharness.backend import OnlineBackend
 from ppharness.instance import DolphinInstance, InstanceConfig
 from ppharness.recomp import RecompInstance, game_output
 
 from test_online_game import ROOT, _boot, _both, _peer_shown, online_set, ppom  # noqa: E402
+from test_replay import _comm_replay_plays, _comm_viewer  # noqa: E402
 from test_online_unranked import _backend, _make_backend, _search_unranked  # noqa: E402
 from test_skin_online import SKIN_SOURCE, _play_setup, pick_slot, tag_path  # noqa: E402
 import mod_adapt  # noqa: E402
@@ -86,6 +90,37 @@ def _one_track(*lists: str) -> list[Any]:
     return [{"op": "one", "lists": names, "key": "c:$1"}]
 
 
+def _fill_library(user_data: Path, count: int, size: int) -> list[str]:
+    """Puts songs of `size` bytes in the player's library, in one file of zeros that takes no time to make: their ids."""
+    songs = user_data / "music" / "songs"
+    songs.mkdir(parents=True)
+    with open(songs / "filler.brstm", "wb") as f:
+        f.truncate(size)
+    ids = [f"{i:06x}ffffff" for i in range(count)]
+    about = {"on": True, "seconds": 60.0, "loop": None, "volume": 80, "file": "filler.brstm", "size": size, "outline": [], "addedAt": 0}
+    (songs.parent / "library.json").write_text(json.dumps({"songs": [{"id": i, "name": f"Filler {i[:6]}", **about} for i in ids], "playlists": []}))
+    return ids
+
+
+def _places(overlay: bytes) -> dict[str, int]:
+    """Where each file of the launcher's starts on the card an overlay (version 3) makes."""
+    count, files = (int.from_bytes(overlay[at:at + 4], "little") for at in (8, 12))
+    at, names, out = 24, [], {}
+    for _ in range(files):
+        n = int.from_bytes(overlay[at:at + 2], "little")
+        names.append(Path(overlay[at + 2:at + 2 + n].decode()).name)
+        at += 2 + n
+    for _ in range(count):
+        offset, length, file = (int.from_bytes(overlay[a:b], "little") for a, b in ((at, at + 8), (at + 8, at + 12), (at + 12, at + 16)))
+        at += 16
+        if file < files:
+            out.setdefault(names[file], offset)
+            at += 8
+        elif file == 0xFFFFFFFF:
+            at += length
+    return out
+
+
 def _streams(out: str) -> list[str]:
     return re.findall(r"SDStreamOpen[^\n]*/strm/([^\n]+)\.brstm", out)
 
@@ -114,15 +149,17 @@ def test_an_own_song_plays_and_loops(dolphin: Callable[..., DolphinInstance], gp
     if PLUGIN.exists():
         patch_sd.patch_image(card, [(PLUGIN.read_bytes(), patch_sd.plugin_sd_path(PLUGIN))])
     stamp, size = card.stat().st_mtime_ns, card.stat().st_size
-    # Fifty minutes of quiet noise: 110 MB, twice what is free on Project+'s card.
-    noise = np.random.default_rng(1).normal(0, 0.05, 50 * 60 * RATE).clip(-0.9, 0.9)
+    fillers = _fill_library(user_data, 4, 400 << 20)
     got = music_setup(user_data, inst.user_dir / "Online", "offline", ("pplus", "Project+"), card,
-                      f"import:{_tones(tmp_path / 'tones.wav')}", f"import:{_wav(tmp_path / 'long.wav', noise)}",
-                      *_one_track("Final_Destination"), {"op": "add", "lists": ["Smashville"], "key": "c:$2"})
+                      f"import:{_tones(tmp_path / 'tones.wav')}", *_one_track("Final_Destination"),
+                      *({"op": "add", "lists": ["Smashville"], "key": f"c:{i}"} for i in fillers))
     song = got["songs"][0][0]
     overlay = json.loads(cards.read_text())["cards"][0]["overlay"]
-    head = Path(overlay).read_bytes()[:24]
-    assert head[:8] == b"BOSDOVL3" and int.from_bytes(head[16:24], "little") > size + (50 << 20)
+    changes = Path(overlay).read_bytes()
+    assert changes[:8] == b"BOSDOVL3" and int.from_bytes(changes[16:24], "little") > size + (1600 << 20)
+    place = next(at for name, at in _places(changes).items() if name.startswith(song))
+    print("the song is", place >> 20, "MB into the card")
+    assert place > 3 << 30
 
     if isinstance(inst, RecompInstance):
         inst.env["WIICOMPILED_AUDIO_DUMP"] = str(tmp_path / "audio.raw")
@@ -335,9 +372,9 @@ def two_stages(tmp_path_factory: pytest.TempPathFactory) -> Iterator[OnlineBacke
 
 
 def owner_and_other(be: OnlineBackend, dolphin: Callable[..., DolphinInstance], gpu_backend: str, tmp_path: Path,
-                    user_data: Path, own: Callable[[Path], None]) -> tuple[dict[str, Any], list[list[str]]]:
+                    user_data: Path, own: Callable[[Path], None], short: bool = True) -> tuple[dict[str, Any], list[list[str]]]:
     """An Unranked game of one whose card `own` changes (own-a) against one without (own-b): how the frames' checksums
-    compare, and the songs each opened."""
+    compare, and the songs each opened. `short`: one stock, by test rules, which no replay of it can be built with."""
     ua, ub = be.create_user("owna", "OWNA"), be.create_user("ownb", "OWNB")
     cards = user_data / "skins" / "cards" / "play.json"
     a = _boot(dolphin, "own-a", be, ua, gpu_backend, "shots", "gameplay", tmp_path, before_launch=own,
@@ -346,7 +383,7 @@ def owner_and_other(be: OnlineBackend, dolphin: Callable[..., DolphinInstance], 
     _both(a.to_main_menu, b.to_main_menu)
     _both(a.to_online_page, b.to_online_page)
     _both(lambda: a.to_css("unranked"), lambda: b.to_css("unranked"))
-    for g in (a, b):
+    for g in (a, b) if short else ():
         B.write_rules(g.c, stocks=1, minutes=2, items_off=True)
         ppom.allow_test_rules(g.c)
     B.tap(b.c, 0, ["X"], release=30)   # (another costume: both have the same fighter)
@@ -379,6 +416,42 @@ def test_only_the_owner_hears_it_on_a_mod(two_stages: OnlineBackend, dolphin: Ca
     checks, streams = owner_and_other(two_stages, dolphin, gpu_backend, tmp_path, user_data, own)
     assert checks["mismatches"] == 0 and checks["compared"] > 300, checks
     assert songs[0] in streams[0] and songs[0] not in streams[1], streams
+
+
+@pytest.mark.server
+def test_a_replay_plays_the_games_song(two_stages: OnlineBackend, dolphin: Callable[..., DolphinInstance],
+                                       gpu_backend: str, tmp_path: Path) -> None:
+    user_data, stages, pplus = tmp_path / "launcher", ["Battlefield", "Final_Destination"], ("pplus", "Project+")
+    t = np.arange(4 * RATE) / RATE
+    other = _wav(tmp_path / "other.wav", 0.4 * np.sin(2 * np.pi * 500 * t))
+    songs: list[str] = []
+    folder: list[Path] = []
+
+    def own(d: Path) -> None:
+        got = music_setup(user_data, d / "Online", "play", pplus, d / "Wii" / "sd.raw",
+                          f"import:{_tones(tmp_path / 'tones.wav')}", f"import:{other}", *_one_track(*stages))
+        songs.extend(s[0] for s in got["songs"])
+        folder.append(d)
+
+    checks, streams = owner_and_other(two_stages, dolphin, gpu_backend, tmp_path, user_data, own, short=False)
+    mine, since = (f"bo/{s[:6]}" for s in songs)
+    assert checks["mismatches"] == 0 and mine in streams[0] and mine not in streams[1], (checks, streams)
+    recorded = next(iter(folder[0].rglob("*.brep")))
+    fa = R.read(recorded)
+    print("recorded", recorded.name, "song", hex(int(fa.setup.get("song", 0))))
+    assert fa.setup.get("song", 0) > 0x80000000, fa.setup.keys()
+
+    def another(d: Path) -> None:
+        music_setup(user_data, d / "Online", "replays", pplus, d / "Wii" / "sd.raw",
+                    {"op": "one", "lists": stages, "key": f"c:{songs[1]}"})
+
+    cards = str(user_data / "skins" / "cards" / "replays.json")
+    v, inst, status = _comm_viewer(two_stages, dolphin, gpu_backend, fa, tmp_path, core_ini={"WiiSDCardList": cards},
+                                   before_launch=another)
+    _comm_replay_plays(v, fa, status)
+    played = _streams(game_output(inst))
+    print("the replay played", played)
+    assert played[-1] == mine and since not in played, played
 
 
 def _tones_heard(dump: Path, part: tuple[int, int], tones: list[int]) -> float:

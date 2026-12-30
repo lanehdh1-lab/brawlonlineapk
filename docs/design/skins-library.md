@@ -56,6 +56,8 @@ commit that made this branch client-side is one removal, so reverting it brings 
     and file words decide which is which, with vBrawl/Brawl versions last.
   - Matches pictures to costumes by name. When there is only one costume, the only picture of
     each kind goes with it.
+  - Some packs count their pictures from 1 instead of using the costumes' numbers (costumes 00, 01, 03
+    with pictures 1 to 3). Where there are as many as costumes, they go to the costumes in order.
   - Limits: 64 MB for a picked file or a download, 32 MB unpacked for one entry, 2048² for a
     picture.
   - .rar and .7z are read too (§10.2).
@@ -69,6 +71,10 @@ Project+ has 44 Masquerade lists, `pf/info/costumeslots/<cosmetic:02>.masq`. Eac
 - Each enabled skin of a fighter appends one pair in `addedAt` order. The pair's colour is the
   base slot's, so the slot is `card list length + index`. Mario on 3.2.1 has 18 slots, which
   leaves 32 free.
+- **Knuckles has 25 slots, so 7 extra ones** (`costume_slots.rs max_slots`). His list is the last in the game's
+  memory (`0x80547000` + 42 * 102), and data of Project+'s codes lies from its byte 52 on. Until 2026-12-29 an 8th
+  skin's pair and the list's end were lost there: the character select went on past his skins into slots with no
+  costume (bug report #1152).
 - A game has at most 64 skins on (`library.rs MAX_SKINS_ON`), Project+ and the other builds each. The map of
   extra slots in the plugin and the core has 64 entries (§8), and an extra slot missing from it would go to the
   opponent as it is. `set_enabled` and `set_replace` refuse one more; `place` stops there too.
@@ -149,6 +155,11 @@ in it with the checks' verdict and its pictures, and installs all of them or the
 there, with no second download. A mod's file never changes under its id, so it is looked at once per
 machine, and its skins are checked again when the rules or the card change (§4). All of them together keep
 to 128 MB; the ones opened longest ago go first.
+
+The wait is GameBanana's: a file nobody fetched lately comes at 50-200 KB/s with up to 12 s before its first byte,
+while the checks of a pack of 18 costumes take about a second. A download that sends nothing for 15 s is asked for
+again from the byte it stopped at, four times in all (`sources.rs` `get_file`); until 2026-12-29 it was given up after
+30 s, with an install of the same mod waiting behind it (bug report #1152).
 
 A mod's page, installed or not, also asks GameBanana for what its author wrote and for the author's page
 (`skins_aboutMod`), each time it opens. The description is HTML by a stranger: `description_blocks.ts` takes
@@ -412,7 +423,7 @@ Downloaded, with how many skins there are, and Install.
     (`switchOf`; bug report #1012).
 - **Textures** (`texture_packs.tsx`, skins.md §4): the HD textures and the player's own packs, each with a
   switch, its size and Remove.
-- **A page of its own** (`detail_frame.tsx`) opens over the list, which keeps its place; the arrow or Escape goes
+- **A page of its own** (`detail_frame.tsx`) opens over the list, which keeps its place; the arrow, Escape or the mouse's back button (`use_back_closes.ts`) goes
   back. On the left are the pictures and the live preview (`viewer.tsx`, a Dolphin started by Preview only).
   - A mod's (`listing_details.tsx`, §4.1): Install works at once; each costume has its verdict, and can be
     previewed or installed alone.
@@ -484,7 +495,7 @@ started with a list, `[Core] WiiSDCardList`:
   | Brawl Minus | 2,048 MB | 774 MB |
   | P+TMM training pack | 2,000 MB | 46 MB |
 
-  So Play's overlays show the game a card up to 1 GB larger (`card_overlay.rs GROW_BYTES`, `write_play_overlay`;
+  So Play's overlays show the game a card up to 2 GB larger (`card_overlay.rs GROW_BYTES`, `write_play_overlay`;
   overlay version 3, skins.md §3.3). The image keeps its size. A FAT32 card has two equal file tables, one after
   the other: they become one table of twice the size, so the data starts where it did and no file moves. A card
   whose table has entries to spare (Raturdays) keeps both. vBrawl's grows by about 670 MB, all its table has
@@ -513,8 +524,13 @@ started with a list, `[Core] WiiSDCardList`:
 
 Adding costumes to another build needs that build's own costume lists (BrawlEx's `CSSSlotConfig` and
 `CosmeticConfig`, nothing at all in vBrawl), so there a skin **takes the place of a costume**: the
-player picks the game and the costume's number, and the overlay has the skin under that costume's
+player picks the game and the costume, and the overlay has the skin under that costume's
 file name (`pf/fighter/<folder>/Fit<Name><NN>.pac`). Nothing else changes.
+
+- **The menu of costumes** has them as the character select does: in its order, by portrait, numbered by their place
+  there from 00 (`build_pictures.rs costumes_shown`, bug report #1143; until 2026-12-29 it showed the files' numbers).
+  A file's number is seldom its place: Ganondorf's files go 00, 04, 03, 02, 01, 05, so the red costume, fifth, is
+  `FitGanon01.pac`. `skins.json` keeps the file's number (`replaces`). A file no place loads is last, as `45.pac`.
 
 - The file is written in the form that build's own file has (packed or plain ARC).
 - A skin may be as large as that fighter's largest costume in that build.
@@ -620,6 +636,12 @@ costume every machine has, and a skin shown online has the stock skeleton (§10.
   the match the plugin lends the player's own port a record named with a reserved marker: `U+E001,
   U+E000|S` for CSS slot S (`FitFox$E001E014.pac`). The launcher puts that file on Play's card
   (`online/play_files.rs`), within the free space of the card as made larger (§7.1) less 8 MB.
+- **In the teams' costumes** (a room's TEAMS, P+'s plain team battle) P+'s Tag Based Costumes do nothing while their
+  Code Menu line is at its default, as it is online, so until 2026-12-26 a skin there had its pictures and the stock
+  costume (bug report #1081). The line can't be set, as Dolphin compares it between the machines. In a match with a skin
+  the plugin gives `gmSelCharData+0x33` (the team battle kind the loader looks at) the value 0 while the game asks for a
+  fighter's files (`online_match.cpp hkFighterFiles`), and lends no tag records but the skins'. A skin whose stock slot
+  the team colour replaces with another costume shows neither its pictures nor itself, the player's own too.
 - **The waiting room** is this machine's alone, so its fighter keeps the extra slot itself (`training_room.cpp
   fillPlayer`), not the lock-in's stock one.
 - **From game 2 on** the game loads the last match's P2 into slot 1 as the CSS is left, in the stock costume. The match
@@ -641,9 +663,11 @@ costume every machine has, and a skin shown online has the stock skeleton (§10.
     of it is in a match's saved state. `picsBase` is 0 when that memory is not free.
   - Brawl's HUD sets both pictures through MuObject `0x800B7224(obj, material, name, ResFile*)`: the
     portrait `InfFace.<n>`, P+'s stock icons (`0x80570D38`) `InfStc.<n>`. The plugin hooks it. The
-    portrait's ResFile is part of the port's IfPlayer part (`+0x294`; the port at `+0x24`, the five
-    stock icon objects at `+0x8C..+0x9C`, the portrait's at `+0xB8`), which gives the port. Stock
-    pictures for a role the file lacks.
+    portrait's ResFile is part of the port's IfPlayer (`+0x294`; the five stock icon objects at
+    `+0x8C..+0x9C`, the portrait's at `+0xB8`), and that IfPlayer's place in `g_IfMngr`'s list (`+0x4C`)
+    gives the port. Stock pictures for a role the file lacks. Until 2026-12-26 the port was read at the
+    IfPlayer's `+0x24`, which is the team in a team battle: a red player's skin had its pictures on
+    every red player (bug report #1081).
   - The portrait is known by that ResFile and object, not by the name: the name is the one in the file, and
     Project+ 3.2.1's files have others than `InfFace.<n>` for costumes of 20 fighters (Roy's `Roy_Standard_1_BP`, all of
     Pikachu's). Until 2026-12-24 the plugin went by the name, so a skin that stands for one of those costumes had the stock
@@ -707,10 +731,17 @@ The player can choose which of Project+'s costumes the others see for a skin (`L
 skin is an extra costume or takes the place of one. So two skins that stand for one costume, or that replace two
 costumes, can each look different to everyone else.
 
-- **Which costumes.** Only one with exactly the skin's skeleton, as the others' machines play the match with it
-  (`same_skeleton`; `others` in `skins_replace_slots`, the rest are greyed out). A skin that plays offline only may have
+- **Which costumes.** The ones whose place the skin may take online (§7.2.1): the others' machines play the match with
+  that costume's skeleton, so the skin must have it or be fitted to it (§10.4; `others` in `skins_replace_slots`, the rest
+  are greyed out). Until 2026-12-27 only the ones with the very skeleton of the library's file, so a Ganondorf skin could
+  replace his costumes in Melee's clothes and not be seen as them. A skin that plays offline only may have
   any: it is never on its player's port online. Checked when it is chosen (`may_stand_for`) and again at each Play
-  (`with_fallback`): one that no longer fits is left out for that start, with a line in main.log.
+  (`online_skin`): one that no longer fits is left out for that start, with a line in main.log.
+- **The fitted file.** The skin's marker file is fitted to the costume the others see (`replace.rs online_for`), or in a
+  costume's place without a choice, to that costume. Where that changes the file, the overlay holds it, as the library
+  has only its own. Its ids (§8.1) then begin with its own hash, not the library file's: until 2026-12-27 a skin in the
+  place of a costume it was fitted to was told as the library's file, and a player with that file showed it with another
+  skeleton than the skin's owner played with.
 - **An extra costume.** Its `baseSlot` in `skins.json` is the chosen one. Nothing in the game had to change for it.
 - **In the place of a costume.** The picked slot is then one of Project+'s own, so `skins.json`'s `replaced` has a
   `baseSlot`, and `Online/Skins` puts each replaced costume in the plugin's map as it does an extra slot. The map's entry has

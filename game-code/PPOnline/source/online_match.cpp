@@ -421,6 +421,27 @@ namespace OnlineMatch {
         }
     }
 
+    // Skins in the teams' costumes (bug report #1081: "it'll show the ui for it [...] But it was just
+    // a default skin"). P+'s tag loader (above) does nothing in its plain team battle, SEL_TEAMS 1,
+    // while its Code Menu line is at its default, as it is online, and our skins load through it: the
+    // match had their pictures and the stock costume. That line can't be set for such a match: Dolphin
+    // compares the lines between the machines, and only the ones with the skin would have it. So
+    // SEL_TEAMS is 0 while the game asks for a fighter's files (sora_melee text+0x1444C4: the path is
+    // made in that call) and what it was right after. Only in a match with a skin in it, where
+    // setupMatch gives the plain team battle no tags but the skins' own.
+    typedef int (*FighterFilesFn)(void* mgr, int kind, int slot, int a3, u32 files, int costume, int a6, int a7, u32 a8);
+    static FighterFilesFn s_origFighterFiles = NULL;
+    static bool s_plainTeamSkins = false;
+    static int hkFighterFiles(void* mgr, int kind, int slot, int a3, u32 files, int costume, int a6, int a7, u32 a8)
+    {
+        u8* sel = s_plainTeamSkins ? gg(0x10) : NULL;
+        if (!sel || sel[SEL_TEAMS] != 1) return s_origFighterFiles(mgr, kind, slot, a3, files, costume, a6, a7, a8);
+        sel[SEL_TEAMS] = 0;
+        const int r = s_origFighterFiles(mgr, kind, slot, a3, files, costume, a6, a7, a8);
+        sel[SEL_TEAMS] = 1;
+        return r;
+    }
+
     u16 pickedStage() { return s_pickedStage; }
     u16 pickedAsl() { return s_pickedAsl; }
 
@@ -531,6 +552,7 @@ namespace OnlineMatch {
         // AltZ / AltR having no team colours), and two of a character on one team the game's
         // shading tells apart, as P+'s plain team battle.
         const bool teamColours = se.teams == PPOM::TEAMS_COLORS;
+        const u8 teamKind = se.teams == PPOM::TEAMS_RAINBOW && Build::teamKinds() ? 2 : teams ? 1 : 0;   // (SEL_TEAMS, below)
         for (int i = 0; i < se.numPlayers; i++) {
             const PPOM::SessionPlayer& pl = se.players[i];
             if (!pl.present) continue;
@@ -614,28 +636,32 @@ namespace OnlineMatch {
             // so every fighter of the roster had that skin's portrait and stock icons on the machines
             // that have it and their own on the others (bug report #1068).
             const bool allStar = AllStar::on(se);
+            // P+'s plain team battle shows no tag costumes: only the skins have a record there (hkFighterFiles).
+            const bool plainTeams = teamKind == 1;
             static u16 skinName[4][PPOM::TAG_CHARS + 1];
             bool skinned = false;   // (this player's own port)
             bool inSkins[4] = {false, false, false, false};
             for (int i = 0; i < se.numPlayers && i < 4; i++) {
                 if (!se.players[i].present) continue;
-                if (!allStar && ownSlot && !replay && i == me && Skins::tagName(skinName[i])) {
+                const bool ownCostume = costume[i] == (se.players[i].costume & PPOM::COSTUME_COLOUR);
+                if (!allStar && ownSlot && !replay && i == me && ownCostume && Skins::tagName(skinName[i])) {
                     names[i] = skinName[i];
                     skinned = inSkins[i] = true;
-                } else if (!allStar && !(ownSlot && !replay && i == me) && costume[i] == (se.players[i].costume & PPOM::COSTUME_COLOUR) &&
-                           !alt[i] && Skins::portTagName(i, skinName[i])) {
+                } else if (!allStar && !(ownSlot && !replay && i == me) && ownCostume && !alt[i] &&
+                           Skins::portTagName(i, skinName[i])) {
                     names[i] = skinName[i];
                     inSkins[i] = true;
-                } else if ((se.players[i].pv.flags & PPOM::PV_TAG) && !(ownSlot && i == me)) {
+                } else if (!plainTeams && (se.players[i].pv.flags & PPOM::PV_TAG) && !(ownSlot && i == me)) {
                     names[i] = se.players[i].pv.tag;
                 }
             }
             for (int i = 0; i < 4; i++)
                 Skins::setPictures(i, se.players[i].charKind, inSkins[i] ? skinName[i] : NULL);
+            s_plainTeamSkins = plainTeams && (inSkins[0] || inSkins[1] || inSkins[2] || inSkins[3]);
             u8 tags[4];
             u8 renamed = 0;
             OnlineMenu::tagRecords(names, tags, &renamed);
-            if (ownSlot && me < se.numPlayers && se.players[me].present && !skinned &&
+            if (!plainTeams && ownSlot && me < se.numPlayers && se.players[me].present && !skinned &&
                 (se.players[me].pv.flags & PPOM::PV_TAG))
                 tags[me] = OnlineMenu::lockedTagRecord();
             // The fighters loaded before an online match: the lock-in's in slot 0 (the online CSS's
@@ -668,7 +694,7 @@ namespace OnlineMatch {
         // (2026-10-21). Any non-zero is a team battle to the Versus setup. A replay recorded
         // before then (TEAMS_LEGACY) plays as it was: 1, no glow. A build without P+'s team kinds
         // (vBrawl: Build::teamKinds) gets 1, its only team battle (2 was none to its setup).
-        sel[SEL_TEAMS] = se.teams == PPOM::TEAMS_RAINBOW && Build::teamKinds() ? 2 : teams ? 1 : 0;
+        sel[SEL_TEAMS] = teamKind;
         se.outCount = 0;
         se.play.leftWithStocks = 0;
         se.quitPorts = 0;
@@ -833,10 +859,12 @@ namespace OnlineMatch {
     // is this player's own whatever their port, a room's CSS marks 1-3 players
     // (RoomCss::prepareRecords), and the coins stay 0, Mario's id, so the strip showed Mario for
     // the others. So each port is the player who plays there, as far as this machine knows before
-    // the match: a room's slots (their lock-ins), Ranked's players (GameStep pv), else the last
-    // game's (SESSION); RANDOM's icon for a player on RANDOM (nobody sees the character before
-    // the match), none for a port nobody plays from. The CSS's are saved first and come back with
-    // it (backToCss); the match's setup writes the records again.
+    // the match: Ranked's players (GameStep pv), the next game's once it is set up (SESSION), else
+    // the lock-ins (SESSION's room fields: a room's slots, 2v2's players, Direct's; its players are
+    // empty between games, so Direct's strip had none, bug report #1111); RANDOM's icon for
+    // a player on RANDOM (nobody sees the character before the match), none for a port nobody plays
+    // from. The CSS's are saved first and come back with it (backToCss); the match's setup writes
+    // the records again.
     static void sssRecords(u8* sel)
     {
         saveSel(sel);
@@ -861,6 +889,9 @@ namespace OnlineMatch {
             } else if (i < se.numPlayers && pl.present) {
                 kind = pl.charKind;
                 costume = pl.costume;
+            } else if ((pl.roomSlot & PPOM::SLOT_READY) && pl.roomChar != 0xFF) {
+                kind = pl.roomChar;
+                costume = pl.roomCostume;
             }
             const int css = kind >= 0 && OnlineMenu::selectableCharKind(kind) ? Build::cssOfKind(kind) : -1;
             u8* p = sel + SEL_PLAYERS + i * PLAYER_SIZE;
@@ -971,6 +1002,7 @@ namespace OnlineMatch {
         const u8 played = g_onlineMatchGame;
         g_onlineMatchGame = 0;
         s_discFrames = -1;
+        s_plainTeamSkins = false;
         // The other players' tag names lent to this save's empty records for their costumes
         // (setupMatch): gone before any menu can write the save. A replay keeps them (its own save).
         if (!OnlineMenu::playsReplay()) OnlineMenu::releaseBorrowedTags();
@@ -2176,6 +2208,8 @@ namespace OnlineMatch {
     {
         api->syReplaceFuncRel(0x002466C0, reinterpret_cast<void*>(hkReadyGoProcess),
                               (void**)&s_readyGoProcess, 27 /* SORA_MELEE */);
+        api->syReplaceFuncRel(0x001444C4, reinterpret_cast<void*>(hkFighterFiles),
+                              (void**)&s_origFighterFiles, 27 /* SORA_MELEE */);
         RedFlash::install(api);
         FinalSmash::install(api);
         MeterHud::install(api);

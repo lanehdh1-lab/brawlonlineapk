@@ -66,7 +66,8 @@ extern const Info<int> ONLINE_OFFLINE_INPUT_DELAY;
 // build whose plugin is up the same float through g_sndSystem (GameBridge::ApplyMusicOff: REX).
 extern const Info<bool> ONLINE_MUSIC;
 
-// Brawl's Options > Screen as this player last chose it on the main menu: true = Standard (4:3).
+// Brawl's Options > Screen as this player last chose it, on the main menu or in Dolphin's Config >
+// Wii > Aspect Ratio: true = Standard (4:3).
 // Matches are always played at 16:9 (PinScreenSetting); with Standard this machine draws a 4:3
 // picture and Graphics > Aspect Ratio is the box it is shown in, as offline (GameBridge,
 // WatchScreenSetting; docs/game-code.md, Any screen shape). Kept here because the game copies the
@@ -181,6 +182,9 @@ ChosenNetwork GetChosenNetwork();
 // (10.0.0.0/24, 192.168.1.0/24), and another home's LAN address on it would be dialled here, where
 // nobody answers (bug report #133). The address is still the one to report.
 ChosenNetwork GetChosenNetwork(const std::string& internet_address);
+// The address of the adapter chosen in the launcher ("" for Automatic and for a hand-set Force LAN
+// IP, which has no prefix), whatever its network: Online/ChosenAdapter.h sends from it.
+std::string GetChosenAdapterAddress();
 // "a.b.c.d" -> the address as a number (a in the top byte), nullopt for anything else.
 std::optional<u32> ParseIpv4(const std::string& text);
 }  // namespace Config
