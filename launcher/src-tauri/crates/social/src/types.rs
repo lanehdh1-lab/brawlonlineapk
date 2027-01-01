@@ -61,6 +61,9 @@ pub struct SocialPlayer {
     pub display_name: String,
     /// `ABCD#123`
     pub connect_code: String,
+    /// They play this match on a real Wii (the queue box's opponents).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub wii: bool,
     /// Their flag code, when they show it beside their name (docs/design/profiles.md).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub country: Option<String>,
@@ -85,6 +88,7 @@ impl SocialPlayer {
             uid: uid.into(),
             display_name: display_name.into(),
             connect_code: connect_code.into(),
+            wii: false,
             country: None,
             main: None,
             main_icon: None,
@@ -128,6 +132,21 @@ pub struct GlobalChatState {
     pub more: bool,
     /// Older lines are being read.
     pub loading_older: bool,
+}
+
+/// A notification an admin sent to every launcher (docs/social-protocol.md §11): the page shows it until the player
+/// closes it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Notice {
+    pub id: i64,
+    /// Plain text, with line breaks.
+    pub text: String,
+    /// Unix ms.
+    #[serde(serialize_with = "js_number")]
+    pub at: f64,
+    /// Unix ms: from then on the server's `welcome` no longer has it, which before then means it was withdrawn.
+    #[serde(skip)]
+    pub until: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -325,6 +344,7 @@ pub enum LateKey {
     You,
     GlobalChat,
     Feeds,
+    Notices,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -337,6 +357,8 @@ pub struct SocialState {
     pub mods_room: Option<SocialModsRoom>,
     /// The player's own search or match; null when neither.
     pub queue: Option<QueueState>,
+    /// The player's game online is on a real Wii: the launcher plays no sounds. In the page's state only while true.
+    pub wii: bool,
     /// Ignored uids (shared with the game's chat: `<User>/Online/chat-hidden.json`).
     pub ignored: Vec<String>,
     /// By the other player's uid.
@@ -354,6 +376,8 @@ pub struct SocialState {
     /// Which feeds' lists come on the stream (feeds.rs): true once its whole list came this
     /// connection; while false (or `None`: no stream) the renderer polls that list.
     pub feeds: Option<Feeds>,
+    /// The notifications to every launcher, oldest first (absent before the first one, and from an older server).
+    pub notices: Option<Vec<Notice>>,
     /// The keys above that have been written (with a value or with `undefined`), in the order they
     /// first were.
     pub late_keys: Vec<LateKey>,
@@ -368,6 +392,7 @@ impl SocialState {
             room: None,
             mods_room: None,
             queue: None,
+            wii: false,
             ignored: Vec::new(),
             conversations: IndexMap::new(),
             invites: Vec::new(),
@@ -377,12 +402,13 @@ impl SocialState {
             you: None,
             global_chat: None,
             feeds: None,
+            notices: None,
             late_keys: Vec::new(),
         }
     }
 
     /// `{ ...state, ...emptyState() }`: the keys `emptyState()` has are as it has them; the others
-    /// (`message`, `you`, `globalChat`, `feeds`) stay as they are.
+    /// (`message`, `you`, `globalChat`, `feeds`, `notices`) stay as they are.
     pub fn reset(&mut self) {
         let empty = Self::empty();
         self.status = empty.status;
@@ -390,6 +416,7 @@ impl SocialState {
         self.room = empty.room;
         self.mods_room = empty.mods_room;
         self.queue = empty.queue;
+        self.wii = empty.wii;
         self.ignored = empty.ignored;
         self.conversations = empty.conversations;
         self.invites = empty.invites;
@@ -423,6 +450,11 @@ impl SocialState {
         self.feeds = feeds;
         self.wrote(LateKey::Feeds);
     }
+
+    pub fn set_notices(&mut self, notices: Vec<Notice>) {
+        self.notices = Some(notices);
+        self.wrote(LateKey::Notices);
+    }
 }
 
 fn or_undefined<T: Serialize>(value: &Option<T>) -> Result<Value, serde_json::Error> {
@@ -434,12 +466,15 @@ fn or_undefined<T: Serialize>(value: &Option<T>) -> Result<Value, serde_json::Er
 
 impl Serialize for SocialState {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(10 + self.late_keys.len()))?;
+        let mut map = serializer.serialize_map(Some(10 + usize::from(self.wii) + self.late_keys.len()))?;
         map.serialize_entry("status", &self.status)?;
         map.serialize_entry("online", &self.online)?;
         map.serialize_entry("room", &self.room)?;
         map.serialize_entry("modsRoom", &self.mods_room)?;
         map.serialize_entry("queue", &self.queue)?;
+        if self.wii {
+            map.serialize_entry("wii", &true)?;
+        }
         map.serialize_entry("ignored", &self.ignored)?;
         map.serialize_entry("conversations", &self.conversations)?;
         map.serialize_entry("invites", &self.invites)?;
@@ -451,6 +486,7 @@ impl Serialize for SocialState {
                 LateKey::You => ("you", or_undefined(&self.you)),
                 LateKey::GlobalChat => ("globalChat", or_undefined(&self.global_chat)),
                 LateKey::Feeds => ("feeds", or_undefined(&self.feeds)),
+                LateKey::Notices => ("notices", or_undefined(&self.notices)),
             };
             map.serialize_entry(name, &value.map_err(serde::ser::Error::custom)?)?;
         }
@@ -498,6 +534,10 @@ pub enum SocialEvent {
     Replaced,
     /// The account changed on the server (an admin rename): read it again.
     Account,
+    /// A notification to every launcher just came (also in `notices`); `sound`: with the invite sound.
+    Notice {
+        sound: bool,
+    },
     /// A Ranked set changed the player's rating (won, lost or abandoned): read it again.
     Rating,
     /// The account was banned: the stream is over, and the session too. `message` is the server's

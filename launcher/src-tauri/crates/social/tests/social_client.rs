@@ -395,6 +395,66 @@ async fn global_chat_deletes_a_line_for_an_admin() {
 }
 
 #[tokio::test]
+async fn notices_come_with_the_welcome_and_live_and_go_when_withdrawn() {
+    let notice = |id: i64, text: &str, until: &str, sound: bool| {
+        json!({ "id": id, "text": text, "sound": sound, "at": "2020-01-01T00:00:00Z", "until": until })
+    };
+    let (old, later) = ("2020-01-01T12:00:00Z", "2999-01-01T00:00:00Z");
+    let hello = |notices: Value| {
+        json!({
+            "type": "welcome", "you": ME, "online": [], "room": null, "chat": [],
+            "self": { "uid": ME, "displayName": "me", "connectCode": "ME#1" }, "notices": notices,
+        })
+    };
+    let ids = |fx: &Fixture| fx.state().notices.map(|l| l.iter().map(|n| n.id).collect::<Vec<_>>());
+    let fx = Fixture::new().await;
+    // Nothing yet: the state has no `notices` (as from an older server).
+    fx.server.welcome(hello(json!([]))).await;
+    fx.until(|s| s.status == SocialStatus::Online).await;
+    assert_eq!(ids(&fx), None);
+
+    // Live, with its sound told; the same one again is not a new one.
+    let first = notice(1, "Bracket at 6!\nhttps://brawlonline.net/r/KFQBTR", old, true);
+    fx.server.send(json!({ "type": "notice", "notice": first })).await;
+    fx.server.send(json!({ "type": "notice", "notice": first })).await;
+    fx.server.send(json!({ "type": "notice", "notice": notice(2, "Second", later, false) })).await;
+    fx.server.send(json!({ "type": "notice", "notice": notice(3, "  ", later, true) })).await;
+    until(|| ids(&fx) == Some(vec![1, 2])).await;
+    ppo_common::assert_json_eq!(
+        fx.events_of("notice"),
+        json!([{ "type": "notice", "sound": true }, { "type": "notice", "sound": false }])
+    );
+    ppo_common::assert_json_eq!(
+        fx.json()["notices"][0],
+        json!({ "id": 1, "text": "Bracket at 6!\nhttps://brawlonline.net/r/KFQBTR", "at": 1577836800000_i64 })
+    );
+
+    // A new welcome: 1 was only past its time (it stays), 2 was withdrawn while the stream was away.
+    fx.server.welcome(hello(json!([notice(4, "Fourth", later, true)]))).await;
+    until(|| ids(&fx) == Some(vec![1, 4])).await;
+    assert_eq!(fx.events_of("notice").len(), 2);
+
+    fx.server.send(json!({ "type": "notice-gone", "id": 1 })).await;
+    until(|| ids(&fx) == Some(vec![4])).await;
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn an_admin_sends_a_notice() {
+    let fx = Fixture::new().await;
+    welcome(&fx, vec![], None).await;
+    for (to, body) in [
+        (None, json!({ "text": "Bracket at 6!", "sound": true })),
+        (Some(BOB), json!({ "text": "Bracket at 6!", "sound": true, "to": BOB })),
+    ] {
+        assert_eq!(fx.client.send_notice("Bracket at 6!", true, to).await, SendResult::Ok);
+        let last = fx.server.posts().pop().unwrap();
+        ppo_common::assert_json_eq!((last.path.as_str(), last.body), ("/v1/admin/notices", Some(body)));
+    }
+    fx.finish().await;
+}
+
+#[tokio::test]
 async fn global_chat_reports_a_line() {
     let fx = Fixture::new().await;
     welcome(&fx, vec![chat_line(1, BOB, "bob", "first")], None).await;
@@ -919,6 +979,19 @@ async fn asks_again_as_a_resume_after_another_launcher_took_over_and_answers_che
     fx.server.welcome(json!({ "type": "welcome", "you": ME, "online": [], "room": null, "resume": true })).await;
     fx.until(|s| s.status == SocialStatus::Online).await;
     assert_eq!(asks(), [false, true, true, true]);
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn knows_the_player_is_on_a_real_wii_while_they_are() {
+    let fx = Fixture::new().await;
+    assert!(fx.json().get("wii").is_none());
+    fx.server.send(json!({ "type": "wii", "on": true })).await;
+    fx.until(|s| s.wii).await;
+    ppo_common::assert_json_eq!(fx.json()["wii"], json!(true));
+    fx.server.send(json!({ "type": "wii", "on": false })).await;
+    fx.until(|s| !s.wii).await;
+    assert!(fx.json().get("wii").is_none());
     fx.finish().await;
 }
 

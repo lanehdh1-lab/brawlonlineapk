@@ -20,7 +20,7 @@
 //! Events are queued per stream, bounded: a launcher that stops reading is dropped (its stream
 //! ends, it reconnects) instead of the queue growing.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -43,6 +43,7 @@ use tokio::sync::mpsc;
 use crate::api::{current_user, me};
 use crate::error::{ApiError, ApiResult};
 use crate::global_chat::{GlobalLine, CHAT_HISTORY, CHAT_WINDOWS};
+use crate::notices::Notice;
 use crate::AppState;
 
 /// Events waiting for one launcher. A launcher reads them as they come; one that falls this far
@@ -185,6 +186,9 @@ pub struct QueuePlayer {
     pub uid: String,
     pub display_name: String,
     pub connect_code: String,
+    /// They play on a real Wii.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub wii: bool,
     /// Their flag and primary main as their launcher's listing has them (none while it is offline).
     #[serde(flatten)]
     pub tag: crate::profile::NameTag,
@@ -196,6 +200,7 @@ impl From<&common::rooms::QueuePlayer> for QueuePlayer {
             uid: p.uid.clone(),
             display_name: p.display_name.clone(),
             connect_code: p.connect_code.clone(),
+            wii: p.wii,
             tag: Default::default(),
         }
     }
@@ -296,6 +301,8 @@ struct Client {
     room: Option<OwnRoom>,
     mods_room: Option<OwnModsRoom>,
     queue: Option<QueueState>,
+    /// The player's game online is on a real Wii.
+    wii: bool,
     /// The room list feed (`crate::feeds`), when the launcher asked for it.
     rooms_feed: Feed,
     /// The live games feed.
@@ -335,10 +342,14 @@ struct Hub {
     mods_rooms: HashMap<String, OwnModsRoom>,
     /// The last snapshot's searches and matches by uid ([`queue_states`], for `welcome`).
     queues: HashMap<String, QueueState>,
+    /// The last snapshot's players on a real Wii, by uid (for `welcome`).
+    on_wii: HashSet<String>,
     /// Invites waiting for an answer, by (inviter, invitee).
     pending: HashMap<(String, String), Pending>,
     /// The global chat's last lines, oldest first (`welcome` sends them).
     chat: VecDeque<GlobalLine>,
+    /// The notifications a new stream still gets, each only if it is for that player (`crate::notices`), oldest first.
+    notices: Vec<Notice>,
     chat_rate: RateLimiter<String>,
     reports: RateLimiter<String>,
     feed_asks: RateLimiter<String>,
@@ -439,8 +450,10 @@ impl SocialHub {
                 rooms: HashMap::new(),
                 mods_rooms: HashMap::new(),
                 queues: HashMap::new(),
+                on_wii: HashSet::new(),
                 pending: HashMap::new(),
                 chat: VecDeque::new(),
+                notices: Vec::new(),
                 chat_rate: RateLimiter::new(&CHAT_WINDOWS),
                 reports: RateLimiter::new(&REPORT_WINDOWS),
                 feed_asks: RateLimiter::new(&FEED_WINDOWS),
@@ -495,13 +508,15 @@ impl SocialHub {
         let room = hub.rooms.get(&member.uid).cloned();
         let mods_room = hub.mods_rooms.get(&member.uid).cloned();
         let queue = hub.queues.get(&member.uid).cloned().map(|q| Self::tagged(&hub, q));
+        let wii = hub.on_wii.contains(&member.uid);
         let fakes = crate::staging_fake::members();
         let mut online: Vec<&Member> = hub.clients.values().map(|c| &c.member).collect();
         online.extend(fakes.iter().filter(|m| m.uid != member.uid && !hub.clients.contains_key(&m.uid)));
         online.sort_by(|a, b| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()));
+        let notices: Vec<&Notice> = hub.notices.iter().filter(|n| n.is_for(&member.uid)).collect();
         let welcome = json!({
             "type": "welcome", "you": member.uid, "online": online, "room": room, "modsRoom": mods_room,
-            "queue": queue, "chat": hub.chat,
+            "queue": queue, "wii": wii, "chat": hub.chat, "notices": notices,
             // The player as the others see them (their own global chat lines show so at once).
             "self": member,
             // Resumes are held for another launcher that answers its `check` (`connect_as`).
@@ -521,6 +536,7 @@ impl SocialHub {
                 room,
                 mods_room,
                 queue,
+                wii,
                 rooms_feed: Feed::default(),
                 live_feed: Feed::default(),
                 check: None,
@@ -659,6 +675,40 @@ impl SocialHub {
         let mut hub = self.hub.lock().unwrap();
         let skip = lines.len().saturating_sub(CHAT_HISTORY);
         hub.chat = lines.into_iter().skip(skip).collect();
+    }
+
+    /// The notifications at start-up (read from the database), sent to nobody anew.
+    pub fn restore_notices(&self, notices: Vec<Notice>) {
+        self.hub.lock().unwrap().notices = notices;
+    }
+
+    /// The notifications as the database has them now (`crate::notices::watcher`): the new ones go to the launchers
+    /// they are for as `notice`, one gone before its `until` was withdrawn (`notice-gone`), one past it only leaves the `welcome`.
+    pub fn update_notices(&self, now_current: Vec<Notice>, now: chrono::DateTime<chrono::Utc>) {
+        let mut hub = self.hub.lock().unwrap();
+        if hub.notices == now_current {
+            return;
+        }
+        let before = std::mem::replace(&mut hub.notices, now_current.clone());
+        for n in now_current.iter().filter(|n| !before.iter().any(|b| b.id == n.id)) {
+            Self::send_notice(&mut hub, n, json!({"type": "notice", "notice": n}).to_string());
+        }
+        for b in before.iter().filter(|b| !now_current.iter().any(|n| n.id == b.id)) {
+            let over = chrono::DateTime::parse_from_rfc3339(&b.until).is_ok_and(|until| until <= now);
+            if !over {
+                Self::send_notice(&mut hub, b, json!({"type": "notice-gone", "id": b.id}).to_string());
+            }
+        }
+    }
+
+    /// `event` about `notice` to the launchers the notice is for: its player's, or everyone's.
+    fn send_notice(hub: &mut Hub, notice: &Notice, event: String) {
+        match notice.to {
+            Some(to) => {
+                Self::send_to(hub, &to.to_string(), event);
+            }
+            None => Self::broadcast(hub, "", &event),
+        }
     }
 
     /// Relays a DM box from `from` (connected) to `to` (online): `dm {from, kx, box}`, with the
@@ -903,6 +953,26 @@ impl SocialHub {
                 c.queue = queue.clone();
             }
             Self::send_to(&mut hub, &uid, json!({"type": "queue", "queue": queue}).to_string());
+        }
+    }
+
+    /// Takes mm's latest players on a real Wii (`MmStatus::on_wii`) and sends `wii {on}` to every launcher whose player
+    /// went on or off one: it plays no sounds meanwhile.
+    pub fn update_wiis(&self, on_wii: &[String]) {
+        let mut hub = self.hub.lock().unwrap();
+        hub.on_wii = on_wii.iter().cloned().collect();
+        let mut changed = Vec::new();
+        for (uid, c) in hub.clients.iter() {
+            let now = hub.on_wii.contains(uid);
+            if c.wii != now {
+                changed.push((uid.clone(), now));
+            }
+        }
+        for (uid, on) in changed {
+            if let Some(c) = hub.clients.get_mut(&uid) {
+                c.wii = on;
+            }
+            Self::send_to(&mut hub, &uid, json!({"type": "wii", "on": on}).to_string());
         }
     }
 
@@ -1372,6 +1442,8 @@ pub async fn room_watcher(state: AppState) {
         match state.mm_status.get().await {
             Ok(s) => {
                 failing = false;
+                // First: a launcher must know its player is on a Wii before the match or room it would play a sound for.
+                state.social.update_wiis(&s.on_wii);
                 state.social.update_rooms(&s.members, mods_rooms_by_uid(&s.mod_members, &s.mod_room_index));
                 state.social.update_queues(queue_states(&s.searching, &s.matched));
                 let (rooms, live) = state.social.feeds_wanted();
@@ -1850,6 +1922,7 @@ mod tests {
             uid: m.uid.clone(),
             display_name: m.display_name.clone(),
             connect_code: m.connect_code.clone(),
+            wii: false,
         }
     }
 
@@ -1911,6 +1984,27 @@ mod tests {
         hub.update_queues(HashMap::new());
         assert_eq!(next(&mut ra), json!({"type": "queue", "queue": null}));
         assert_eq!(next(&mut rb), json!({"type": "queue", "queue": null}));
+    }
+
+    #[test]
+    fn a_launcher_is_told_its_player_is_on_a_wii() {
+        let hub = SocialHub::new(true);
+        let now = Instant::now();
+        let (a, b) = (member(1), member(2));
+        // On the Wii before the launcher connects: `welcome` has it.
+        hub.update_wiis(std::slice::from_ref(&a.uid));
+        let (_, mut ra) = hub.connect(a.clone(), now).unwrap();
+        assert_eq!(next(&mut ra)["wii"], true);
+        let (_, mut rb) = hub.connect(b.clone(), now).unwrap();
+        assert_eq!(next(&mut rb)["wii"], false);
+        next(&mut ra); // B online
+        hub.update_wiis(std::slice::from_ref(&a.uid));
+        assert!(ra.try_recv().is_err() && rb.try_recv().is_err(), "nothing changed");
+        // A switches the Wii off, B turns one on; each is told only of their own.
+        hub.update_wiis(std::slice::from_ref(&b.uid));
+        assert_eq!(next(&mut ra), json!({"type": "wii", "on": false}));
+        assert_eq!(next(&mut rb), json!({"type": "wii", "on": true}));
+        assert!(ra.try_recv().is_err() && rb.try_recv().is_err());
     }
 
     #[test]

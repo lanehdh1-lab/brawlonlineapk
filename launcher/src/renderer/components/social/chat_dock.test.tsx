@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { arrivedRoom, frontTab, inviteBlocked, modsRoomInvite, useSocial, waitsForRoom } from "@/lib/social/use_social";
 import { volumeOf } from "@/lib/social/volume";
 
-import { chatSegments, deleteWordBefore } from "./chat_dock";
+import { deleteWordBefore } from "./chat_dock";
+import { chatSegments } from "./linked_text";
 
 describe("chat box", () => {
   it("Ctrl+W deletes the word before the caret", () => {
@@ -113,6 +114,28 @@ describe("chat box", () => {
     expect(front()).toBe("c");
     social.closeTab("c");
     expect(front()).toBe("b");
+    useSocial.setState({ tabs: [] });
+  });
+
+  it("the minus closes a chat opened by a click until a message is sent from it, then minimizes", () => {
+    const social = useSocial.getState();
+    const tabs = () => useSocial.getState().tabs.map((t) => [t.uid, t.open]);
+    useSocial.setState({ tabs: [] });
+    social.openTab("a", true);
+    social.minimizeTab("a");
+    expect(tabs()).toEqual([]);
+    social.openTab("a", true);
+    social.keepTab("a");
+    social.minimizeTab("a");
+    expect(tabs()).toEqual([["a", false]]);
+    // A tab their message opened stays, also when a click on their name opened its window.
+    social.openTab("b", false);
+    social.openTab("b", true);
+    social.minimizeTab("b");
+    expect(tabs()).toEqual([
+      ["a", false],
+      ["b", false],
+    ]);
     useSocial.setState({ tabs: [] });
   });
 });

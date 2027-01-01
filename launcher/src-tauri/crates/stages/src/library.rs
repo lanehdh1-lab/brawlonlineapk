@@ -1,6 +1,7 @@
 //! The player's stage skins (docs/design/stages.md §4), in `<userData>/stages/`: `library.json`, each skin's file as it
 //! was in its mod (`files/<sha256>.pac`), and in `made/` the files that go on the card ([`Library::card_files`]).
 
+use crate::art::{is_picture, Chosen};
 use crate::check::{self, check, dressed, named_layout, stage_name, Checks};
 use crate::layouts::{self, Layout, Stock};
 use crate::scenery;
@@ -12,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+
+pub mod choices;
 
 const LOG: Scope = Scope::new("stages/library");
 
@@ -73,6 +76,9 @@ struct Manifest {
     /// The other builds, by their ids.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     builds: BTreeMap<String, ForBuild>,
+    /// Which pictures the stage select shows, by the skin or `<build>.<layout>`, where the player chose.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    art: BTreeMap<String, Chosen>,
 }
 
 /// What is known of the skins for one build.
@@ -95,6 +101,7 @@ pub struct Library {
     checked: String,
     unchecked: BTreeSet<String>,
     others: BTreeMap<String, ForBuild>,
+    art: BTreeMap<String, Chosen>,
 }
 
 /// Which stages a game's start puts on the card.
@@ -157,7 +164,7 @@ impl Library {
                 None
             }
         });
-        let Manifest { mut skins, on, checked, unchecked, builds: mut others } = is.unwrap_or_default();
+        let Manifest { mut skins, on, checked, unchecked, builds: mut others, art } = is.unwrap_or_default();
         // (Project+'s are where launchers from before the other builds look for them.)
         let known = skins.iter().filter(|s| !unchecked.contains(&s.sha256));
         let checks = known.map(|s| (s.sha256.clone(), s.checks.clone())).collect();
@@ -170,7 +177,7 @@ impl Library {
                 Checks::default()
             });
         }
-        Library { dir: dir.to_owned(), build: build.to_owned(), skins, on, checked, unchecked, others }
+        Library { dir: dir.to_owned(), build: build.to_owned(), skins, on, checked, unchecked, others, art }
     }
 
     /// The library as its file has it.
@@ -188,7 +195,33 @@ impl Library {
                 Checks::default()
             });
         }
-        Manifest { skins, on, checked, unchecked, builds }
+        Manifest { skins, on, checked, unchecked, builds, art: self.art.clone() }
+    }
+
+    pub fn build(&self) -> &str {
+        &self.build
+    }
+
+    /// The builds of which anything is known here.
+    pub fn builds(&self) -> impl Iterator<Item = &String> {
+        self.others.keys().chain([&self.build])
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub(crate) fn chosen(&self, key: &str) -> Option<&Chosen> {
+        self.art.get(key)
+    }
+
+    pub(crate) fn set_chosen(&mut self, key: String, chosen: Chosen) {
+        self.art.insert(key, chosen);
+    }
+
+    /// The build's layouts whose pictures the player chose.
+    pub(crate) fn chosen_layouts(&self) -> impl Iterator<Item = &str> {
+        self.art.keys().filter_map(|k| k.strip_prefix(&self.build)?.strip_prefix('.'))
     }
 
     pub fn all(&self) -> &[StageSkin] {
@@ -265,6 +298,7 @@ impl Library {
     /// Adds the stages of `files`. One that is there already stays as it is. `told`: how many are done, of how many.
     pub fn add(&mut self, stock: &Stock, files: Vec<ArchiveFile>, from: &From, told: &dyn Fn(usize, usize)) -> Result<Added, String> {
         self.recheck(stock)?;
+        let (pictures, files): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| is_picture(&f.path));
         let of = files.len();
         let mut found: Vec<(ArchiveFile, Checks)> = Vec::new();
         for (i, f) in files.into_iter().enumerate() {
@@ -273,11 +307,13 @@ impl Library {
             }
             told(i + 1, of);
         }
+        let stages = found.len();
         let names = apart(&found.iter().map(|(f, _)| f.path.as_str()).collect::<Vec<_>>());
         let mut out = Added::default();
         for ((f, checks), more) in found.into_iter().zip(names) {
             let sha256 = hex(&f.data);
             if let Some(have) = self.get(&sha256) {
+                self.keep_included(have, &f.path, &pictures, stages);
                 if !out.added.contains(have) {
                     out.added.push(have.clone());
                 }
@@ -295,12 +331,13 @@ impl Library {
                 sha256,
             };
             if !skin.checks.usable() {
-                LOG.info(format!("{} can't be used: {:?}", skin.file, skin.checks.findings));
+                LOG.warn(format!("{} can't be used: {:?}", skin.file, skin.checks.findings));
                 out.refused.push(skin);
                 continue;
             }
             write(&self.path(&skin.sha256), &f.data)?;
             self.skins.push(skin.clone());
+            self.keep_included(&skin, &skin.file, &pictures, stages);
             out.added.push(skin);
         }
         self.save()?;
@@ -311,6 +348,7 @@ impl Library {
     pub fn take(&mut self, other: &Library, shas: Option<&[String]>) -> Result<Vec<StageSkin>, String> {
         let mut out = Vec::new();
         for s in other.all().iter().filter(|s| shas.is_none_or(|w| w.contains(&s.sha256))) {
+            self.take_art(other, &s.sha256);
             if let Some(have) = self.get(&s.sha256) {
                 out.push(have.clone());
                 continue;
@@ -322,6 +360,14 @@ impl Library {
         }
         self.save()?;
         Ok(out)
+    }
+
+    /// Names a skin, not saved.
+    pub(crate) fn rename(&mut self, sha: &str, name: &str) {
+        let name: String = name.trim().chars().take(120).collect();
+        if let Some(s) = self.skins.iter_mut().find(|s| s.sha256 == sha && !name.is_empty()) {
+            s.name = name;
+        }
     }
 
     /// Puts the skin on `layout`, or takes it off.
@@ -341,6 +387,7 @@ impl Library {
     pub fn remove(&mut self, sha: &str) -> Result<(), String> {
         self.skins.retain(|s| s.sha256 != sha);
         self.unchecked.remove(sha);
+        self.art.remove(sha);
         self.on.retain(|_, s| s != sha);
         for b in self.others.values_mut() {
             b.on.retain(|_, s| s != sha);
@@ -348,6 +395,7 @@ impl Library {
         }
         self.save()?;
         let _ = std::fs::remove_file(self.path(sha));
+        self.remove_art(sha);
         Ok(())
     }
 

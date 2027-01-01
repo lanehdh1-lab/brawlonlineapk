@@ -11,10 +11,10 @@
 #include <cmath>
 #include <cstdio>
 #include <deque>
+#include <initializer_list>
 #include <iterator>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -66,8 +66,6 @@ constexpr std::array<ImU32, 4> NAME_COLORS = {
     IM_COL32(110, 215, 120, 255),
 };
 constexpr ImU32 SYSTEM_COLOR = IM_COL32(170, 170, 180, 255);
-constexpr ImU32 SPOILER_COLOR = IM_COL32(58, 60, 68, 255);
-constexpr ImU32 SPOILER_HOVER_COLOR = IM_COL32(78, 80, 90, 255);
 // The chat's text height, in logical pixels (times the backbuffer scale, the screen's DPI scale):
 // about standard ImGui's 13 px in a 720-line window, growing with the cube root-ish of the
 // window's height (14.7 at 1080, 16 at 1440, 18 at 2160), so a big window doesn't get big text.
@@ -129,7 +127,6 @@ struct UiState
 {
   std::optional<Online::Chat::View> view;
   u64 serial = 0;
-  std::set<u64> revealed;  // ids of ignored players' lines clicked open
   std::array<char, Online::ChatText::MAX_MESSAGE_BYTES + 1> input{};
   bool focus_input = false;
   int refocus_frames = 0;
@@ -375,16 +372,23 @@ bool AllOthersIgnored(const Online::Chat::View& v)
   return anyone;
 }
 
-// Other players' messages that came while the window was folded (an ignored player's don't count).
+// A message from an ignored player: not shown (DisplayFrame leaves these out of s.view). A sender
+// who has left the group is no member any more: ask Chat (rare).
+bool FromIgnored(const Line& line)
+{
+  if (line.kind != Line::Kind::Message)
+    return false;
+  const Online::Chat::Member* m = FindMember(line.uid);
+  return m ? m->hidden : Online::Chat::IsHidden(line.uid);
+}
+
+// Other players' messages that came while the window was folded.
 int UnreadCount()
 {
   int unread = 0;
   for (auto it = s.view->lines.rbegin(); it != s.view->lines.rend() && it->id > s.read_up_to; ++it)
   {
-    if (it->kind != Line::Kind::Message)
-      continue;
-    const Online::Chat::Member* m = FindMember(it->uid);
-    if (!(m ? m->hidden : Online::Chat::IsHidden(it->uid)))
+    if (it->kind == Line::Kind::Message)
       ++unread;
   }
   return unread;
@@ -478,17 +482,10 @@ void NameButton(std::string_view text, ImU32 color, const std::string& uid, bool
   }
 }
 
-// A line's text as it is copied: "bob: hello", "bob:" for an ignored player's hidden message, a
-// system line's own text.
+// A line's text as it is copied: "bob: hello", a system line's own text.
 std::string CopyText(const Line& line)
 {
-  if (line.kind == Line::Kind::System)
-    return line.text;
-  const bool hidden = line.kind != Line::Kind::Own && !s.revealed.contains(line.id) && [&] {
-    const Online::Chat::Member* m = FindMember(line.uid);
-    return m ? m->hidden : Online::Chat::IsHidden(line.uid);
-  }();
-  return hidden ? line.name + ":" : line.name + ": " + line.text;
+  return line.kind == Line::Kind::System ? line.text : line.name + ": " + line.text;
 }
 
 // Where a line's text starts in its CopyText.
@@ -549,7 +546,7 @@ void DrawText(const std::string& text, ImU32 color, size_t line, size_t offset)
   }
 }
 
-void DrawLine(const Line& line, size_t index, float scale)
+void DrawLine(const Line& line, size_t index)
 {
   if (line.kind == Line::Kind::System)
   {
@@ -560,30 +557,7 @@ void DrawLine(const Line& line, size_t index, float scale)
   const bool own = line.kind == Line::Kind::Own;
   NameButton(line.name + ":", ColorOf(line.color), line.uid, !own, 0.0f, index);
   ImGui::SameLine(0.0f, ImGui::CalcTextSize(" ").x);
-
-  // A sender who has left the group is no member any more: ask Chat (rare).
-  const Online::Chat::Member* m = FindMember(line.uid);
-  const bool ignored = !own && (m ? m->hidden : Online::Chat::IsHidden(line.uid)) &&
-                       !s.revealed.contains(line.id);
-  if (ignored)
-  {
-    // The spoiler: a box the size the text would take; a click shows this message only.
-    const float avail = std::max(ImGui::GetContentRegionAvail().x, 1.0f);
-    ImVec2 size = ImGui::CalcTextSize(line.text.data(), line.text.data() + line.text.size(), false,
-                                      avail);
-    size.x = std::max(size.x, 8.0f * scale);
-    const ImVec2 pos = ImGui::GetCursorScreenPos();
-    if (ImGui::InvisibleButton("##spoiler", size))
-      s.revealed.insert(line.id);
-    ImGui::GetWindowDrawList()->AddRectFilled(
-        pos, {pos.x + size.x, pos.y + size.y},
-        ImGui::GetColorU32(ImGui::IsItemHovered() ? SPOILER_HOVER_COLOR : SPOILER_COLOR),
-        4.0f * scale);
-  }
-  else
-  {
-    DrawText(line.text, ImGui::GetColorU32(ImGuiCol_Text), index, TextOffset(line));
-  }
+  DrawText(line.text, ImGui::GetColorU32(ImGuiCol_Text), index, TextOffset(line));
   ImGui::PopID();
 }
 
@@ -752,8 +726,8 @@ void CopySelection()
 // The mouse on the lines, after they are drawn (in the lines' child window): a press on text
 // starts a selection (a double click selects a word, a triple click the line), dragging extends
 // it (scrolling past the top or bottom), a press anywhere else clears it, Ctrl+C copies it and a
-// right click opens a menu with Copy. Names and an ignored player's hidden messages, drawn first,
-// keep their clicks; the space under the last line still moves the window.
+// right click opens a menu with Copy. Names, drawn first, keep their clicks; the space under the
+// last line still moves the window.
 void SelectText()
 {
   ImGuiWindow* const window = ImGui::GetCurrentWindow();
@@ -898,6 +872,61 @@ void LockIcon(float scale)
   draw->AddRectFilled({p.x, body_top}, {p.x + w, p.y + h}, col, 0.12f * h);
   draw->AddCircleFilled({cx, body_top + 0.27f * h}, 0.09f * h,
                         ImGui::GetColorU32(ImGuiCol_MenuBarBg));
+}
+
+// A member who plays on a real Wii (docs/wii.md): the console in its stand seen from the side with
+// a Wii Remote in front, in the member's colour before their name. The launcher's picture of it is
+// launcher/src/renderer/components/wii_icon.tsx, whose numbers these are: 15 x 17.5 units, lines
+// 1.2 wide. Centred on the names' capital letters, its lines on whole pixels. At the smallest text
+// as large as the menu bar lets it be: under a pixel a unit the remote is a blot.
+void WiiIcon(ImU32 color)
+{
+  const float line_h = ImGui::GetTextLineHeight();
+  const float text_y = ImGui::GetStyle().FramePadding.y;
+  const float unit =
+      std::max(1.15f * line_h, std::min(17.5f, line_h + 2.0f * text_y - 1.0f)) / 17.5f;
+  const float thick = std::max(1.0f, 0.5f * std::floor(2.4f * unit));
+  const float w = std::round(15.0f * unit);
+  const ImVec2 item = ImGui::GetCursorScreenPos();
+  ImGui::InvisibleButton("##wii", ImVec2(w, line_h + text_y));
+  if (ImGui::IsItemHovered())
+  {
+    ImGui::BeginTooltip();
+    ImGui::TextUnformatted("Wii");
+    ImGui::EndTooltip();
+  }
+  const ImFontGlyph* const cap = ImGui::GetFontBaked()->FindGlyph('H');
+  const float middle = item.y + text_y + 0.5f * (cap->Y0 + cap->Y1);
+  // The drawing's lines go from x 1.5 to 14.5 and from y 1.5 to 16.5: its middle is (8, 9).
+  // The middle of a line an odd number of pixels wide is in the middle of a pixel.
+  const bool odd = std::fmod(std::floor(thick), 2.0f) == 1.0f;
+  const auto snap = [odd](float v) { return odd ? std::ceil(v) - 0.5f : std::round(v); };
+  const float left = std::round(item.x);
+  const auto at = [&](float x, float y) {
+    return ImVec2(snap(left + (x - 0.5f) * unit), snap(middle + (y - 9.0f) * unit));
+  };
+  const ImU32 col = ImGui::GetColorU32(color);
+  ImDrawList* draw = ImGui::GetWindowDrawList();
+  const auto path = [&](std::initializer_list<ImVec2> points, ImDrawFlags flags) {
+    draw->AddPolyline(points.begin(), static_cast<int>(points.size()), col, flags, thick);
+  };
+  // The front with its disc slot, the side's edges and the stand.
+  path({at(3.6f, 1.9f), at(7.4f, 1.5f), at(6.5f, 11.5f), at(2.5f, 11.5f)}, ImDrawFlags_Closed);
+  path({at(5.4f, 4.0f), at(5.0f, 8.8f)}, ImDrawFlags_None);
+  path({at(7.4f, 1.5f), at(12.0f, 5.0f), at(12.0f, 6.5f)}, ImDrawFlags_None);
+  path({at(1.5f, 11.5f), at(6.5f, 11.5f), at(6.5f, 16.5f), at(1.5f, 16.5f)}, ImDrawFlags_Closed);
+  path({at(6.5f, 11.5f), at(9.5f, 11.5f)}, ImDrawFlags_None);
+  path({at(6.5f, 16.5f), at(9.5f, 16.0f)}, ImDrawFlags_None);
+  // The Wii Remote, its A button and a small one below.
+  const ImVec2 r0 = at(9.5f, 6.5f);
+  const ImVec2 r1 = at(14.5f, 16.5f);
+  draw->PathRect(r0, r1, unit);  // AddRect would move it half a pixel in
+  draw->PathStroke(col, ImDrawFlags_Closed, thick);
+  const float cx = 0.5f * (r0.x + r1.x);
+  draw->AddCircleFilled({cx, std::round(r0.y + 0.3f * (r1.y - r0.y))}, 0.85f * unit, col);
+  draw->AddCircleFilled({cx, std::round(r0.y + 0.7f * (r1.y - r0.y))}, 0.85f * unit, col);
+  if (s_recording)
+    s_frame.wii_icons.push_back({item.x, item.y, item.x + w, item.y + line_h + text_y});
 }
 
 // Quick chat's D-pad (Online/QuickChat.h), drawn from shapes, `h` high, its top-left at `p`.
@@ -1168,6 +1197,11 @@ void DrawMenuBarPlayers(float scale)
       continue;
     anyone = true;
     ImGui::PushID(m.uid.c_str());
+    if (m.wii)
+    {
+      WiiIcon(ColorOf(m.color));
+      ImGui::SameLine(0.0f, 5.0f * scale);
+    }
     // On the menu bar's text line (Options' label sits FramePadding.y below the item's top).
     NameButton(m.name, ColorOf(m.color), m.uid, true, ImGui::GetStyle().FramePadding.y);
     if (m.hidden || !m.has_key)
@@ -1260,9 +1294,6 @@ void DrawMemberMenu()
     }
     if (toggled)
     {
-      // Ignoring starts from all of their messages covered again.
-      if (!m->hidden)
-        s.revealed.clear();
       Online::Chat::SetHidden(m->uid, !m->hidden);
       ImGui::CloseCurrentPopup();
     }
@@ -1859,16 +1890,12 @@ void DisplayFrame(float scale)
   {
     s.serial = view->serial;
     s.view = std::move(view);
-    std::erase_if(s.revealed, [](u64 id) {
-      return std::ranges::none_of(s.view->lines, [id](const Line& l) { return l.id == id; });
-    });
-    const u64 newest = s.view->lines.empty() ? 0 : s.view->lines.back().id;
-    if (newest != s.newest_line)
-    {
-      s.newest_line = newest;
-      if (s.at_bottom)
-        s.scroll_to_bottom = true;
-    }
+    // Ignored players' messages are left out of the window. Unignoring brings them back: that is a
+    // new view with every line (those that came while the window was open count as read).
+    s.newest_line = s.view->lines.empty() ? 0 : s.view->lines.back().id;
+    std::erase_if(s.view->lines, FromIgnored);
+    if (s.at_bottom)
+      s.scroll_to_bottom = true;
     OnNewView();
   }
   const bool in_match = Online::Rooms::GetScreen() == Online::Rooms::Screen::Match;
@@ -2062,7 +2089,7 @@ void DisplayFrame(float scale)
       draw->ChannelsSplit(2);
       draw->ChannelsSetCurrent(1);
       for (size_t i = 0; i < s.view->lines.size(); ++i)
-        DrawLine(s.view->lines[i], i, scale);
+        DrawLine(s.view->lines[i], i);
       SelectText();
       draw->ChannelsSetCurrent(0);
       const auto selected = Selection();

@@ -30,6 +30,8 @@ A stage file is an ARC with two entries that count: the stage's own ARC (packed)
 Model 101 is where the Pokémon Trainer stands (`PokeTrainer00`), and everything in it is drawn. Many of Project+'s own
 stages have more of their looks there, and some skins have all of theirs there. On a few stages it holds more positions
 (its model is a `stagePosition...`), and stays the game's.
+Pokémon Stadium 2 has those of its changes in 101 to 104, and its trainer is model 110 (`Place::trainer`). On other stages
+110 is positions, or something the code never shows, so a skin's trainer there stays out.
 
 ### 1.1 Another build's stages, and proven code (`layouts.rs`, `proven.txt`)
 
@@ -92,6 +94,7 @@ another name today, and a Smashville skin fits every Smashville.
 | An empty model for a stock one, on a stage whose code never looks | The skin's stays (below) |
 | Fewer scenes (lights, fog) than the stage's code asks for by number | The stock scenes stay (below) |
 | Its own model where the stock stage's screen writes its text | It moves to one that is free, and the stock one stays, unseen |
+| More than there is room for | Its largest textures are halved until it fits (below) |
 | The stage's ARC isn't packed (the game has little room to load the file before it unpacks it) | It is packed |
 
 **Platforms on another model.** Older versions of a layout had the platform on the stage's main model, with one animation.
@@ -157,10 +160,24 @@ takes to go round: 5,000 frames on Yoshi's Island.
 (`Place::unused`). It went to Poké Floats' or Bell Tower's R layout before, which are without it. The stock models stay, as
 the code finds the ground by them.
 
+Nor does it ever show the signs of those changes (models 20 to 24). A skin's own models went there as if they were free, and Poké
+Amie Stadium had no sky (bug report #1161). Now they are the last that are taken (`Place::hides`), and a
+layout where all of the skin is seen comes before one where some isn't. Donut Plains has no other stage, and lacks a part of
+its background there.
+
+The skins with their sky in model 101 (Floats Stadium, Poké Amie, Club DTP, Black Mesa, Dr. Wily) still had none on Stadium 2
+itself (bug report #1168): 101 is positions there, and only the signs were left. Its trainer's place, 110, is drawn like
+101 is elsewhere, and is where the sky goes now.
+
 **Ground on nothing.** Some stock ground hangs on a bone that no model of its stage has, and lies where it is written. A
 skin with such a bone would take it along, a third of a unit down on Metal Cavern, so it isn't for that layout. Ground
 marked as having points of its own (the object's flag 2) still goes along when an animation moves its bone, as Subspace's
 steps do, and counts as a moving platform then.
+
+**Two bones of one name** (bug report #1176). Some tools leave a copy of a bone in a model, with its name. The game finds a bone
+by the search tree of the model's list, which leads to one of the two, not always the first (`found` in `model.rs`). P+FR
+Stadium is Project+'s Stadium 2 with a second `NewSize` before the one that its ground hangs on and its animation holds. By
+the first of the name its ground seemed to move another way, and it was offline only.
 
 **Whispy.** Dream Land, and the three other stages with the tree, draw the random number for its next wind when the
 tree's animation ends. Skins made over an older version have waiting animations that go round and never end, which again
@@ -183,6 +200,13 @@ have to stay by name. Smashville's code looks for the villagers' eyes and mouths
 numbers without them. That showed at 2:00 and not by day. The textures that a platform's animations swap in are read from them
 (`swapped_in`), so of Yoshi's Island's 5 MB only the clouds'
 1 MB come along. The 2 MB that Pokémon Stadium 2 wants for itself are real: a skin of 5.7 MB never got into the match there.
+
+**Smaller textures** (bug report #1161). That leaves 4.6 MB on Pokémon Stadium 2, and many skins made for it have 5 or 6: Evo Stadium,
+Pokemon Stadium 3 and KOF Stadium lie on its ground to the unit, and were refused as fitting nothing. Where the room is all that
+a skin lacks, its largest texture is halved, then the largest again, until it fits (`smaller` in `fit.rs`; the pixels are
+only made when the file is). A texture is halved twice at most and gets no side under 32, a palette's stays as it is, and so does
+one that the stock stage has by the same name, as the stage's code may draw on it (the big screen). When that isn't enough the skin
+is too large.
 
 **The misnamed lists.** A model names the lists of commands it is drawn by: `NodeTree`, `NodeMix`, `DrawOpa`, `DrawXlu`.
 Some tool wrote `DrawOpa` on the `NodeMix` too, and the game hangs while it loads the stage (Metal Cavern, GameBanana
@@ -261,6 +285,8 @@ off, as online play has them (`gmGlobalModeMelee+0x29` bit 0x20), and compare pi
   ones, like Play.
 - The files replace the card's own (`allocate_file` in the overlay), so stages need no room on the card.
 
+Which stages are on, and their pictures, belong to a profile ([skin-profiles.md](skin-profiles.md)).
+
 ## 5. The page (`pages/stages`)
 
 Made like the Music tab: **Stages** (the stage select's stages; one opens on its layouts, and a list of what each can
@@ -270,15 +296,44 @@ show, Project+'s own first), **Downloaded**, and **Install**. The game is picked
   mature and search, over GameBanana's Brawl stage categories (`listing.rs` `STAGES`; result screens, Subspace and the
   Wi-Fi waiting room are left out).
 - A mod's page shows each stage in it: where it goes, whether it plays online, and a live preview before it is installed.
+- **Stage select icon**: a small icon in the corner of each stage's card, and on its page, opens the choice of §6.
 - **Live preview**: the skins' preview match, started on that stage. The layout's `.param` stands in for the one its slot
   picks without buttons, so no buttons are needed. Another build's stage is shown in Project+'s match too, with its code.
 - The page's one import takes stage files too, from any tab. On the Stages tab they come first.
 
-## 6. Tests
+## 6. The stage select's pictures (`art.rs`)
+
+Each stage of the player's, and each of the game's own layouts, has a choice of picture: the game's own, the one its mod
+came with, one drawn of the stage, or one the player uploads. One choice is for both of the stage select's pictures, the
+square icon and the wide banner. A stage of the player's starts with the mod's, else the drawn one; a layout of the
+game's starts as it is. The choices are in `library.json`, the pictures in `stages/art/`.
+
+- **From the mod**: small PNGs in it with the size of an icon (128x112, 64x56) or a banner (312x112, 176x176), the
+  nearest in folders and name to the stage. In a mod of several stages only one that is clearly that stage's. Mods
+  installed before this kept their `.pac` alone, so theirs are there after a new install.
+- **Drawn**: `costume_render::draw_stage`, from the stage's file with its own lights and fog (SCN0), seen from where the
+  fight is. Where the backdrop ends inside the picture, it is drawn from further away through a narrower field, which
+  leaves the ground as large. Models are posed as at the first frame of their own animations: at rest, what flies by now
+  and then stands in the middle of the stage (`motion.rs`). What hides the fighters' place is left out, whole objects at
+  a time: walls and props before them, figures among them; of a house they stand on, the front is cut away
+  (`clear.rs`). When that leaves little to see, all of it stays. A stage that is itself dark before a bright sky is
+  lifted. Drawn once, then kept (`DRAWN` goes up when it changes). A few stages can't be drawn
+  (Castle Siege's), and have no such choice.
+- **On the card**: Play paints the textures `MenSelmapIcon.NN` and `MenSelmapPrevbase.NN` in the build's
+  `sc_selmap.pac`, in the overlay with the stages (`card_list.rs` `paint_stage_select`), on top of the skins' stock icons.
+  The textures keep their sizes, so the file is as large in memory as before.
+- **Frames**: what nearly all of a build's icons share (the frame, a banner's dark lines) stays. It is found in the
+  build's own file; the launcher ships none of the game's pictures.
+- **Layouts behind a button**: on Project+ the banner has a strip for each of L, R and Z, and a skin there changes its
+  strip alone, with the button's picture left on it. The icon is always the plain layout's. Banners laid out in another
+  way (some of Cobalt's) are left as they are, and so are other times of day, which have no picture.
+
+## 7. Tests
 
 - `crates/stages`: small stages made in the tests (`made_up.rs`), one test a rule and a repair, and a card with three
   layouts for the library. Broken files: every seventh byte cut or flipped.
 - `examples/check_files.rs`: the checks and the made files for a list of real ones.
+- `examples/stage_pictures.rs`: the pictures (§6) drawn of a list of real ones, or of all of a card's.
 - `pages/stages/stages_page.test.tsx`; stories in `skins_page.stories.tsx`.
 - `harness/tests/test_stages.py`: two copies of the game. One plays a set online with a Smashville skin on, against one
   without: every frame's state is the same on both, and only the owner's screen shows the skin. The other loads a stage

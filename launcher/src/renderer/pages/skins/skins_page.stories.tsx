@@ -1,4 +1,5 @@
 import type { LibrarySkin, ListingItem, SkinPictures, SkinsApi } from "@skins/types";
+import { useEffect } from "react";
 
 import { RankedGameArt } from "@/components/profile/ranked_games";
 import { SplitButton } from "@/components/split_button/split_button";
@@ -7,6 +8,9 @@ import { fixtureApi, fixtureState } from "../music/fixture";
 import { fixtureApi as stagesApi, fixtureLibrary } from "../stages/fixture";
 import type { StagesTab } from "../stages/stages_store";
 import { useStages } from "../stages/stages_store";
+import { ExportDialog } from "./profiles/export_dialog";
+import { fixtureApi as profilesApi, fixtureProfile, SHARED } from "./profiles/fixture";
+import { ImportDialog } from "./profiles/import_dialog";
 import { SkinsPage } from "./skins_page";
 import type { CharactersView, SkinsTab } from "./skins_store";
 import { useSkinsView } from "./skins_store";
@@ -122,8 +126,12 @@ const stub: Partial<SkinsApi> = {
     }
     return { skins: [...LIBRARY], folder: "C:/skins/library" };
   },
-  async hdTexturesState() {
-    return { installed: true, enabled: true, size: 602_603_376, progress: { state: "idle", current: 0, total: 0 } };
+  async hdTextures() {
+    const progress = { state: "idle" as const, current: 0, total: 0 };
+    return [
+      { build: "pplus", game: "Project+", installed: false, enabled: false, size: 602_603_376, progress },
+      { build: "cobalt-x", game: "Cobalt X", installed: false, enabled: false, size: 1_615_839_596, progress },
+    ];
   },
   async texturePacks() {
     return [];
@@ -232,9 +240,27 @@ const stub: Partial<SkinsApi> = {
   },
 };
 
+const shasOf = (which: LibrarySkin[]) => which.map((s) => s.sha256);
+const PROFILES = [
+  fixtureProfile("first", "Profile 1", {
+    skins: shasOf(LIBRARY.filter((s) => s.enabled)),
+    textures: ["RSBE01-pplus/a"],
+    stages: ["1", "2", "3", "4"],
+    songs: ["1", "2", "3"],
+  }),
+  fixtureProfile("two", "Tournament", { skins: shasOf(LIBRARY.slice(12, 13)), songs: ["1"] }),
+  fixtureProfile("three", "Melee everything, music and stages too", {
+    skins: shasOf(LIBRARY.slice(14, 40)),
+    stages: ["1", "2"],
+    songs: ["1", "2", "3", "4", "5", "6"],
+  }),
+  fixtureProfile("four", "Vanilla"),
+];
+
 (window as any).launcher = {
   ...(window as any).launcher,
   skins: stub,
+  profiles: profilesApi({ current: "first", profiles: PROFILES }),
   music: fixtureApi(fixtureState()),
   stages: stagesApi(fixtureLibrary()),
   shell: { openExternal: async () => undefined },
@@ -265,9 +291,9 @@ type PageProps = { tab?: SkinsTab; view?: CharactersView; width?: number };
 const Page = ({ tab = "characters", view = "install", width = 900 }: PageProps) => {
   useSkinsView.setState({ tab, view });
   return (
-    <div style={{ display: "flex", height: 640, width }}>
+    <main style={{ display: "flex", height: 640, width }}>
       <SkinsPage launch={LAUNCH} />
-    </div>
+    </main>
   );
 };
 
@@ -276,6 +302,37 @@ export const Downloaded = () => <Page view="downloaded" />;
 export const Textures = () => <Page tab="textures" />;
 export const Music = () => <Page tab="music" />;
 export const Narrow = () => <Page view="downloaded" width={560} />;
+
+/** The profiles open under the title. */
+export const Profiles = () => {
+  useEffect(() => {
+    const at = setInterval(() => {
+      const button = document.querySelector<HTMLElement>("[data-testid=profile-switcher]");
+      if (button) {
+        clearInterval(at);
+        button.click();
+      }
+    }, 100);
+    return () => clearInterval(at);
+  }, []);
+  return <Page view="downloaded" width={1100} />;
+};
+export const ProfilesWide = () => <Page view="downloaded" width={1480} />;
+export const ProfileExport = () => (
+  <ExportDialog profile={PROFILES[0]} onClose={() => undefined} onError={() => undefined} />
+);
+export const ProfileImport = () => (
+  <>
+    <Page view="downloaded" width={1100} />
+    <ImportDialog
+      path="C:/retro.zip"
+      profile={SHARED}
+      onClose={() => undefined}
+      onImported={() => undefined}
+      onError={() => undefined}
+    />
+  </>
+);
 
 const Stages = ({ view, stage = null }: { view: StagesTab; stage?: number | null }) => {
   useStages.setState({ view, stage });

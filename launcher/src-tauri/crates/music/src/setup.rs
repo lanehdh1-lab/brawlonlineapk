@@ -23,6 +23,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
+pub mod choices;
+
 const LOG: Scope = Scope::new("music");
 /// Decoded songs kept for playing again.
 const KEPT: usize = 12;
@@ -352,7 +354,7 @@ impl Music {
     /// The stage pictures of a build, made once for each version of its card.
     fn art(&self, build: &Build) -> Result<Value, String> {
         let meta = ppo_common::fs_stat::metadata(&build.card).map_err(|e| e.to_string())?;
-        let version = format!("1 {} {}", meta.len(), self.card(build)?.sound);
+        let version = format!("2 {} {}", meta.len(), self.card(build)?.sound);
         let dir = self.deps.assets.join("music").join("stages").join(&build.id);
         let known = std::fs::read(dir.join("pictures.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
         let names = match known.filter(|k| k["version"] == version.as_str()) {
@@ -685,6 +687,11 @@ pub fn setup(registry: &mut Registry, events: Events, music: &Arc<Music>) {
             let _turn = m.turn.lock().unwrap_or_else(|e| e.into_inner());
             m.library().edit(&id, edit).map(|()| Success::OK)
         })
+    });
+    let m = music.clone();
+    registry.handle("music_outline", move |SongPayload { id, .. }| {
+        let m = m.clone();
+        blocking(move || Ok(json!({ "outline": m.library().fine_outline(&id)? })))
     });
     let m = music.clone();
     registry.handle("music_lastStock", move |LastStockPayload { id, path }| {

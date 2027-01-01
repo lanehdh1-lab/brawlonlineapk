@@ -12,17 +12,21 @@
 //! - one size, twice the game's; a costume with no head of its own has an icon of all of it.
 
 mod bytes;
+mod clear;
 mod combiner;
 mod costume;
 mod draw;
 mod material;
 mod mesh;
 mod model;
+mod motion;
 mod picture;
 mod pose;
+mod scene;
 mod shade;
 mod shadow;
 mod simd;
+mod stage;
 mod tables;
 #[cfg(test)]
 mod tests;
@@ -38,6 +42,7 @@ use picture::{add_outline, bounds, crop, cut_out, fit_body, fit_crop, fit_icon, 
 use pose::Pose;
 use shade::View;
 use simd::max;
+pub use stage::{draw_stage, Floor, Ground};
 
 /// The pictures' sizes: twice the game's.
 pub const CSP: (u32, u32) = (256, 320);

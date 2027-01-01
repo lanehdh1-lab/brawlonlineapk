@@ -1,4 +1,5 @@
 import { DISCORD_INVITE_URL, PRODUCT_NAME } from "@common/product";
+import AdminPanelSettingsRoundedIcon from "@mui/icons-material/AdminPanelSettingsRounded";
 import EmojiEventsRoundedIcon from "@mui/icons-material/EmojiEventsRounded";
 import KeyboardDoubleArrowLeftRoundedIcon from "@mui/icons-material/KeyboardDoubleArrowLeftRounded";
 import KeyboardDoubleArrowRightRoundedIcon from "@mui/icons-material/KeyboardDoubleArrowRightRounded";
@@ -28,6 +29,8 @@ import { PlayButtonMessages } from "@/app/header/play_button/play_button.message
 import { StartGameOfflineDialog } from "@/app/header/start_game_offline_dialog";
 import { UserMenu } from "@/app/header/user_menu/user_menu";
 import { DiscordIcon } from "@/components/discord_icon";
+import { AdminMessages } from "@/components/social/admin.messages";
+import { AdminDialog } from "@/components/social/admin_dialog";
 import { ThemeColorButton } from "@/components/theme_color_picker/theme_color_button";
 import { useDolphinActions } from "@/lib/dolphin/use_dolphin_actions";
 import { DolphinStatus, useDolphinStore } from "@/lib/dolphin/use_dolphin_store";
@@ -37,7 +40,7 @@ import { useEmissary } from "@/lib/emissary/use_emissary";
 import { useEmissaryHintGlows } from "@/lib/emissary/use_emissary_hint";
 import { useEmissaryUpdate } from "@/lib/emissary/use_emissary_update";
 import { useGames } from "@/lib/games/use_games";
-import { useAccount } from "@/lib/hooks/use_account";
+import { useAccount, useIsAdmin } from "@/lib/hooks/use_account";
 import { useAppUpdate } from "@/lib/hooks/use_app_update";
 import { useLocalStorage } from "@/lib/hooks/use_local_storage";
 import { useLoginModal } from "@/lib/hooks/use_login_modal";
@@ -55,6 +58,7 @@ import { type EdgeSizes, clampWidth, ResizeEdge } from "./resize_edge";
 import { ShellMessages as Messages } from "./shell.messages";
 import styles from "./sidebar.module.css";
 import { LauncherUpdateRing, SetupRing } from "./update_ring";
+import { useFoldMotion } from "./use_fold_motion";
 import { WindowDragStrip } from "./window_drag_strip";
 
 const isMac = window.launcher.bootstrap.isMac;
@@ -106,6 +110,7 @@ export const Sidebar = ({ items }: { items: readonly NavItem[] }) => {
   const toolTip = folded ? "right" : undefined;
   const foldLabel = folded ? Messages.openSidebar() : Messages.foldSidebar();
   const fit = useFoldedFit(folded);
+  useFoldMotion(fit.asideRef, folded, { open: width, folded: SIDEBAR_SIZES.folded });
   const { navRef, indicatorRef } = useNavIndicator(folded);
 
   return (
@@ -135,6 +140,7 @@ export const Sidebar = ({ items }: { items: readonly NavItem[] }) => {
                 <NavLink key={item.subpath} item={item} folded={folded} />
               ))}
               <TournamentsLink folded={folded} />
+              <AdminButton folded={folded} />
             </nav>
           </div>
         </div>
@@ -410,6 +416,33 @@ export const TournamentsLink = ({ folded, inBar = false }: { folded: boolean; in
         {!folded && <span className={styles.navLabel}>{name}</span>}
       </a>
     </Tooltip>
+  );
+};
+
+/** The admin tools' box (an admin account only). */
+export const AdminButton = ({ folded, inBar = false }: { folded: boolean; inBar?: boolean }) => {
+  const isAdmin = useIsAdmin();
+  const [open, setOpen] = useState(false);
+  const name = AdminMessages.admin();
+  if (!isAdmin) {
+    return null;
+  }
+  return (
+    <>
+      <Tooltip title={folded ? name : ""} placement={inBar ? "top" : "right"} disableInteractive={true}>
+        <button
+          type="button"
+          className={clsx(styles.navButton, styles.navItem)}
+          aria-label={folded ? name : undefined}
+          data-testid="admin-button"
+          onClick={() => setOpen(true)}
+        >
+          <AdminPanelSettingsRoundedIcon className={styles.navIcon} />
+          {!folded && <span className={styles.navLabel}>{name}</span>}
+        </button>
+      </Tooltip>
+      <AdminDialog open={open} onClose={() => setOpen(false)} />
+    </>
   );
 };
 

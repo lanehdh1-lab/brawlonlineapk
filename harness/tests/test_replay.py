@@ -111,6 +111,12 @@ def _song(v: Game) -> int:
     return song if handle and song != -1 else 0
 
 
+def _rule_state(v: Game) -> int:
+    """stOperatorRuleMelee's state: 2 while a game set's "GAME!" plays, 5 once it is over."""
+    scene = v.c.read_u32(v.c.read_u32(0x805A0060) + 4)
+    return v.c.read_mem(v.c.read_u32(scene + 0x54) + 0x40, 1)[0]
+
+
 def _seek_around(v: Game, path: Path) -> dict[str, Any]:
     """Plays `path` holding at its end, and on the way: pause, steps forward and back, jumps of
     5 s back and 10 s forward, a seek to the start, on to the end, and back from it. Every frame run again
@@ -158,6 +164,9 @@ def _seek_around(v: Game, path: Path) -> dict[str, Any]:
     ctl("play")
     st = _wait(lambda: (lambda s: s if s["at_end"] else None)(_status(v)), 600, "the end, held")
     v.shot(f"{path.stem[:30]}-end")
+    # Held once "GAME!" has played, past the file's last frame, with the match still there.
+    assert st["shown"] == st["last_frame"], st
+    assert v.scene() == "scMelee" and _rule_state(v) == 5, (v.scene(), _rule_state(v))
     # The game stopped its song as the match ended (~17 frames before the last): back from there the
     # replay has it again (bug report #1124).
     assert not _song(v), "the song plays on at the end"
@@ -211,6 +220,32 @@ def _check_pair(fa: R.Replay, fb: R.Replay) -> None:
     assert len(xs) > 3, xs
 
 
+def _as_a_wii_keeps_it(rep: R.Replay, out: Path) -> Path:
+    """The same game with a checksum of every eighth frame only, 0 for the others, and "sums_every" in its setup."""
+    data = rep.path.read_bytes()
+    new, off = bytearray(data[:32]), 32
+    while data[off:off + 4] != b"ENDG":
+        typ, flags, stored, _, _ = struct.unpack_from("<4sIIII", data, off)
+        raw = bytearray(data[off + 20:off + 20 + stored])
+        if flags & R.FLAG_DEFLATE:
+            raw = bytearray(zlib.decompress(raw))
+        off += 20 + stored
+        if typ == b"SETP":
+            raw = bytearray(json.dumps({**json.loads(raw), "sums_every": 8}).encode())
+        elif typ == b"FRMS":
+            first, count, ports = struct.unpack_from("<IHB", raw, 0)
+            for f in range(count):
+                if (first + f + 1) % 8:
+                    struct.pack_into("<I", raw, 8 + count * 64 * ports.bit_count() + 4 * f, 0)
+        elif typ in (b"FTSP", b"FTRM"):
+            continue
+        new += struct.pack("<4sIIII", typ, flags & ~R.FLAG_DEFLATE, len(raw), len(raw), zlib.crc32(raw)) + raw
+    tail = struct.pack("<4sII", b"BRPT", len(new), rep.last_frame)
+    new += data[off:-16] + tail + struct.pack("<I", zlib.crc32(tail))
+    out.write_bytes(new)
+    return out
+
+
 @pytest.mark.slow
 def test_direct_game_records_on_both_and_plays_back(backend: OnlineBackend,
                                                    dolphin: Callable[..., DolphinInstance],
@@ -245,6 +280,13 @@ def test_direct_game_records_on_both_and_plays_back(backend: OnlineBackend,
         cleared = [(int(n), int(kb)) for n, kb in re.findall(
             r"match memory cleared: (\d+) heaps, (\d+) KB free", g.inst.log_path.read_text(errors="replace"))]
         assert cleared and all(n == 9 and kb > 3000 for n, kb in cleared), (g.name, cleared)
+    # As a Wii keeps it (game-code, wii/replay.cpp).
+    path = _as_a_wii_keeps_it(fa, out / "as-a-wii.brep")
+    assert R.read(path).slots == fa.slots
+    st = _play(v, path)
+    assert st["phase"] != "error" and st["desync_frame"] == -1, st
+    assert 0 < st["frames_checked"] <= len(fa.slots) // 8 + 1, st
+    _wait(lambda: v.scene() == "scSelctCharacter", 120, "the CSS after the replay")
     # The other player's file, with the controls.
     st = _seek_around(v, fb.path)
     assert st["phase"] != "error", st
@@ -353,14 +395,17 @@ def _recorded_direct_game(backend: OnlineBackend, dolphin: Callable[..., Dolphin
 def _comm_viewer(backend: OnlineBackend, dolphin: Callable[..., DolphinInstance], gpu_backend: str,
                  fa: R.Replay, out: Path, gcpad_ini: dict[str, dict[str, Any]] | None = None,
                  core_ini: dict[str, Any] | None = None, before_launch: Callable[[Path], Any] | None = None,
-                 ) -> tuple[Game, DolphinInstance, Callable[[], dict[str, Any]]]:
+                 live: bool = False) -> tuple[Game, DolphinInstance, Callable[[], dict[str, Any]]]:
     """The launcher's playback Dolphin: started with `-i <comm.json>` (written before it starts,
     as PlaybackDolphinInstance does), no account, nothing driving it. Returns it, its instance
-    and a reader of the status file next to the comm file."""
+    and a reader of the status file next to the comm file. `live`: the file is a watched game's,
+    all of which has come (docs/design/spectating.md §6.2)."""
     comm = out / "playback-comms.json"
     status = Path(str(comm) + ".status.json")
     status.unlink(missing_ok=True)
-    comm.write_text(json.dumps({"mode": "normal", "replay": str(fa.path), "commandId": "c1"}))
+    what = ({"mode": "mirror", "queue": [{"path": str(fa.path), "cut": False}], "streamOver": True, "closeOnEnd": False}
+            if live else {"mode": "normal", "replay": str(fa.path)})
+    comm.write_text(json.dumps({**what, "commandId": "c1"}))
     cfg = InstanceConfig(cpu_thread=True, video_backend=gpu_backend, extra_args=("-i", str(comm)),
                          dolphin_ini={"Online": {"UseDevServer": True, "MatchmakingPort": backend.mm_port,
                                                  "DevAccountsUrl": backend.accounts_url},
@@ -422,6 +467,39 @@ def test_launcher_comm_file_plays_from_a_fresh_boot(backend: OnlineBackend,
 
 
 @pytest.mark.slow
+def test_a_replay_keeps_what_the_last_match_left_for_the_items(backend: OnlineBackend,
+                                                               dolphin: Callable[..., DolphinInstance],
+                                                               gpu_backend: str) -> None:
+    """Bug report #1211: a match after one with the Dragoon does not get it, and Brawl's note of
+    that (gmGlobalModeMelee +0x62, 0x40) was in no replay: the playback's match got one, and was
+    another match from the first item on. The host's game says so here
+    (PPR_GPRB_TEST_ITEM_MARKS): the joiner takes it, both files have it, and the playback's match
+    starts with it, on vBrawl its item manager without the Dragoon (Project+ always gives it)."""
+    env = {"PPR_GPRB_TEST_ITEM_MARKS": "0x40"}  # only the host's game takes it
+    a, b, _, _ = _connected_direct(backend, dolphin, gpu_backend, "replay-item-marks", ("ines", "milo"),
+                                   test_rules=False, env=(env, env))
+    online_set.play_set([a, b], games=1, mode="direct", panels={g.name: g.panel for g in (a, b)})
+    online_set.wait(lambda: not any(g.c.call("replay_recording")["recording"] for g in (a, b)), 60,
+                    "both recordings to end")
+    fa, fb = _recording(a), _recording(b)
+    assert {fa.info["recorder"]["role"], fb.info["recorder"]["role"]} == {"host", "joiner"}
+    assert fa.setup["item_marks"] == fb.setup["item_marks"] == 0x40, (fa.setup, fb.setup)
+    out = ARTIFACTS / "item-marks"
+    out.mkdir(parents=True, exist_ok=True)
+    for g in (a, b):
+        g.c.mm_cancel()
+    v, _, file_status = _comm_viewer(backend, dolphin, gpu_backend, fa, out)
+    _wait(lambda: v.c.call("replay_status")["started"], 300, "the replay's match to start by itself")
+    mode = _mem_u32(v, _mem_u32(v, 0x805A00E0) + 8)
+    assert _mem_u32(v, mode + 0x60) >> 8 & 0xC0 == 0x40
+    if _mem_u32(v, 0x809AE498) == 0x38800000:  # the game reads the note (li r4, 0)
+        assert _mem_u32(v, _mem_u32(v, 0x80B8B7F4) + 0x1494) == 0  # itManager: no Dragoon due
+    _wait(lambda: _status(v)["at_end"], 900, "the replay's last frame")
+    assert _status(v)["desync_frame"] == -1, _status(v)
+    assert file_status().get("state") in ("playing", "ended"), file_status()
+
+
+@pytest.mark.slow
 def test_launcher_comm_file_ignores_the_players_controller(backend: OnlineBackend,
                                                           dolphin: Callable[..., DolphinInstance],
                                                           gpu_backend: str) -> None:
@@ -442,6 +520,9 @@ def test_launcher_comm_file_ignores_the_players_controller(backend: OnlineBacken
     log = inst.log.read()
     assert "sqBoot -> sqTraining" not in log, "the viewer booted to Training"
     assert "sqBoot -> sqPrizeCheck" in log, "the viewer's boot was not seen"
+    # Nor does it open the GameCube adapter, which one program at a time can have: a game started while a replay, a
+    # render or a stage's live preview ran had no controller (bug report #1174).
+    assert "GC adapter: left to other programs" in log, "the viewer would open the GameCube adapter"
 
 
 @pytest.mark.slow
@@ -639,7 +720,16 @@ def test_launcher_comm_file_saves_manual_clips(backend: OnlineBackend,
     def save(clip: tuple[int, int]) -> dict[str, Any]:
         return v.c.call("replay_save_clip", start=clip[0], end=clip[1])
 
-    r = _wait(lambda: (lambda r: r if r["can_save"] else None)(save(a)), 300, "a clip to be saveable")
+    # (One can be saved just after it was found not saveable yet: saved, and tried again.)
+    early: list[bool] = []
+
+    def saveable() -> dict[str, Any] | None:
+        r = save(a)
+        if r["can_save"]:
+            return r
+        early.append(r["saved"])
+        return None
+    r = _wait(saveable, 300, "a clip to be saveable")
     assert r["saved"], r
     v.shot("clip-saved")
     want_a = {"path": str(fa.path), "startFrame": a[0], "endFrame": a[1]}
@@ -695,7 +785,8 @@ def test_launcher_comm_file_saves_manual_clips(backend: OnlineBackend,
 
     # The launcher's list: one highlight a request, its stars and count.
     comm = out / "playback-comms.json"
-    c = (first + 2000, first + 2300)
+    # (Within the game: the bots can end one before frame 2300.)
+    c = (min(first + 2000, last - 500), min(first + 2300, last - 200))
     serial = _status(v)["serial"]
 
     def request(command: str, marks: list[tuple[int, int, int]], position: int, total: int) -> None:
@@ -773,7 +864,9 @@ def test_launcher_comm_file_saves_manual_clips(backend: OnlineBackend,
     redraws = st["seek_redraws"]
     v.c.call("replay_control", action="seek", arg=first + 200)
     wait_paused_at(first + 200, "the seek back")
-    assert _status(v)["seek_redraws"] > redraws, "no redraw while the seek ran"
+    # (Counted by Dolphin's presenter, PresentStats.cpp: EmissaryRecomp has its own.)
+    if not isinstance(inst, RecompInstance):
+        assert _status(v)["seek_redraws"] > redraws, "no redraw while the seek ran"
     v.c.call("replay_control", action="highlight", arg=0)
     wait_paused_at(c[1], "the replay's star's end again")
     # Clip mode's Render: saved as a clip and asked of the launcher, with or without music.
@@ -812,7 +905,7 @@ def test_launcher_comm_file_saves_manual_clips(backend: OnlineBackend,
                "the replay's last frame")
     assert st["phase"] != "error" and st["desync_frame"] == -1, st
     log = inst.log.read()
-    assert log.count("replay: clip saved") == 5 and log.count("render 3 asked for") == 1
+    assert log.count("replay: clip saved") == 5 + sum(early) and log.count("render 3 asked for") == 1
 
     # Auto play at a spectated stream's end (the finished game as a stream that is over).
     def mirror(command: str) -> None:
@@ -833,16 +926,20 @@ def test_launcher_comm_file_saves_manual_clips(backend: OnlineBackend,
     assert fs["state"] == "ended" and 0 < fs["nextIn"] <= 5, fs
     assert _status(v)["next"] == {"shown": True, "waiting": False}
     # Clip mode holds it; out of it, it counts again from 5 s.
-    v.c.call("replay_next", action="clip_mode")
-    _wait(lambda: "nextIn" not in file_status() or None, 10, "clip mode to hold the countdown")
-    time.sleep(6)
-    fs = file_status()
-    assert fs["state"] == "ended" and "nextIn" not in fs and not _status(v)["next"]["shown"], fs
-    v.c.call("replay_next", action="clip_mode_off")
-    fs = _wait(lambda: (lambda fs: fs if "nextIn" in fs else None)(file_status()), 10, "the countdown again")
-    assert fs["nextIn"] > 3.5, fs
+    # (Not on EmissaryRecomp, whose overlay is drawn here and says its own clip mode each frame, off.)
+    if not isinstance(inst, RecompInstance):
+        v.c.call("replay_next", action="clip_mode")
+        _wait(lambda: "nextIn" not in file_status() or None, 10, "clip mode to hold the countdown")
+        time.sleep(6)
+        fs = file_status()
+        assert fs["state"] == "ended" and "nextIn" not in fs and not _status(v)["next"]["shown"], fs
+        v.c.call("replay_next", action="clip_mode_off")
+        fs = _wait(lambda: (lambda fs: fs if "nextIn" in fs else None)(file_status()), 10, "the countdown again")
+        assert fs["nextIn"] > 3.5, fs
     _wait(lambda: file_status().get("state") == "next" or None, 15, "the countdown to run out")
     assert _status(v)["next"] == {"shown": True, "waiting": True}
+    # The next game's splash, from then until it plays.
+    _wait(lambda: file_status().get("splash") or None, 10, "the splash")
     # Its X: the game stays, for good.
     mirror("M2")
     at_the_end("M2", serial)
@@ -850,7 +947,7 @@ def test_launcher_comm_file_saves_manual_clips(backend: OnlineBackend,
     v.c.call("replay_next", action="cancel")
     time.sleep(7)
     fs = file_status()
-    assert fs["commandId"] == "M2" and fs["state"] == "ended" and "nextIn" not in fs, fs
+    assert fs["commandId"] == "M2" and fs["state"] == "ended" and "nextIn" not in fs and not fs["splash"], fs
     assert not _status(v)["next"]["shown"]
 
 

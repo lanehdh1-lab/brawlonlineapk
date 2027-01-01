@@ -28,22 +28,39 @@
   white-space: nowrap;
 }
 
+/* The title, and the profile that is on beside it. */
+.titles {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
 .spacer {
   flex: 1;
 }
 
-.headMark {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 13px;
-  white-space: nowrap;
-  color: var(--text-secondary);
-}
-
 .headButtons {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 12px;
+}
+
+/* (Close to the profile, which is what it exports.) */
+.exportButton {
+  width: 34px;
+  height: 34px;
+  margin-left: -8px !important;
+  border-radius: 8px !important;
+  color: var(--text-secondary) !important;
+}
+
+.exportButton:hover {
+  color: var(--text-primary) !important;
+  background: var(--raised) !important;
+}
+
+.exportButton svg {
+  font-size: 21px;
 }
 
 .headButton {
@@ -59,7 +76,10 @@
 
 .alert {
   flex: none;
+  max-height: 30vh;
   margin-bottom: 12px;
+  overflow-y: auto;
+  white-space: pre-line;
 }
 
 /* ---- the tabs, and the small choices built the same way ---- */
@@ -1767,13 +1787,6 @@
   color: var(--text-dim);
 }
 
-.buttonSize {
-  margin-left: 8px;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-dim);
-}
-
 .packFacts {
   display: flex;
   gap: 12px;
@@ -1814,18 +1827,13 @@
 }
 
 /* ---- narrower ---- */
-@container (max-width: 1190px) {
-  .headMarkText {
-    display: none;
-  }
-}
 
 /* The tabs under the title, once, before the row is too full: nothing in the head wraps by itself as it narrows, so the
    buttons stay where they are, with their words. */
-@container (min-width: 650.02px) and (max-width: 1070px) {
+@container (min-width: 650.02px) and (max-width: 1200px) {
   .head {
     display: grid;
-    grid-template-columns: auto auto 1fr auto;
+    grid-template-columns: auto 1fr auto;
   }
 
   .tabs {
@@ -1839,7 +1847,7 @@
   }
 
   .headButtons {
-    grid-column: 4;
+    grid-column: 3;
   }
 }
 
@@ -1888,7 +1896,6 @@
 }
 
 @container (max-width: 680px) {
-  .headMark,
   .tab > svg {
     display: none;
   }
@@ -1925,7 +1932,7 @@
 /* The tabs across the page. (The buttons have a line of their own where the title leaves them no room.) */
 @container (max-width: 650px) {
   .headButtons {
-    flex-wrap: wrap;
+    margin-left: auto;
   }
 
   .tabs {

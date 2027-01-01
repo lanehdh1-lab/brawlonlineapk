@@ -1,5 +1,6 @@
 //! The checks of a stage skin (docs/design/stages.md §3): which stages it can be on, and whether online too.
 
+use crate::art::{is_picture, MAX_INCLUDED};
 use crate::fit::{compare, fitted, Finding, Match, Read, MAX_STAGE};
 use crate::layouts::{runs, Layout, Stock};
 use ppo_brawl_assets::fat32_writer::Fat32Volume;
@@ -7,7 +8,7 @@ use ppo_skins::import::ArchiveFile;
 use serde::{Deserialize, Serialize};
 
 /// Bumped when the checks change: skins checked under older rules are checked again, and so are the published lists.
-pub const CHECK_RULES: u32 = 4;
+pub const CHECK_RULES: u32 = 7;
 
 /// The largest file of a mod that is downloaded or imported, and all a mod's stages may be, unpacked.
 pub const MAX_DOWNLOAD: u64 = 192 << 20;
@@ -94,9 +95,13 @@ pub fn stage_name(path: &str) -> Option<String> {
     Some(name.strip_prefix("STG").unwrap_or(name).to_owned())
 }
 
-/// The files of an archive a stage skin can be in: `want` of ppo-mod-pack. (Many call theirs by what it shows,
-/// "GRIMA.pac": which are stages is seen by what is in them.)
-pub fn wanted(path: &str, _size: u64) -> bool {
+/// The files of an archive a stage skin can be in, and pictures small enough for the stage select's: `want` of
+/// ppo-mod-pack. (Many call theirs by what it shows, "GRIMA.pac": which are stages is seen by what is in them.)
+pub fn wanted(path: &str, size: u64) -> bool {
+    (is_picture(path) && size <= MAX_INCLUDED) || is_stage_file(path)
+}
+
+fn is_stage_file(path: &str) -> bool {
     path.len() > 4 && path.is_char_boundary(path.len() - 4) && path[path.len() - 4..].eq_ignore_ascii_case(".pac")
 }
 
@@ -160,25 +165,26 @@ pub fn check(stock: &Stock, path: &str, bytes: &[u8]) -> Option<Checks> {
     }
     let named = named_layout(stock, &name);
     let mut out = Checks::default();
-    let mut near: Vec<(&Layout, f32)> = Vec::new();
+    let mut near: Vec<(&Layout, f32, bool)> = Vec::new();
     // (On code that isn't proven a skin is as its maker made it: offline.)
     for l in stock.layouts.iter().filter(|l| l.proven) {
         match over(&skin, stock, l) {
-            Ok(m) => near.push((l, m.distance)),
+            Ok(m) => near.push((l, m.distance, m.unseen)),
             // (Why it doesn't fit where it is meant to, or where it nearly does.)
             Err(f) if !f.contains(&Finding::OtherLayout) || (named == Some(l) && out.findings.is_empty()) => out.findings = f,
             Err(_) => {}
         }
     }
-    let rank = |l: &Layout, d: f32| {
+    let rank = |l: &Layout, d: f32, unseen: bool| {
         let same = named.is_some_and(|n| n == l);
         let stage = named.is_some_and(|n| n.stage == l.stage);
         // (A stage's plain layout before those behind a button: Smashville, not Big Blue's R.)
         let plain = l.keys.iter().any(String::is_empty);
-        (!same, !stage, !plain, (d * 4.0) as u32, std::cmp::Reverse(alike(&l.id, &name)))
+        // (And before all, one that shows all of it.)
+        (unseen, !same, !stage, !plain, (d * 4.0) as u32, std::cmp::Reverse(alike(&l.id, &name)))
     };
-    near.sort_by_key(|(l, d)| rank(l, *d));
-    out.fits = near.into_iter().map(|(l, _)| l.id.clone()).collect();
+    near.sort_by_key(|(l, d, unseen)| rank(l, *d, *unseen));
+    out.fits = near.into_iter().map(|(l, ..)| l.id.clone()).collect();
     if out.online() {
         out.findings.clear();
     } else if named.map_or(skin.size() > MAX_STAGE, |l| skin.size() > l.place.room || skin.outline.built() > l.place.shown) {
@@ -222,7 +228,7 @@ pub fn dressed(root: &str, vol: &Fat32Volume, layout: &Layout, bytes: &[u8]) -> 
         .collect()
 }
 
-/// The stage files of a downloaded file (an archive, or one bare).
+/// The stage files of a downloaded file (an archive, or one bare), and its pictures.
 pub fn stages_in(name: &str, bytes: &[u8]) -> Result<Vec<ArchiveFile>, String> {
     let limits = ppo_mod_pack::archive::Limits { max_total: MAX_UNPACKED, ..Default::default() };
     let read = ppo_mod_pack::archive::read(bytes, name, &wanted, limits)?;

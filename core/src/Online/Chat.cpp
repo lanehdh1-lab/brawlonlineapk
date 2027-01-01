@@ -83,6 +83,7 @@ struct MemberState
   std::string uid;
   std::string name;
   std::string code;
+  bool wii = false;  // plays on a real Wii
   CC::Key32 id_key{};
   std::optional<CC::Key32> kx;    // verified against id_key
   std::optional<CC::Key32> pair;  // the pair key with this member (others only)
@@ -321,8 +322,12 @@ void AddLine(StoredLine line)
 {
   // under s_mutex
   line.line.id = s.next_line_id++;
-  if (line.line.kind != Line::Kind::System)
+  // (An ignored player's message is not shown: it doesn't bring the faded window back.)
+  if (line.line.kind == Line::Kind::Own ||
+      (line.line.kind == Line::Kind::Message && !s.hidden.contains(line.line.uid)))
+  {
     s.last_message_ms = Common::Timer::NowMs();
+  }
   s.lines.push_back(std::move(line));
   while (s.lines.size() > MAX_LINES)
     s.lines.pop_front();
@@ -608,6 +613,7 @@ struct ParsedMember
   CC::Key32 id_key{};
   std::optional<CC::Key32> kx;
   std::optional<CC::Sig64> kx_sig;
+  bool wii = false;
 };
 
 std::optional<std::vector<ParsedMember>> ParseMembers(const picojson::value* v, std::string* why)
@@ -669,6 +675,8 @@ std::optional<std::vector<ParsedMember>> ParseMembers(const picojson::value* v, 
         return std::nullopt;
       }
     }
+    const picojson::value* wii = Get(mo, "wii");
+    m.wii = wii && wii->is<bool>() && wii->get<bool>();
     out.push_back(std::move(m));
   }
   return out;
@@ -750,6 +758,7 @@ void OnGroup(const picojson::object& o, Clock::time_point now)
     m.uid = p.uid;
     m.name = p.name;
     m.code = p.code;
+    m.wii = p.wii;
     if (m.id_key != p.id_key)
     {
       m.kx.reset();
@@ -1126,6 +1135,7 @@ std::optional<View> GetView(u64 known_serial)
     out.is_me = m.uid == s.you;
     out.has_key = m.kx.has_value();
     out.hidden = s.hidden.contains(m.uid);
+    out.wii = m.wii;
     out.color = static_cast<int>(i % MAX_MEMBERS);
     v.members.push_back(std::move(out));
   }

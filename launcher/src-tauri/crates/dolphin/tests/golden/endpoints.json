@@ -2380,7 +2380,8 @@
    "channel": "netplayFocused",
    "payload": {},
    "result": {
-    "focused": false
+    "focused": false,
+    "searching": false
    },
    "events": [],
    "opened": [],
@@ -2560,7 +2561,7 @@
    "payload": {
     "code": "AB#1",
     "ruleset": "BCDFGH",
-    "isPrivate": true
+    "visibility": "private"
    },
    "error": "Error: Not a ruleset code for a create request: BCDFGH",
    "events": [],

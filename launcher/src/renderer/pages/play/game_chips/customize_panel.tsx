@@ -1,10 +1,8 @@
-import CheckRoundedIcon from "@mui/icons-material/CheckRounded";
 import ChevronRightRoundedIcon from "@mui/icons-material/ChevronRightRounded";
 import DownloadRoundedIcon from "@mui/icons-material/DownloadRounded";
 import DragIndicatorRoundedIcon from "@mui/icons-material/DragIndicatorRounded";
 import HourglassEmptyRoundedIcon from "@mui/icons-material/HourglassEmptyRounded";
 import PersonOutlineIcon from "@mui/icons-material/PersonOutline";
-import RemoveRoundedIcon from "@mui/icons-material/RemoveRounded";
 import RestartAltRoundedIcon from "@mui/icons-material/RestartAltRounded";
 import SearchRoundedIcon from "@mui/icons-material/SearchRounded";
 import VisibilityOffOutlinedIcon from "@mui/icons-material/VisibilityOffOutlined";
@@ -16,6 +14,7 @@ import { clsx } from "clsx";
 import React, { useRef, useState } from "react";
 
 import { ShellMessages } from "@/app/shell/shell.messages";
+import { TickBox } from "@/components/tick_box/tick_box";
 import { CodesMessages } from "@/pages/home/mods/codes.messages";
 import { GameArt } from "@/pages/home/mods/game_art";
 import type { GameItem } from "@/pages/home/mods/game_items";
@@ -146,42 +145,46 @@ export const CustomizePanel = ({
   const topRows = top.map((k) => (byKey.get(k)?.on ? order[next++] : k)).map((k) => byKey.get(k) as CustomizeGame);
   const bottomRows = bottom.map((k) => byKey.get(k) as CustomizeGame);
 
-  /** A row's end: its download (a button, then how far it is), else who plays it. */
+  const count = (g: CustomizeGame) =>
+    g.players > 0 && (
+      <span className={styles.count}>
+        <PersonOutlineIcon />
+        {g.players}
+      </span>
+    );
+
+  /** A row's end: who plays it, then for a game not here its download's button; how far its download is instead. */
   const end = (g: CustomizeGame) => {
     switch (g.download?.kind) {
       case "needed":
         // Its press and click are not the row's (its drag, its box).
         return (
-          <Tooltip title={ModsMessages.download()} placement="top" disableInteractive={true}>
-            <ButtonBase
-              className={clsx(styles.download, asked === g.item.key && styles.asked)}
-              aria-label={ModsMessages.download()}
-              data-testid={`customize-download-${g.item.key}`}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                setAsked(null);
-                onDownload(g.item);
-              }}
-            >
-              {asked === g.item.key && ModsMessages.downloadAsk()}
-              <DownloadRoundedIcon />
-            </ButtonBase>
-          </Tooltip>
+          <>
+            {count(g)}
+            <Tooltip title={ModsMessages.download()} placement="top" disableInteractive={true}>
+              <ButtonBase
+                className={clsx(styles.download, asked === g.item.key && styles.asked)}
+                aria-label={ModsMessages.download()}
+                data-testid={`customize-download-${g.item.key}`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setAsked(null);
+                  onDownload(g.item);
+                }}
+              >
+                {asked === g.item.key && ModsMessages.downloadAsk()}
+                <DownloadRoundedIcon />
+              </ButtonBase>
+            </Tooltip>
+          </>
         );
       case "queued":
         return <HourglassEmptyRoundedIcon className={styles.waiting} />;
       case "running":
         return <span className={styles.count}>{`${Math.floor(g.download.fill * 100)}%`}</span>;
       default:
-        return (
-          g.players > 0 && (
-            <span className={styles.count}>
-              <PersonOutlineIcon />
-              {g.players}
-            </span>
-          )
-        );
+        return count(g);
     }
   };
 
@@ -236,7 +239,7 @@ export const CustomizePanel = ({
       }}
     >
       <DragIndicatorRoundedIcon className={clsx(styles.handle, !draggable && styles.handleOff)} />
-      <span className={clsx(styles.box, g.ticked && styles.boxOn)}>{g.ticked && <CheckRoundedIcon />}</span>
+      <TickBox ticked={g.ticked} className={styles.box} />
       <GameArt item={g.item} coversUrl={coversUrl} size={26} className={styles.art} />
       <span className={styles.name}>
         <span className={styles.label}>{g.label}</span>
@@ -308,9 +311,7 @@ export const CustomizePanel = ({
             }}
           >
             <DragIndicatorRoundedIcon className={clsx(styles.handle, styles.handleOff)} />
-            <span className={clsx(styles.box, someOn && styles.boxOn)}>
-              {allOn ? <CheckRoundedIcon /> : someOn && <RemoveRoundedIcon />}
-            </span>
+            <TickBox ticked={allOn} some={someOn} />
             {CodesMessages.all()}
           </div>
         )}

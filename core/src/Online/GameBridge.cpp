@@ -57,6 +57,7 @@
 #include "BrawlOnline/Rollback/GameplaySession.h"
 #include "Core/Rollback/ClipRecorder.h"
 #include "Core/Rollback/MachineSession.h"
+#include "Core/Rollback/ReplayPlayback.h"
 #include "BrawlOnline/Rollback/PeerData.h"
 #include "BrawlOnline/Engine.h"
 #include "VideoCommon/OnScreenDisplay.h"
@@ -983,7 +984,7 @@ Response OnlineStatusResponse()
     WriteU16Text(r.payload, OS_CODE, info.connect_code, CODE_LEN);
   }
   const std::u16string& tag = LastTag();
-  TagCheck::MayShow(tag);  // asked ahead: the CSS picks this tag, and the lock-in needs the answer
+  TagCheck::Check(tag);  // asked ahead: the CSS picks this tag, and the lock-in needs the answer
   for (size_t k = 0; k < tag.size(); ++k)
   {
     r.payload[OS_LAST_TAG + 2 * k] = static_cast<u8>(tag[k] >> 8);
@@ -2721,7 +2722,7 @@ PortSkins PlaybackSkins(const Gprb::Session::PlaybackView& pv, const std::vector
   return out;
 }
 
-// The song the next match has to play (a replay's, a watched game's: PlaybackView::song), 0 for none.
+// The song the next match has to play (a replay's: PlaybackView::song), 0 for none.
 void PutSongWanted(const Core::CPUThreadGuard& guard, const Located& loc, u32 song)
 {
   if (loc.skins != 0 && R32(guard, loc.skins + SK_SONG_WANTED) != song)
@@ -2911,6 +2912,30 @@ void SyncSkinPictures(const Core::CPUThreadGuard& guard, const Located& loc)
 // The skin of this player's lock-in in the log, once a pick (its fighter, slot and costume).
 u32 s_skin_logged = 0;
 
+// A ready lock-in whose name tag the server has not answered about yet (TagCheck.h) is not given to
+// the session: not ready, no character, until the answer. It used to go out at once without the
+// name and again with it, and where the other player was ready the host set the game up in between:
+// a new tag and a quick START played without the tag over the fighter (bug report #1173).
+bool s_tag_held = false;
+
+bool HoldForTag(const Gprb::Session::LockIn& l, TagCheck::Answer answer)
+{
+  bool hold = l.ready && answer == TagCheck::Answer::Wait;
+  if (hold)
+  {
+    // 2v2: a player not ready when the countdown ends is out of the group. Not for a tag.
+    const Gprb::Session::Lobby lobby = Gprb::Session::GetLobby();
+    hold = !(lobby.twos && lobby.ready_seconds > 0 && lobby.ready_seconds <= 6);
+  }
+  if (hold != s_tag_held)
+  {
+    s_tag_held = hold;
+    INFO_LOG_FMT(NETPLAY, "GameBridge: {}", hold ? "the lock-in waits for the name tag's check" :
+                                                   "the name tag's check is over");
+  }
+  return hold;
+}
+
 void LogPickedSkin(const Core::CPUThreadGuard& guard, const Located& loc, const Gprb::Session::LockIn& l)
 {
   if (loc.skins == 0 || !l.ready)
@@ -2976,8 +3001,8 @@ void SyncSession(const Core::CPUThreadGuard& guard, const Located& loc)
     l.local_pad = R8(guard, loc.local + L_LOCK_PAD);
     // Set from the controller itself, whatever the game wrote there.
     l.port_values[PV_CONTROLLER] = l.local_pad >= 4 && l.local_pad < 8 ? PV_WII : 0;
-    // The tag's name, which goes out only once the server has seen it is no slur (TagCheck.h);
-    // its controls always do.
+    // The tag's name, which goes out only once the server has seen it is no slur (TagCheck.h;
+    // HoldForTag below); its controls always do.
     std::u16string tag;
     for (int i = 0; (l.port_values[0] & 1) && i < TAG_CHARS; ++i)
     {
@@ -2987,7 +3012,8 @@ void SyncSession(const Core::CPUThreadGuard& guard, const Located& loc)
         break;
       tag.push_back(static_cast<char16_t>(c));
     }
-    if (!TagCheck::MayShow(tag))
+    const TagCheck::Answer tag_answer = TagCheck::Check(tag);
+    if (tag_answer != TagCheck::Answer::Show)
       std::fill_n(l.port_values.begin() + PV_TAG_NAME, 2 * TAG_CHARS, u8{0});
     // v9: the special-mode picks (the stamina HP, the All-Star roster), checked as a peer's are.
     if (loc.version >= 9)
@@ -3021,7 +3047,18 @@ void SyncSession(const Core::CPUThreadGuard& guard, const Located& loc)
     // the CSS) is the pair room's one match, the session's game 1.
     if (Client::PairRoomSession() && l.ready)
       l.game = 1;
-    Gprb::Session::SetLocalLock(l);
+    if (HoldForTag(l, tag_answer))
+    {
+      Gprb::Session::LockIn none;
+      none.port_values[PV_CONTROLLER] = l.port_values[PV_CONTROLLER];
+      none.team = l.team;
+      none.local_pad = l.local_pad;
+      Gprb::Session::SetLocalLock(none);
+    }
+    else
+    {
+      Gprb::Session::SetLocalLock(l);
+    }
     if (lock_seq != s_lock_seq)
     {
       s_lock_seq = lock_seq;
@@ -3557,6 +3594,43 @@ void LogBuildProfile(const Core::CPUThreadGuard& guard, const Located& located)
                                    "online modes locked, missing: " + missing);
 }
 
+// scStrap: Brawl's strap screen, and the opening screen of a mod that puts its own there (Brawl
+// Minus's). The scene (sora_scene .text+0xF6D0) is a state machine on its +0x28; in state 5 it
+// waits for its screen (+0xC, sora_menu_title .text+0x204), whose own state at +0x1D4 stays 6 for
+// 1200 frames, counted at +0x1D8, or until a button is pressed from frame 60 on: 7 fades it out.
+constexpr u32 STRAP_STATE = 0x28;
+constexpr u32 STRAP_WAITS = 5;
+constexpr u32 STRAP_SCREEN = 0xC;
+constexpr u32 SCREEN_STATE = 0x1D4;
+constexpr u32 SCREEN_FRAMES = 0x1D8;
+constexpr u32 SCREEN_SHOWN = 6;
+constexpr u32 SCREEN_FADES_OUT = 7;
+constexpr u32 SCREEN_TAKES_BUTTONS = 60;
+
+// The launcher's playback (a replay, a highlight, a watched game) takes no buttons: the opening
+// screen goes as if one was pressed, as soon as the game would take it. Not sooner: sending the
+// scene to its clean-up (0x13) as it came up hung the game, Brawl Minus and Project+ alike.
+void SkipOpeningScreen(const Core::CPUThreadGuard& guard)
+{
+  if (!Gprb::Replay::Playback::Following())
+    return;
+  const Gprb::Guest g(guard.GetSystem().GetMemory());
+  if (Gprb::CurrentSceneName(g) != "scStrap")
+    return;
+  const auto manager = g.Ptr32(Gprb::Addr::SCENE_MANAGER_PTR);
+  const auto scene = manager ? g.Ptr32(*manager + 4) : std::nullopt;
+  if (!scene || g.U32(*scene + STRAP_STATE) != STRAP_WAITS)
+    return;
+  const auto screen = g.Ptr32(*scene + STRAP_SCREEN);
+  if (!screen || g.U32(*screen + SCREEN_STATE) != SCREEN_SHOWN ||
+      g.U32(*screen + SCREEN_FRAMES).value_or(0) < SCREEN_TAKES_BUTTONS)
+  {
+    return;
+  }
+  W32(guard, SCREEN_FADES_OUT, *screen + SCREEN_STATE);
+  INFO_LOG_FMT(NETPLAY, "GameBridge: playback: past the opening screen");
+}
+
 void TakeBuild(const Core::CPUThreadGuard& guard, const Located& located)
 {
   if (located.build == 0)
@@ -3626,6 +3700,8 @@ void OnFrameEnd(const Core::CPUThreadGuard& guard)
 {
   // The input display (a session's countdown comes here too: its ports then).
   InputView::SampleGuest(Gprb::Session::InputDisplayPorts());
+  // (Before the plugin is looked for: the screen is up by then.)
+  SkipOpeningScreen(guard);
   // What this frame's LOCAL write told the game (PutAspect); none (no plugin, a pre-v12 one, a
   // netplay session): not for the window.
   s_told_window = false;

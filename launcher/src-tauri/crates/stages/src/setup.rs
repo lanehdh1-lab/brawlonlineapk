@@ -1,6 +1,8 @@
 //! The Stages tab's endpoints, and the files a game's start puts on its card ([`Stages::card_files`]).
 
+use crate::art::{Art, ArtFrom};
 use crate::check::{self, dressed, instead, stages_in};
+use crate::fit::Finding;
 use crate::layouts::{self, Layout, Stock};
 use crate::library::{stages_dir, Added, For, From, Library, StageSkin};
 use ppo_core::Scope;
@@ -9,6 +11,7 @@ use ppo_mod_pack::sources::OnBytes;
 use ppo_skins::card_list::BuildCard;
 use ppo_skins::card_overlay::{CardFile, VirtualFile};
 use ppo_skins::checked::Checked;
+use ppo_skins::extra_slots::Image;
 use ppo_skins::import::ArchiveFile;
 use ppo_skins::installs::{turn_of, Installs, Looking, Telling};
 use ppo_skins::library::{SkinSource, PPLUS};
@@ -18,10 +21,13 @@ use ppo_skins::preview_service::{OnStage, SkinPreviewService, SUPERSEDED};
 use ppo_skins::types::SkinPreviewRequest;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
+
+pub mod choices;
 
 const LOG: Scope = Scope::new("stages");
 /// Project+'s files on its card.
@@ -30,9 +36,13 @@ pub const ROOT: &str = layouts::PPLUS_ROOT;
 const MAX_LOOKED: u64 = 256 << 20;
 /// The files looked at in a folder that is imported.
 const MAX_FOLDER: usize = 20_000;
+/// How many stages are drawn at the same time.
+const DRAWERS: usize = 4;
 
 pub struct StagesSetup {
     pub user_data: PathBuf,
+    /// The launcher's asset cache (game-asset://cache/): the page's pictures are put in it.
+    pub assets: PathBuf,
     /// The Brawl builds installed, Project+ first.
     pub builds: Arc<dyn Fn() -> Vec<BuildCard> + Send + Sync>,
     /// The website's address (the list of checked mods).
@@ -121,7 +131,8 @@ impl Stages {
         let had: Vec<String> = lib.all().iter().map(|s| s.sha256.clone()).collect();
         let Added { added, refused } = lib.add(&stock, files, from, &|_, _| {})?;
         if added.is_empty() && !refused.is_empty() {
-            return Err("This stage doesn't fit any stage of the game.".into());
+            let large = refused.iter().all(|s| s.checks.findings.contains(&Finding::TooLarge));
+            return Err(if large { "This stage is too large for the game." } else { "This stage doesn't fit any stage of the game." }.into());
         }
         let new: Vec<StageSkin> = added.iter().filter(|s| !had.contains(&s.sha256)).cloned().collect();
         Stages::turn_on(&mut lib, &stock, &new)?;
@@ -138,14 +149,83 @@ impl Stages {
         lib.card_files(&build.card, &layouts::root_of(&build.card, &build.folder)?, for_)
     }
 
-    /// Changes when what [`Stages::card_files`] gives may.
+    /// The textures of `build`'s stage select with the pictures of the player's stages.
+    pub fn stage_select(&self, build: &BuildCard, for_: For) -> Result<Vec<(String, Image)>, String> {
+        let lib = {
+            let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+            self.library(&build.id)
+        };
+        if lib.on().is_empty() && lib.chosen_layouts().next().is_none() {
+            return Ok(Vec::new());
+        }
+        // (Those from before the launcher drew them. The page draws the others.)
+        lib.on().values().collect::<BTreeSet<_>>().into_iter().for_each(|sha| self.draw(&lib, sha));
+        lib.stage_select(&layouts::open(&build.card)?, &layouts::root_of(&build.card, &build.folder)?, for_)
+    }
+
+    /// Draws the picture of `of`, a stage of the player's or a layout, when that wasn't tried yet.
+    fn draw(&self, lib: &Library, of: &str) {
+        lib.draw_art(of, || {
+            let stock = self.stock(lib.build())?;
+            let layout = stock.layout(of).ok_or("This game has no such stage.")?;
+            let bytes = layouts::open(&self.build(lib.build())?.card)?.read_file(&check::card_path(&stock.root, &layout.files[0])).map_err(|e| e.to_string())?;
+            Ok((bytes, layout.place.hides))
+        });
+    }
+
+    /// The stage select's pictures of the player's stages, and of the layouts they chose others for, for the page.
+    /// `also`: a layout whose picture is drawn too.
+    fn art(&self, build: &str, also: Option<&str>) -> Result<Value, String> {
+        let lib = {
+            let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+            self.library(build)
+        };
+        let mut all: Vec<&str> = lib.all().iter().map(|s| s.sha256.as_str()).chain(lib.chosen_layouts()).collect();
+        all.extend(also.filter(|a| !all.contains(a)));
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|on| {
+            for _ in 0..DRAWERS {
+                on.spawn(|| {
+                    while let Some(of) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        self.draw(&lib, of);
+                    }
+                });
+            }
+        });
+        let art: BTreeMap<&str, Art> = all.into_iter().map(|of| (of, lib.art(of))).collect();
+        let shown = self.deps.assets.join("stages");
+        for file in art.values().flat_map(|a| a.all.values().flatten()) {
+            let to = shown.join(file);
+            if !ppo_common::fs_stat::is_file(&to) {
+                crate::library::write(&to, &std::fs::read(lib.art_path(file)).map_err(|e| e.to_string())?)?;
+            }
+        }
+        Ok(json!({ "build": build, "folder": "stages", "of": art }))
+    }
+
+    fn change_art(&self, build: &str, of: &str, f: impl FnOnce(&mut Library) -> Result<(), String>) -> Result<Value, String> {
+        let stock = self.stock(build)?;
+        {
+            let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+            let mut lib = self.library(build);
+            if lib.get(of).is_none() && stock.layout(of).is_none() {
+                return Err("No such stage".into());
+            }
+            f(&mut lib)?;
+        }
+        self.art(build, Some(of))
+    }
+
+    /// Changes when what [`Stages::card_files`] and [`Stages::stage_select`] give may.
     pub fn stamp(&self) -> String {
         let lib = self.library(PPLUS);
-        let one = |(build, on): (&str, &std::collections::BTreeMap<String, String>)| {
+        let one = |(build, on): (&str, &BTreeMap<String, String>)| {
             let on = on.iter().map(|(l, s)| format!("{l}:{}", &s[..s.len().min(12)])).collect::<Vec<_>>().join(",");
             if build == PPLUS { on } else { format!("{build} {on}") }
         };
-        lib.everywhere().into_iter().map(one).collect::<Vec<_>>().join(" ")
+        let art = |build: &String| Some(self.library(build).art_stamp()).filter(|a| !a.is_empty()).map(|a| format!("{build} art {a}"));
+        let arts = lib.builds().filter_map(art).collect::<Vec<_>>();
+        lib.everywhere().into_iter().map(one).chain(arts).collect::<Vec<_>>().join(" ")
     }
 
     fn looked_dir(&self) -> PathBuf {
@@ -249,7 +329,7 @@ fn folder_stages(dir: &Path) -> Result<Vec<ArchiveFile>, String> {
             let path = format!("{base}{}", f.file_name().to_string_lossy());
             match f.file_type() {
                 Ok(t) if t.is_dir() => folders.push((f.path(), format!("{path}/"))),
-                Ok(t) if t.is_file() && check::wanted(&path, 0) => {
+                Ok(t) if t.is_file() && check::wanted(&path, f.metadata().map_or(u64::MAX, |m| m.len())) => {
                     total += f.metadata().map_or(0, |m| m.len());
                     if total > check::MAX_UNPACKED {
                         return Err("The file is too large.".into());
@@ -363,6 +443,30 @@ struct PreviewPayload {
     looked: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct ArtPayload {
+    #[serde(default = "pplus")]
+    build: String,
+    /// The layout to draw a picture of too.
+    #[serde(default)]
+    layout: Option<String>,
+}
+/// (Each `of`: a stage of the player's by its sha256, or a layout.)
+#[derive(Deserialize)]
+struct ChoosePayload {
+    #[serde(default = "pplus")]
+    build: String,
+    of: String,
+    from: ArtFrom,
+}
+#[derive(Deserialize)]
+struct UploadPayload {
+    #[serde(default = "pplus")]
+    build: String,
+    of: String,
+    path: PathBuf,
+}
+
 /// Runs what reads files off the async threads.
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, IpcError> {
     tokio::task::spawn_blocking(f).await.map_err(|e| IpcError::new(e.to_string()))?.map_err(IpcError::new)
@@ -428,6 +532,24 @@ pub fn setup(registry: &mut Registry, events: Events, stages: &Arc<Stages>, prev
         let s = s.clone();
         blocking(move || s.change(&build, |lib, _| lib.remove(&sha256)))
     });
+    let s = stages.clone();
+    registry.handle("stages_art", move |ArtPayload { build, layout }| {
+        let s = s.clone();
+        blocking(move || s.art(&build, layout.as_deref()))
+    });
+    let s = stages.clone();
+    registry.handle("stages_chooseArt", move |ChoosePayload { build, of, from }| {
+        let s = s.clone();
+        blocking(move || s.change_art(&build, &of, |lib| lib.choose_art(&of, from)))
+    });
+    let s = stages.clone();
+    registry.handle("stages_uploadArt", move |UploadPayload { build, of, path }| {
+        let s = s.clone();
+        blocking(move || {
+            let file = std::fs::read(&path).map_err(|e| e.to_string())?;
+            s.change_art(&build, &of, |lib| lib.upload_art(&of, &file))
+        })
+    });
 
     let checked = Arc::new(Checked::stages(&stages.deps.website, &stages.deps.user_data, check::CHECK_RULES));
     let known = checked.clone();
@@ -436,6 +558,7 @@ pub fn setup(registry: &mut Registry, events: Events, stages: &Arc<Stages>, prev
         async move {
             let query = ListingQuery { section: Some(STAGES), search: search.unwrap_or_default(), sort, featured, since, ..Default::default() };
             let mut page = Gamebanana.list(&query, page).await.map_err(IpcError::new)?;
+            checked.drop_hidden(&mut page.items).await;
             // (The list has what the checks say of Project+'s stages.)
             page.checked = build == PPLUS && checked.mark(&mut page.items, &Gamebanana).await;
             Ok(json!({ "page": page }))

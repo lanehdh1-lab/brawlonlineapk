@@ -31,7 +31,11 @@
 
 namespace PPOM {
 
+#if defined(WII_LOCAL) || defined(WII_BENCH)
+    const u32 MAGIC = 0x50504F57; // "PPOW": the test's "Wii" is our Dolphin, whose GameBridge must not answer it
+#else
     const u32 MAGIC = 0x50504F4D; // "PPOM"
+#endif
     // 4: 3-4 player matches (docs/nplayer/setup.md): each player's team, the stage pickers, the
     // elimination order, the per-port "gone" flags and the teams switch in SESSION (0x220), the
     // lock-in's team in LOCAL.
@@ -419,7 +423,14 @@ namespace PPOM {
     // Each player's own values travel with their lock-in; the match applies each port's layout on
     // both machines (online_match.cpp, the ipPadConfig hook), so everyone keeps their own buttons.
     const int LAYOUT_SIZE = 0x2D;
-    enum PortValueFlags { PV_TAG = 1 };   // the values are a tag's (else: the game's defaults)
+    enum PortValueFlags {
+        PV_TAG = 1,       // the values are a tag's (else: the game's defaults)
+        // Locked in on a CSS that shows a player without a slot colour pick in red (any but a
+        // room's, whose panels show each slot's own colour). When every player has it, those
+        // without a pick get red first in the match too (online_match.cpp slotColours). Still v15:
+        // an older Dolphin clears it, and the match is then coloured as before on every machine.
+        PV_SHOWN_RED = 2
+    };
 
     // The most stocks a pick on the STOCKS box can say (stock control; Dolphin's PeerData
     // MAX_PICKED_STOCKS, the server's rules.rs).
@@ -1126,7 +1137,11 @@ namespace PPOM {
         Debug debug;
         Build build;
         Layout layout;
+#ifndef WII_PLAYER
         Skins skins;
+#else
+        struct { u8 ownSlot, looks[SESSION_PLAYERS], _pad[3]; } skins;   // never set: a console has none
+#endif
     };
 
     // The lock-in (LOCAL): write it and bump its sequence.

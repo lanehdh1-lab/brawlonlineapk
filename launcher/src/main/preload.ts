@@ -11,6 +11,7 @@ import modsApi from "@dolphin/mods/api";
 import projectPunchApi from "@dolphin/project_punch/api";
 import gameAssetsApi from "@game_assets/api";
 import musicApi from "@music/api";
+import profilesApi from "@profiles/api";
 import replaysApi from "@replays/api";
 import settingsApi from "@settings/api";
 import skinsApi from "@skins/api";
@@ -18,6 +19,7 @@ import socialApi from "@social/api";
 import discordApi from "@social/discord/api";
 import spectateApi from "@spectate/api";
 import stagesApi from "@stages/api";
+import wiiCardApi from "@wii_card/api";
 import { exposeOnWindow } from "tauri/bridge/expose";
 import { getPathForFile, isSubdirectory, path, pathExists } from "tauri/bridge/files";
 import { sendSync } from "tauri/bridge/host";
@@ -58,6 +60,8 @@ const api = {
   skins: skinsApi,
   stages: stagesApi,
   music: musicApi,
+  profiles: profilesApi,
+  wiiCard: wiiCardApi,
   utils: {
     isSubdirectory,
     pathExists: (folder: string) => pathExists(folder),

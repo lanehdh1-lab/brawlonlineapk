@@ -97,14 +97,15 @@ const { skins, showOpenDialog } = vi.hoisted(() => {
     aboutMod: vi.fn(),
     preview: vi.fn(),
     stopPreview: vi.fn(),
-    hdTextures: vi.fn(),
     onHdTexturesProgress: vi.fn(() => () => undefined),
-    hdTexturesState: vi.fn(),
+    hdTextures: vi.fn(),
     texturePacks: vi.fn(),
   };
   const showOpenDialog = vi.fn();
   (window as any).launcher = {
     skins,
+    // (Its tests: profiles.test.tsx. Here no file is one.)
+    profiles: { state: async () => ({ current: "", profiles: [] }), look: async () => null },
     common: { showOpenDialog },
     utils: { getFilePath: (f: File) => `C:/skins/${f.name}` },
   };
@@ -209,12 +210,7 @@ beforeEach(() => {
     }),
   );
   skins.onHdTexturesProgress.mockImplementation(() => () => undefined);
-  skins.hdTexturesState.mockImplementation(async () => ({
-    installed: false,
-    enabled: false,
-    size: 1,
-    progress: { state: "idle", current: 0, total: 0 },
-  }));
+  skins.hdTextures.mockImplementation(async () => []);
   skins.texturePacks.mockImplementation(async () => []);
 });
 
@@ -413,7 +409,6 @@ describe("SkinsPage", () => {
     }));
     library();
     await waitFor(() => expect(items()).toHaveLength(2));
-    expect(screen.getByTestId("skin-client-side")).toBeTruthy();
     const [safe, other] = items();
     expect(within(safe).queryByTestId("skin-offline-only")).toBeNull();
     // Another skeleton: it can be turned on (offline), and says so.
@@ -1082,7 +1077,7 @@ describe("SkinsPage", () => {
       expect((screen.getByTestId("skins-verified") as HTMLButtonElement).disabled).toBe(true);
     });
 
-    it("hides what is installed, except what was installed from the list, and mature mods", async () => {
+    it("hides mature mods at first, and what is installed, except what was installed from the list", async () => {
       const own = (modId: number) =>
         skin({
           sha256: String(modId).repeat(64),
@@ -1092,21 +1087,27 @@ describe("SkinsPage", () => {
       skins.library.mockImplementation(async () => ({ skins: [own(1)], folder: "C:/x" }));
       pages([mod(1, "verified"), { ...mod(2, "verified"), mature: true }], [mod(3, "verified"), mod(4, "offline")]);
       open();
-      await waitFor(() => expect(names()).toEqual(["Mod 1", "Mod 2", "Mod 3"]));
+      await waitFor(() => expect(names()).toEqual(["Mod 1", "Mod 3"]));
+      expect(screen.queryByTestId("skins-filters-count")).toBeNull();
       fireEvent.click(screen.getByTestId("skins-filters"));
+      const hideMature = screen.getByRole<HTMLInputElement>("checkbox", { name: "Hide mature" });
+      expect(hideMature.checked).toBe(true);
+      fireEvent.click(hideMature);
+      expect(names()).toEqual(["Mod 1", "Mod 2", "Mod 3"]);
+      fireEvent.click(hideMature);
       fireEvent.click(screen.getByRole("checkbox", { name: "Hide installed" }));
-      expect(names()).toEqual(["Mod 2", "Mod 3"]);
-      fireEvent.click(screen.getByRole("checkbox", { name: "Hide mature" }));
       expect(names()).toEqual(["Mod 3"]);
-      expect(screen.getByTestId("skins-filters-count").textContent).toBe("2");
+      expect(screen.getByTestId("skins-filters-count").textContent).toBe("1");
       // Installed from here: it stays, with its switch.
       skins.library.mockImplementation(async () => ({ skins: [own(1), own(3)], folder: "C:/x" }));
       skins.installListing.mockImplementation(async () => ({ added: [own(3)], refused: [] }));
       fireEvent.click(within(screen.getByTestId("listing-item")).getByText("Install"));
       await within(screen.getByTestId("listing-item")).findByText("Installed");
       expect(names()).toEqual(["Mod 3"]);
+      // Clear leaves the mature ones hidden.
       fireEvent.click(screen.getByTestId("skins-filters-clear"));
-      expect(names()).toEqual(["Mod 1", "Mod 2", "Mod 3"]);
+      expect(names()).toEqual(["Mod 1", "Mod 3"]);
+      expect(hideMature.checked).toBe(true);
       expect(screen.queryByTestId("skins-filters-count")).toBeNull();
     });
 
@@ -1130,9 +1131,10 @@ describe("SkinsPage", () => {
       stages: [],
     });
     skins.library.mockResolvedValue({ skins: [METAL, ODD, gold, red], folder: "C:/x" });
-    fireEvent.click(screen.getByTestId("skins-link"));
+    fireEvent.click(screen.getByTestId("skins-import"));
+    fireEvent.click(await screen.findByText("Import from URL"));
     fireEvent.change(await screen.findByTestId("skins-link-input"), { target: { value: "https://x.example/a.zip" } });
-    fireEvent.click(screen.getByRole("button", { name: "Install" }));
+    fireEvent.click(screen.getByRole("button", { name: "Import" }));
     await waitFor(() => expect(items()).toHaveLength(4));
     expect(screen.getAllByTestId("skin-next-start")).toHaveLength(1);
     // Off again: the game never had it.
@@ -1162,7 +1164,8 @@ describe("SkinsPage", () => {
 
   it("installs a link", async () => {
     render(<SkinsPage />);
-    fireEvent.click(screen.getByTestId("skins-link"));
+    fireEvent.click(screen.getByTestId("skins-import"));
+    fireEvent.click(await screen.findByText("Import from URL"));
     const input = await screen.findByTestId("skins-link-input");
     fireEvent.change(input, {
       target: { value: " https://gamebanana.com/mods/1 " },

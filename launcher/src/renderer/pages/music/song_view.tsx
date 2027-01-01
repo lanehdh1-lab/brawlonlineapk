@@ -4,6 +4,8 @@ import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import OpenInNewIcon from "@mui/icons-material/OpenInNew";
 import RepeatIcon from "@mui/icons-material/Repeat";
 import UploadFileOutlinedIcon from "@mui/icons-material/UploadFileOutlined";
+import ZoomInIcon from "@mui/icons-material/ZoomIn";
+import ZoomOutIcon from "@mui/icons-material/ZoomOut";
 import Button from "@mui/material/Button";
 import IconButton from "@mui/material/IconButton";
 import Slider from "@mui/material/Slider";
@@ -12,11 +14,11 @@ import TextField from "@mui/material/TextField";
 import Tooltip from "@mui/material/Tooltip";
 import type { MusicArt, MusicSong, MusicSongEdit, MusicState } from "@music/types";
 import { clsx } from "clsx";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { MusicMessages as Messages } from "./music_page.messages";
 import styles from "./music_page.module.css";
-import { changeMusic, withSongs } from "./music_store";
+import { changeMusic, removeSong, withSongs } from "./music_store";
 import { PlayButton, usePosition, Wave } from "./parts";
 import { seekPlayer, setPlayerLoop, usePlayer } from "./player";
 import { SongPlaylists } from "./playlist_menu";
@@ -24,14 +26,14 @@ import { pathsOf, SONG_FILES } from "./song_picker";
 import { StagePicker } from "./stage_picker";
 import type { Place } from "./stages";
 import { placesWith } from "./stages";
+import { precise, TimeField } from "./time_field";
+import { useZoom } from "./use_zoom";
 
 /** The shortest loop that can be set, in seconds. */
 const SHORTEST = 1;
 
-const precise = (seconds: number) => {
-  const tenths = Math.round(seconds * 10);
-  return `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, "0")}`;
-};
+/** The bars of the waveform that are in sight. */
+const BARS = 240;
 
 /** A song's volume is 0-127 in the game's lists; every whole percent has a value of its own there. */
 const LOUDEST = 127;
@@ -54,6 +56,22 @@ export const SongView = ({ state, art, places, song, onBack }: Props) => {
   const saving = useRef(false);
   const [volume, setVolume] = useState(percentOf(song.volume));
   const wave = useRef<HTMLDivElement>(null);
+  const { frame, zoom, from, most, zoomBy } = useZoom(song.seconds);
+  /** The marker that was taken last: the buttons zoom in on it. */
+  const last = useRef<0 | 1>(0);
+  /** How far an arrow key moves a marker, in seconds: the closer the song is, the less. */
+  const step = song.seconds / zoom > 20 ? 0.1 : song.seconds / zoom > 2 ? 0.01 : 0.001;
+  const zoomed = zoom > 1;
+  const [outline, setOutline] = useState<number[] | null>(null);
+  useEffect(() => {
+    if (zoomed && !outline) {
+      // (Without it the song's own is drawn, in wide steps.)
+      window.launcher.music
+        .outline(song.id)
+        .then(setOutline)
+        .catch(() => undefined);
+    }
+  }, [zoomed, outline, song.id]);
   const lastStock = useRef<HTMLInputElement>(null);
   const id = `c:${song.id}`;
   const heard = usePlayer((s) => s.id === id);
@@ -112,6 +130,23 @@ export const SongView = ({ state, art, places, song, onBack }: Props) => {
     return Math.min(1, Math.max(0, (x - r.left) / r.width)) * song.seconds;
   };
 
+  const zoomOn = (by: number) => {
+    const marks = loop ? [loop[last.current], loop[1 - last.current]].map((s) => s / song.seconds) : [];
+    zoomBy(by, marks.find((m) => m >= from && m <= from + 1 / zoom) ?? from + 0.5 / zoom);
+  };
+  const bars = Math.round(BARS * zoom);
+  /** The bar at `x`, in widths of the frame from what is in sight. */
+  const barAt = (x: number) => Math.min(bars, Math.max(0, Math.round((from + x / zoom) * bars)));
+
+  /** The place in the frame nearest to `x`. */
+  const inSight = (x: number) => {
+    if (!zoomed) {
+      return x;
+    }
+    const r = frame.current!.getBoundingClientRect();
+    return Math.min(r.right, Math.max(r.left, x));
+  };
+
   const marker = (end: 0 | 1) => (
     <button
       type="button"
@@ -123,16 +158,22 @@ export const SongView = ({ state, art, places, song, onBack }: Props) => {
       aria-valuemax={song.seconds}
       aria-valuenow={loop![end]}
       aria-valuetext={precise(loop![end])}
+      onFocus={() => (last.current = end)}
       onPointerDown={(e) => {
         e.stopPropagation();
         e.currentTarget.setPointerCapture(e.pointerId);
+        last.current = end;
         held.current = { x: e.clientX, off: timeAt(e.clientX) - loop![end], moved: false };
       }}
       onPointerMove={(e) => {
         const h = held.current;
         if (h && (h.moved || e.clientX !== h.x)) {
           h.moved = true;
-          setOwn({ loop: moved(end, timeAt(e.clientX) - h.off) });
+          if (zoomed) {
+            // Past the frame's edge it takes the song along.
+            frame.current!.scrollLeft += e.clientX - inSight(e.clientX);
+          }
+          setOwn({ loop: moved(end, timeAt(inSight(e.clientX)) - h.off) });
         }
       }}
       onPointerUp={(e) => {
@@ -140,7 +181,7 @@ export const SongView = ({ state, art, places, song, onBack }: Props) => {
         held.current = null;
         // (A click doesn't move it.)
         if (h?.moved) {
-          keep(moved(end, timeAt(e.clientX) - h.off));
+          keep(moved(end, timeAt(inSight(e.clientX)) - h.off));
         } else {
           settle();
         }
@@ -150,7 +191,7 @@ export const SongView = ({ state, art, places, song, onBack }: Props) => {
         settle();
       }}
       onKeyDown={(e) => {
-        const by = { ArrowLeft: -0.1, ArrowRight: 0.1 }[e.key];
+        const by = { ArrowLeft: -step, ArrowRight: step }[e.key];
         if (by) {
           e.preventDefault();
           keep(moved(end, loop![end] + by));
@@ -188,14 +229,7 @@ export const SongView = ({ state, art, places, song, onBack }: Props) => {
           </Tooltip>
         )}
         <SongPlaylists state={state} song={song} />
-        <IconButton
-          size="small"
-          aria-label={Messages.remove()}
-          onClick={() => {
-            onBack();
-            void withSongs(() => window.launcher.music.removeSong(song.id));
-          }}
-        >
+        <IconButton size="small" aria-label={Messages.remove()} onClick={() => void removeSong(song.id, onBack)}>
           <DeleteOutlineIcon fontSize="small" />
         </IconButton>
       </div>
@@ -212,8 +246,10 @@ export const SongView = ({ state, art, places, song, onBack }: Props) => {
         <span className={styles.grow} />
         {loop && (
           <>
-            <span className={styles.time}>
-              {precise(loop[0])} – {precise(loop[1])}
+            <span className={styles.loopTimes}>
+              <TimeField seconds={loop[0]} onSet={(to) => keep(moved(0, to))} />
+              –
+              <TimeField seconds={loop[1]} onSet={(to) => keep(moved(1, to))} />
             </span>
             <IconButton
               size="small"
@@ -225,12 +261,32 @@ export const SongView = ({ state, art, places, song, onBack }: Props) => {
             </IconButton>
           </>
         )}
+        <IconButton size="small" disabled={!zoomed} aria-label={Messages.zoomOut()} onClick={() => zoomOn(1 / 2)}>
+          <ZoomOutIcon fontSize="small" />
+        </IconButton>
+        <IconButton size="small" disabled={zoom >= most} aria-label={Messages.zoomIn()} onClick={() => zoomOn(2)}>
+          <ZoomInIcon fontSize="small" />
+        </IconButton>
       </div>
-      <div ref={wave} className={styles.bigWave} onPointerDown={(e) => heard && seekPlayer(timeAt(e.clientX))}>
-        <Wave song={song} count={240} loop={loop} />
-        {heard && <i className={styles.head} style={{ left: `${(100 * at) / song.seconds}%` }} />}
-        {loop && marker(0)}
-        {loop && marker(1)}
+      <div ref={frame} className={styles.bigWave}>
+        <div
+          ref={wave}
+          className={styles.wholeWave}
+          style={{ width: `${100 * zoom}%` }}
+          onPointerDown={(e) => heard && seekPlayer(timeAt(e.clientX))}
+        >
+          <Wave
+            song={song}
+            outline={zoomed ? outline : null}
+            count={bars}
+            first={barAt(-0.5)}
+            last={barAt(1.5)}
+            loop={loop}
+          />
+          {heard && <i className={styles.head} style={{ left: `${(100 * at) / song.seconds}%` }} />}
+          {loop && marker(0)}
+          {loop && marker(1)}
+        </div>
       </div>
 
       <div className={styles.label}>

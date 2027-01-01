@@ -27,6 +27,7 @@
 #include <mu/mu_msg.h>
 
 #include "build.h"
+#include "menu_song.h"
 #include "online.h"
 #include "online_menu.h"
 #include "ppom.h"
@@ -39,7 +40,7 @@ extern "C" {
 
 namespace TrainingRoom {
 
-    static bool isPtr(u32 p) { return (p >= 0x80000000 && p < 0x81800000) || (p >= 0x90000000 && p < 0x94000000); }
+    static bool isPtr(u32 p) { return (p >= 0x80000000 && p < 0x81800000) || (p >= 0x90000000 && p < MEM2_END); }
 
     enum State {
         ST_NONE = 0,
@@ -104,6 +105,34 @@ namespace TrainingRoom {
     {
         const u8* p = meleeSlot(slot);
         return p && (p[SLOT_STATE] == 2 || p[SLOT_STATE] == 3) && p[SLOT_KIND] == kind && (p[SLOT_COLOUR] & 0x7F) == file;
+    }
+
+    // A fighter with an effects file per costume (Fit<Name>Etc<NN>.pac: Sonic, Knuckles and R.O.B.
+    // in P+, Zero in Cobalt too) has its effect bank registered once, under the costume's number. The
+    // same costume in a second slot is a copy of the first's files whose bank is not registered
+    // again, and a slot that gives its fighter up takes the bank out by name, for the other slot as
+    // well. That happens from game 2 on: this player's fighter in slot 0 and the last match's P2 in
+    // slot 1 are loaded as the CSS is left, and for a P2 who stays on that character both are theirs;
+    // the setup then puts the opponent in slot 0, and P2 had none of those effects on that machine
+    // (bug report #1217, Zero's saber slashes). Whether the kept `slot` has to load again for it: one
+    // of the slots not in `kept` holds its fighter in its costume, and such a bank is registered
+    // (EffectsEX.asm: Sonic's are the first, 0x237 + the costume). Other fighters share one file,
+    // which the game counts the users of.
+    static const u32 EFFECT_MANAGER = 0x805A0148;   // ecMgr: +0x58 its banks (0x18 each: +0 the archive, +0x10 the id), +0x5C how many
+    static const u32 COSTUME_BANKS = 0x237;
+    bool losesEffects(int slot, u8 kept)
+    {
+        const u8* p = meleeSlot(slot);
+        if (!p) return false;
+        bool shared = false;
+        for (int i = 0; i < 4; i++)
+            if (i != slot && !(kept & (1u << i)) && slotHolds(i, p[SLOT_KIND], p[SLOT_COLOUR] & 0x7F)) shared = true;
+        const u32 mgr = *(u32*)EFFECT_MANAGER;
+        if (!shared || !isPtr(mgr)) return false;
+        const u32 banks = *(u32*)(mgr + 0x58), n = *(u32*)(mgr + 0x5C);
+        for (u32 i = 0; isPtr(banks) && i < n && i < 64; i++)
+            if (*(u32*)(banks + 0x18 * i) && *(u32*)(banks + 0x18 * i + 0x10) >= COSTUME_BANKS) return true;
+        return false;
     }
 
     static void keepSlotFlags()
@@ -631,12 +660,7 @@ namespace TrainingRoom {
     // before the next scene's pick, which then always starts its own song. (Offline P+ never goes
     // from one stage to another without a menu, whose songs are FC00..)
     static const int ROOM_SONG_FADE_FRAMES = 30;
-    typedef void (*StopBgmFn)(void* snd, int fadeFrames);
-    static void stopRoomSong()
-    {
-        void* snd = *(void**)0x805A01D0;   // g_sndSystem
-        if (isPtr((u32)snd)) ((StopBgmFn)0x80073F84)(snd, ROOM_SONG_FADE_FRAMES);
-    }
+    static void stopRoomSong() { MenuSong::stop(ROOM_SONG_FADE_FRAMES); }
 
     // State 6 (text+0x371E0) starts the room's scMelee: the room runs once it is the scene.
     // State 7 (text+0x371FC `lwz r0,0x284(r19)`): the room's scMelee has ended. Ours goes on by
@@ -779,20 +803,6 @@ namespace TrainingRoom {
     // Raturdays and Combo Mode leave P+'s out, and their songs from 0xFE00 up do play.
     typedef int (*BgmEnabledFn)(u32 id);
 
-    // What a song is known by in any list, for replays (bug report #1127, 2026-12-29; PPOM SKINS
-    // songPicked): each player's list is their own, and the ids of the card's songs (0xF000 up) go by
-    // their place in it, so those go by their file's name (+8 of the entry, an offset into the names,
-    // whose own is at +10 of the list).
-    static u32 songKey(const u8* tl, const u8* e)
-    {
-        const u32 id = *(const u32*)e;
-        const u16 at = *(const u16*)(e + 8);
-        if (id < 0xF000 || at == 0xFFFF) return id;
-        u32 h = 0x811C9DC5;   // FNV-1a
-        for (const u8* p = tl + *(const u16*)(tl + 10) + at; *p && p < tl + 0x1000; p++) h = (h ^ *p) * 0x01000193;
-        return h | 0x80000000;
-    }
-
     static int hkPickBgm(void* rate, int a, int b, int c)
     {
         u8* tl = (u8*)TLST;
@@ -804,12 +814,19 @@ namespace TrainingRoom {
         const u8* const odds = room ? roomOdds(tl, n) : NULL;
         for (u32 i = 0; room && !odds && i < n && !forced; i++) forced = *(u32*)(tl + 0xC + 16 * i) == ROOM_BGM && tl[0xC + 16 * i + 7] != 0;
         // A replay has the song its game had, when this machine's list has it (at any odds, 0 too).
+#ifndef WII_PLAYER
         const u32 wanted = room ? 0 : PPOM::g_block.skins.songWanted;
+#else
+        const u32 wanted = 0;   // a console has no replays
+#endif
         u32 replayed = n;
         for (u32 i = 0; wanted && i < n && replayed == n; i++) {
             const u8* e = tl + 0xC + 16 * i;
-            if (songKey(tl, e) == wanted && ((BgmEnabledFn)0x8004F978)(*(const u32*)e)) replayed = i;
+            if (MenuSong::keyOf(tl, e) == wanted && ((BgmEnabledFn)0x8004F978)(*(const u32*)e)) replayed = i;
         }
+        // A menu keeps the song that plays, when its list has it (menu_song.cpp).
+        const int kept = room || wanted ? -1 : MenuSong::kept(tl, n);
+        if (kept >= 0 && ((BgmEnabledFn)0x8004F978)(*(const u32*)(tl + 0xC + 16 * kept))) replayed = (u32)kept;
         for (u32 i = 0; i < n; i++) {
             u8* e = tl + 0xC + 16 * i;
             const u32 song = *(u32*)e;
@@ -823,9 +840,11 @@ namespace TrainingRoom {
         for (u32 i = 0; i < n; i++) {
             u8* e = tl + 0xC + 16 * i;
             e[7] = s_tlstFrequency[i];
-            if (!picked && *(u32*)e == (u32)id) picked = songKey(tl, e);
+            if (!picked && *(u32*)e == (u32)id) picked = MenuSong::keyOf(tl, e);
         }
+#ifndef WII_PLAYER
         PPOM::g_block.skins.songPicked = picked;
+#endif
         if (forced && id == (int)ROOM_BGM) PPOM::g_block.debug.scratch[5] |= 0x80000;   // tests: the room's song
         return id;
     }

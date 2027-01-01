@@ -71,7 +71,7 @@ All names were found as strings in Rev 1 `sora_scene.rel` / `main.dol`; `muMenuM
 start -> scStrap -> scMemoryChange -> scBoot -> [sqBoot -> sqVsMelee] -> scMemoryChange -> scSelctCharacter
 ```
 
-Dolphin runs these boot scenes unthrottled until the first other scene, which is the CSS here (`Core/Online/LoadFastForward.h`, `[Online] LoadFastForward`): about 5.4 s of game in about 1 s. Brawl Minus's boot is about 38 s of game: its opening screen (`scStrap`) stays up until it times out or a button is pressed. A replay's or a spectated game's boot, which takes no buttons, runs unthrottled too (bug report #1050).
+Dolphin runs these boot scenes unthrottled until the first other scene, which is the CSS here (`Core/Online/LoadFastForward.h`, `[Online] LoadFastForward`): about 5.4 s of game in about 1 s. Brawl Minus's boot is about 38 s of game: its opening screen (`scStrap`) stays up until it times out or a button is pressed. A replay's or a spectated game's boot, which takes no buttons, runs unthrottled too (bug report #1050). There the core also ends that screen as a button would, 60 frames after it is up (`SkipOpeningScreen`, `core/src/Online/GameBridge.cpp`): `scStrap`'s state is at +0x28 (5: it waits for its screen), the screen at +0xC, the screen's state at +0x1D4 (6 shown, 7 fading out) and its frames at +0x1D8 (1200 to time out). Sending the scene straight to its clean-up (0x13) hangs the game.
 
 This happens because of P+'s **"Boot Directly to CSS v5.4"** (`Source/Project+/BootToCSS.asm`, HOOK @ 0x806DD5F8 in `sqBoot::setNext`). It starts `sqVsMelee` instead of `sqPrizeCheck` unless some pad holds one of these at that moment (it reads pads at 0x805BA684 + 0x40·port):
 
@@ -179,6 +179,7 @@ workManage = u32[enum+0x64]  general works @+0x20 (instance: ids 0x1nnnnnnn) / +
 | Field | Read | Notes |
 |---|---|---|
 | `m_isGameSet` | u8 `rule+0x74` | |
+| state | u8 `rule+0x40` | 1 while the match is played, 2 from the game set ("GAME!" in slow motion), 5 once that is over, about 2 s later; the scene goes about 11 frames after. Verified live (P+ v3.2, playback), stock game set and time-out. |
 | `m_isStart` | u8 `rule+0xDF` | |
 | `m_remainingFrameTime` | u32 `rule+0xE0` | the match timer, in frames |
 | `m_framesElapsed` | u32 `rule+0xE4` | |

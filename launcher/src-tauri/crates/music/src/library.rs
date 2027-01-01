@@ -7,6 +7,7 @@ use ppo_core::Scope;
 use ppo_mod_pack::archive::{self, Limits};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 const LOG: Scope = Scope::new("music/library");
@@ -14,6 +15,9 @@ const LOG: Scope = Scope::new("music/library");
 /// The file kinds taken, alone or in an archive.
 pub const SONG_ENDINGS: [&str; 7] = [".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".brstm"];
 const OUTLINE: usize = 240;
+/// The parts a second of the outline a zoomed song is drawn from, and the most of them.
+const FINE: f64 = 200.0;
+const MAX_FINE: f64 = 400_000.0;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -319,6 +323,27 @@ impl Library {
         Ok(list.clone())
     }
 
+    /// Exactly these songs are off.
+    pub(crate) fn turn_off(&mut self, off: &BTreeSet<String>) -> Result<(), String> {
+        if self.songs.iter().all(|s| s.on != off.contains(&s.id)) {
+            return Ok(());
+        }
+        self.songs.iter_mut().for_each(|s| s.on = !off.contains(&s.id));
+        self.save()
+    }
+
+    /// These songs are on.
+    pub(crate) fn turn_on(&mut self, on: &BTreeSet<String>) -> Result<(), String> {
+        let off = self.songs.iter().filter(|s| !s.on && !on.contains(&s.id)).map(|s| s.id.clone()).collect();
+        self.turn_off(&off)
+    }
+
+    /// The library as a profile has it whose songs `off` are off, for reading.
+    pub(crate) fn with_off(mut self, off: &BTreeSet<String>) -> Library {
+        self.songs.iter_mut().for_each(|s| s.on = !off.contains(&s.id));
+        self
+    }
+
     /// A song that can play: on, with its file there.
     pub fn playable(&self, id: &str) -> Option<&Song> {
         self.get(id).filter(|s| s.on && ppo_common::fs_stat::is_file(self.path(&s.file)))
@@ -342,7 +367,7 @@ impl Library {
         Ok(song)
     }
 
-    fn original(&self, id: &str) -> PathBuf {
+    pub(crate) fn original(&self, id: &str) -> PathBuf {
         self.folder().join(format!("{id}.src"))
     }
 
@@ -361,6 +386,13 @@ impl Library {
         let got = whole(&bytes, "")?;
         let (gain, _) = gain_of(&got.sound);
         Ok(audio::to_pcm(&got.sound, gain))
+    }
+
+    /// The whole song's outline in parts of 5 ms, for the page to zoom in on.
+    pub fn fine_outline(&self, id: &str) -> Result<Vec<u8>, String> {
+        let song = self.get(id).ok_or("This song is gone.")?;
+        let bytes = std::fs::read(self.original(id)).map_err(|e| e.to_string())?;
+        Ok(audio::outline(&whole(&bytes, "")?.sound, (song.seconds * FINE).clamp(1.0, MAX_FINE) as usize))
     }
 
     pub fn edit(&mut self, id: &str, edit: Edit) -> Result<(), String> {
@@ -458,6 +490,7 @@ pub(crate) mod tests {
         let song = add_song(&mut lib, "Tones", 2.0);
         assert_eq!((song.name.as_str(), song.on), ("Tones", true));
         assert!((song.seconds - 2.0).abs() < 0.01 && song.outline.len() == OUTLINE);
+        assert!(lib.fine_outline(&song.id).unwrap().len().abs_diff(400) <= 1 && lib.fine_outline("none").is_err());
         assert_eq!(song.looped, Some([0.0, song.seconds]));
         // The same file again is the same song.
         assert_eq!(add_song(&mut lib, "Other", 2.0), song);

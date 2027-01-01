@@ -13,8 +13,9 @@ export type FileFilter = {
 
 /** What the file dialog (`common.showOpenDialog`) takes; it answers `{ canceled, filePaths }`. */
 export type OpenDialogOptions = {
+  /** (macOS: the text above the files, as its dialogs have no title.) */
   title?: string;
-  /** The file or folder it starts at. */
+  /** The file or folder it starts at. Windows: a shell folder's "::{...}" too ("This PC"). */
   defaultPath?: string;
   /** The text of the button that confirms. */
   buttonLabel?: string;
@@ -83,4 +84,7 @@ export type ControllerState = {
   controllers: number;
   /** What is held on any of them (lib/controller/controller_pads.ts readAdapter). */
   buttons: number;
+  /** The main stick tilted furthest, -100 to 100 (right and up are positive); 0 near its middle. */
+  stickX: number;
+  stickY: number;
 };

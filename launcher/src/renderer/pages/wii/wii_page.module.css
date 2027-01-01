@@ -1,0 +1,224 @@
+.page {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  padding: 20px 28px;
+  box-sizing: border-box;
+  overflow: hidden auto;
+  container-type: inline-size;
+}
+
+.title {
+  margin: 0 0 8px;
+  font-size: 28px;
+}
+
+.intro {
+  max-width: 1160px;
+  margin-bottom: 20px;
+}
+
+.intro p {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.intro p:first-child {
+  font-size: 19px;
+  color: var(--text-primary);
+}
+
+.panel {
+  display: flex;
+  align-items: center;
+  gap: clamp(36px, 6cqi, 72px);
+  max-width: 1160px;
+  padding: clamp(28px, 4cqi, 48px) clamp(32px, 5cqi, 60px);
+  box-sizing: border-box;
+  border-radius: 10px;
+  background-color: var(--raised);
+}
+
+/* The SD card, its size in em. */
+.panel > :first-child {
+  font-size: clamp(9px, 1.4cqi, 15px);
+}
+
+.choices {
+  flex: 1;
+  min-width: 0;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 82px;
+  border-bottom: 1px solid var(--line);
+}
+
+.text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.name {
+  font-size: 19px;
+}
+
+label.name {
+  cursor: pointer;
+}
+
+.note {
+  min-height: 22px;
+  font-size: 15px;
+  line-height: 22px;
+  color: var(--text-secondary);
+}
+
+.counts {
+  display: flex;
+  gap: 14px;
+}
+
+.counts button {
+  all: unset;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.counts button[aria-disabled] {
+  cursor: default;
+}
+
+.counts button:not([aria-disabled]):hover {
+  color: var(--text-primary);
+}
+
+.counts button:focus-visible {
+  outline: 2px solid var(--accent-primary);
+}
+
+.counts svg {
+  font-size: 18px;
+}
+
+/* As tall with the button as with the progress, so nothing moves when a card is started. */
+.action {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  margin-top: 26px;
+}
+
+.progress {
+  flex: 1;
+}
+
+.percent {
+  min-width: 36px;
+  font-size: 13px;
+  text-align: right;
+  color: var(--text-secondary);
+}
+
+.result {
+  max-width: 1160px;
+  margin-top: 14px;
+  box-sizing: border-box;
+}
+
+.result button {
+  white-space: nowrap;
+}
+
+.folder {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  opacity: 0.7;
+}
+
+@container (max-width: 620px) {
+  .panel {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+    padding: 24px;
+  }
+
+  .panel > :first-child {
+    align-self: center;
+    font-size: 6.5px;
+  }
+}
+
+/* The profile the customization is of. */
+.profile {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 200px;
+  height: 36px;
+  margin-left: auto;
+  padding: 0 8px 0 13px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 14px;
+  background: var(--raised);
+  cursor: pointer;
+}
+
+.profile:hover:not(:disabled),
+.profile[aria-expanded="true"] {
+  background: var(--raised-hover);
+}
+
+.profile:focus-visible {
+  outline: 2px solid var(--accent-primary);
+}
+
+.profile:disabled {
+  color: var(--text-dim);
+  cursor: default;
+}
+
+.profile > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profile svg {
+  flex: none;
+  font-size: 20px;
+  color: var(--text-dim);
+}
+
+.profileOption {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 170px;
+  max-width: 280px;
+  margin-right: 12px;
+}
+
+.profileOption > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

@@ -3,6 +3,7 @@ import type { HighlightListView, HighlightPlayItem } from "@replays/highlights/t
 
 import type { SyncedDolphinSettings } from "./config/config";
 import type { EmissaryFallback } from "./emissary/types";
+import type { RoomVisibility } from "./hand_off_target";
 import type { DolphinVersionResponse } from "./install/fetch_latest_version";
 import type { RoomHandOffResult } from "./room_handoff";
 
@@ -507,6 +508,13 @@ export type MainFolderMoveOutcome =
   | { action: "cancelled" }
   | { action: "error"; message: string };
 
+export type NetplayFocus = {
+  /** The game's window is the one in front: false with no game open, null when it doesn't say. */
+  focused: boolean | null;
+  /** An Unranked or Ranked search runs in it: until it is connected to the opponent the server found. */
+  searching: boolean;
+};
+
 export interface DolphinService {
   installRosetta(): Promise<{ exitCode: number }>;
   downloadDolphin(dolphinType: DolphinLaunchType): Promise<void>;
@@ -579,9 +587,9 @@ export interface DolphinService {
   replaceProjectPlusCard(): Promise<void>;
   /**
    * Hands a room code to the running game; `not-running` when no netplay Dolphin is open. `ruleset`:
-   * a create request's ruleset code; `isPrivate`: the create makes a private room.
+   * a create request's ruleset code; `visibility`: who can join its room (default: public).
    */
-  joinRoomInGame(code: string, ruleset?: string, isPrivate?: boolean): Promise<RoomHandOffResult>;
+  joinRoomInGame(code: string, ruleset?: string, visibility?: RoomVisibility): Promise<RoomHandOffResult>;
   /** Closes the netplay Dolphin if it is open without a game; true when none is open now. */
   closeNetplayIfIdle(): Promise<boolean>;
   /**
@@ -594,10 +602,10 @@ export interface DolphinService {
   gameSwitchRequest(): Promise<{ gameId: string; mode: "unranked" | "ranked"; at: string } | null>;
   /** Closes the netplay game for that switch. */
   closeNetplayForSwitch(): Promise<void>;
-  /** Whether the netplay game's window is the one in front: false with no game open, null when it doesn't say. */
-  netplayFocused(): Promise<boolean | null>;
+  /** Whether the player is at the netplay game, and whether it still searches. */
+  netplayFocused(): Promise<NetplayFocus>;
   /** Leaves a room request (a create with its ruleset code, if any) for the game that Play is about to start. */
-  prepareRoomLaunch(code: string, ruleset?: string, isPrivate?: boolean): Promise<{ id: string }>;
+  prepareRoomLaunch(code: string, ruleset?: string, visibility?: RoomVisibility): Promise<{ id: string }>;
   /** Takes a prepared room request back. */
   cancelRoomLaunch(id: string): Promise<void>;
   /** The key that opens the chat box, as an expression (common/chat_key.ts). */

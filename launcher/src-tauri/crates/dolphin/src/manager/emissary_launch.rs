@@ -189,6 +189,7 @@ impl DolphinManager {
                 codeset: None,
                 card_writes: false,
                 present_at_copy: false,
+                card_in_place: emissary.card_in_place(&exe).await,
             };
             let log = |message: &str| LOG.info(format!("(playback) {message}"));
             let build = input.folder.as_deref().and_then(|f| ppo_dolphin_mods::plus_family::plus_family_builds().iter().find(|b| b.folder == f).and_then(|b| b.catalog_id.clone()));
@@ -207,6 +208,10 @@ impl DolphinManager {
             }
             // Dolphin's Controllers window over the game (its Controls menu), on the same User folder.
             set_env(&mut env, "BRAWL_ONLINE_DOLPHIN", dolphin_exe.to_owned());
+            // The GameCube adapter answers one program at a time: a replay or a watched game that had it left the game
+            // started meanwhile without a controller (bug report #1174; Dolphin's playback leaves it alone by itself).
+            // SDL reads its hints from the environment before its own.
+            set_env(&mut env, "SDL_JOYSTICK_HIDAPI_GAMECUBE", "0".to_owned());
             Ok(Some(RecompStart { exe, version, env }))
         }
         .await;
@@ -323,6 +328,7 @@ impl DolphinManager {
             codeset: game.codeset.clone(),
             card_writes: game.card_writes,
             present_at_copy: game.present_at_copy,
+            card_in_place: emissary.card_in_place(&exe).await,
         };
         let log = |message: &str| LOG.info(message);
         let mut env = prepare_emissary_launch(&input, &code_folders(), Some(&log)).await.map_err(from_emissary)?;

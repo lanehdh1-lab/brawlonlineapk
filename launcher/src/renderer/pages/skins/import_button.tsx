@@ -1,4 +1,5 @@
 import CreateNewFolderOutlinedIcon from "@mui/icons-material/CreateNewFolderOutlined";
+import LinkIcon from "@mui/icons-material/Link";
 import UploadFileOutlinedIcon from "@mui/icons-material/UploadFileOutlined";
 import Button from "@mui/material/Button";
 import CircularProgress from "@mui/material/CircularProgress";
@@ -8,16 +9,25 @@ import MenuItem from "@mui/material/MenuItem";
 import { useRef, useState } from "react";
 
 import { SONGS } from "../music/song_picker";
+import { LinkPopover } from "./link_popover";
 import { SkinsPageMessages as Messages } from "./skins_page.messages";
 import styles from "./skins_page.module.css";
 
-const FILES = `.zip,.rar,.7z,.pac,.pcs,${SONGS}`;
+const FILES = `.json,.zip,.rar,.7z,.pac,.pcs,${SONGS}`;
 
-type Props = { busy: boolean; onFiles: (files: File[]) => void; onFolder: () => void };
+type Props = {
+  busy: boolean;
+  onFiles: (files: File[]) => void;
+  onFolder: () => void;
+  onLink: (url: string) => Promise<void>;
+};
 
-/** The page's one import, of files or a folder (no system dialog picks both), whatever is in them. */
-export const ImportButton = ({ busy, onFiles, onFolder }: Props) => {
+/** The page's one import, of files, a folder (no system dialog picks both) or a link, whatever is in them. */
+export const ImportButton = ({ busy: importing, onFiles, onFolder, onLink }: Props) => {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [linkAt, setLinkAt] = useState<HTMLElement | null>(null);
+  const [linking, setLinking] = useState(false);
+  const busy = importing || linking;
   const input = useRef<HTMLInputElement>(null);
   const pick = (from: () => void) => () => {
     setAnchor(null);
@@ -55,7 +65,22 @@ export const ImportButton = ({ busy, onFiles, onFolder }: Props) => {
           </ListItemIcon>
           {Messages.importFolder()}
         </MenuItem>
+        <MenuItem onClick={pick(() => setLinkAt(anchor))} data-testid="skins-import-url">
+          <ListItemIcon>
+            <LinkIcon fontSize="small" />
+          </ListItemIcon>
+          {Messages.importUrl()}
+        </MenuItem>
       </Menu>
+      <LinkPopover
+        anchor={linkAt}
+        busy={linking}
+        onClose={() => setLinkAt(null)}
+        onLink={(url) => {
+          setLinking(true);
+          return onLink(url).finally(() => setLinking(false));
+        }}
+      />
       <input
         ref={input}
         type="file"

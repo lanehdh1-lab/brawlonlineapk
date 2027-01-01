@@ -1,30 +1,45 @@
 import CheckroomIcon from "@mui/icons-material/Checkroom";
+import FileDownloadOutlinedIcon from "@mui/icons-material/FileDownloadOutlined";
 import LandscapeIcon from "@mui/icons-material/Landscape";
 import MusicNoteIcon from "@mui/icons-material/MusicNote";
 import TextureIcon from "@mui/icons-material/Texture";
 import UploadFileOutlinedIcon from "@mui/icons-material/UploadFileOutlined";
 import Alert from "@mui/material/Alert";
 import CircularProgress from "@mui/material/CircularProgress";
+import IconButton from "@mui/material/IconButton";
+import Tooltip from "@mui/material/Tooltip";
+import type { ImportedProfile, Profile, ProfilesChanged } from "@profiles/types";
 import type { BrawlBuild, Imported, ImportResult, Library, LibrarySkin, ListingItem, SkinsDisk } from "@skins/types";
 import { skinUsable } from "@skins/types";
 import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { MusicPage } from "../music/music_page";
-import { setMusicError, songsCame } from "../music/music_store";
+import { loadMusic, setMusicError, songsCame, useMusic } from "../music/music_store";
 import { StageDetails } from "../stages/stage_details";
 import { StagesPage } from "../stages/stages_page";
-import { stagesCame, useStages } from "../stages/stages_store";
+import { loadIcons, loadStages, stagesCame, useStages } from "../stages/stages_store";
 import { isOn, PPLUS, turnOn } from "./builds";
 import type { PlaceSide } from "./costume_picker";
 import { CostumePicker } from "./costume_picker";
 import { Downloaded } from "./downloaded";
 import { ImportButton } from "./import_button";
 import { InstallList } from "./install_list";
-import { LinkButton } from "./link_button";
 import { ListingDetails } from "./listing_details";
 import { useListingProgressEvents } from "./listing_progress";
-import { ClientSideMark, clientSideText } from "./marks";
+import { ExportDialog } from "./profiles/export_dialog";
+import type { Shared } from "./profiles/import_dialog";
+import { ImportDialog, missingText } from "./profiles/import_dialog";
+import { ProfileSwitcher } from "./profiles/profile_switcher";
+import {
+  currentProfile,
+  loadProfiles,
+  mayRemove,
+  switching,
+  toldProfiles,
+  useProfiles,
+} from "./profiles/profiles_store";
+import { RemoveGuard } from "./profiles/remove_guard";
 import { errorText, refusalText } from "./refusal";
 import { SkinDetails } from "./skin_details";
 import { useSkinPictures } from "./skin_pictures";
@@ -76,6 +91,10 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
   const [packs, setPacks] = useState(0);
   /** The entries being installed. */
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  /** The profile being exported, and the one a file has. */
+  const [exporting, setExporting] = useState<Profile | null>(null);
+  const [shared, setShared] = useState<Shared | null>(null);
+  const profileInput = useRef<HTMLInputElement>(null);
 
   /** The skins as last told: a switch's answer is compared with them. */
   const told = useRef<LibrarySkin[]>([]);
@@ -90,6 +109,7 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
   useEffect(() => {
     void window.launcher.skins.library().then(apply);
     void window.launcher.skins.builds().then(setBuilds);
+    void loadProfiles();
   }, [apply]);
 
   const measure = useCallback(() => void window.launcher.skins.disk().then(setDisk), []);
@@ -210,11 +230,25 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
       return;
     }
     setImporting(true);
-    window.launcher.skins
-      .importFiles(paths, buildFor, from)
-      .then(broughtIn)
+    void bringIn(paths)
       .catch(failed)
       .finally(() => setImporting(false));
+  };
+  /** (A profile's file asks first what of it to import.) */
+  const bringIn = async (paths: string[]) => {
+    let others = paths;
+    for (const path of paths.filter((p) => /\.(json|zip)$/i.test(p))) {
+      const profile = await window.launcher.profiles.look(path);
+      if (profile) {
+        setError(null);
+        setShared({ path, profile });
+        others = paths.filter((p) => p !== path);
+        break;
+      }
+    }
+    if (others.length > 0) {
+      await broughtIn(await window.launcher.skins.importFiles(others, buildFor, from));
+    }
   };
   const importFiles = (files: File[]) => importPaths(files.map((f) => window.launcher.utils.getFilePath(f)));
   const importFolder = async () => {
@@ -260,6 +294,50 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
       lib.skins.filter((s) => was.has(s.sha256) && was.get(s.sha256) !== isOn(s, build)).map((s) => s.sha256),
     );
     apply(lib);
+  };
+
+  /** Everything the tabs show again: another profile is on, or more of this one. */
+  const profileChanged = async () => {
+    const lib = await window.launcher.skins.library();
+    const was = new Map(told.current.map((s) => [s.sha256, s]));
+    for (const { id } of [PPLUS, ...builds]) {
+      const turned = lib.skins.filter((s) => {
+        const before = was.get(s.sha256);
+        return isOn(s, id) !== (before !== undefined && isOn(before, id));
+      });
+      flip(
+        id,
+        turned.map((s) => s.sha256),
+      );
+    }
+    apply(lib);
+    setPacks((n) => n + 1);
+    if (useStages.getState().library) {
+      useStages.setState({ changed: true });
+      await Promise.all([loadStages(build), loadIcons()]);
+    }
+    if (useMusic.getState().state) {
+      useMusic.setState({ pending: true });
+      await loadMusic();
+    }
+  };
+  const switchProfile = async (change: () => Promise<ProfilesChanged>) => {
+    setError(null);
+    try {
+      const notOn = await switching(change);
+      if (notOn.length > 0) {
+        setError(notOn.join("\n"));
+      }
+    } catch (e) {
+      failed(e as Error);
+    }
+    await profileChanged().catch(failed);
+  };
+  const profileImported = (imported: ImportedProfile) => {
+    toldProfiles(imported.state);
+    setError(missingText(imported));
+    imported.hd.forEach((build) => void window.launcher.skins.installHdTextures(build));
+    void profileChanged().catch(failed);
   };
 
   const place = (skin: LibrarySkin | undefined, of: PlaceSide = "you") => {
@@ -309,9 +387,13 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
     void window.launcher.skins.setFallback(skin.sha256, slot).then(apply).catch(failed);
   };
 
-  const remove = (shas: string[]) => {
+  /** `sure`: the player was asked already. */
+  const remove = async (shas: string[], sure = false) => {
+    if (!sure && !(await mayRemove("skins", shas))) {
+      return;
+    }
     const { removeSkin, removeSkins } = window.launcher.skins;
-    void (shas.length === 1 ? removeSkin(shas[0]) : removeSkins(shas)).then(apply).catch(failed);
+    await (shas.length === 1 ? removeSkin(shas[0]) : removeSkins(shas)).then(apply).catch(failed);
   };
 
   const isChanged = (build: string, skin: LibrarySkin) => changed.has(changeKey(build, skin.sha256));
@@ -339,7 +421,29 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
       }}
     >
       <div className={styles.head}>
-        <h1 className={styles.title}>{Messages.skins()}</h1>
+        <div className={styles.titles}>
+          <h1 className={styles.title}>{Messages.skins()}</h1>
+          <ProfileSwitcher
+            have={have}
+            pictures={pictures}
+            want={wantPictures}
+            onSwitch={switchProfile}
+            onExport={setExporting}
+            onImport={() => profileInput.current?.click()}
+            onError={failed}
+          />
+          <Tooltip title={Messages.export()}>
+            <IconButton
+              size="small"
+              className={styles.exportButton}
+              aria-label={Messages.export()}
+              onClick={() => setExporting(currentProfile(useProfiles.getState().state) ?? null)}
+              data-testid="skins-export"
+            >
+              <FileDownloadOutlinedIcon />
+            </IconButton>
+          </Tooltip>
+        </div>
         <div className={styles.tabs} role="tablist">
           {TABS.map(({ id, label, icon }) => (
             <button
@@ -359,16 +463,14 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
             </button>
           ))}
         </div>
-        <span className={styles.headMark}>
-          <ClientSideMark of={from} />
-          <span className={styles.headMarkText}>{clientSideText(from)}</span>
-        </span>
         <span className={styles.spacer} />
         <div className={styles.headButtons}>
-          <LinkButton
-            onInstall={(url) => window.launcher.skins.importLink(url, buildFor, from).then(broughtIn).catch(failed)}
+          <ImportButton
+            busy={importing}
+            onFiles={importFiles}
+            onFolder={() => void importFolder().catch(failed)}
+            onLink={(url) => window.launcher.skins.importLink(url, buildFor, from).then(broughtIn).catch(failed)}
           />
-          <ImportButton busy={importing} onFiles={importFiles} onFolder={() => void importFolder().catch(failed)} />
           {launch}
         </div>
       </div>
@@ -403,7 +505,7 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
               onToggle={toggle}
               onReplace={replace}
               onPlace={(skin) => place(skin)}
-              onRemove={remove}
+              onRemove={(shas, sure) => void remove(shas, sure)}
               onClearCache={() => void window.launcher.skins.clearCache().then(measure)}
             />
           ) : tab === "textures" ? (
@@ -419,7 +521,7 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
             <CircularProgress size={28} />
           </div>
         )}
-        {stageOpen && !opening && <StageDetails />}
+        {stageOpen && !opening && <StageDetails builds={builds} />}
         {listing && (
           <ListingDetails
             key={sourceKey(listing.source, listing.id)}
@@ -428,7 +530,7 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
             busy={busy.has(sourceKey(listing.source, listing.id))}
             onBack={() => setDetail(null)}
             onInstall={(shas) => install(listing, shas)}
-            onUninstall={remove}
+            onUninstall={(shas) => void remove(shas)}
             onToggle={(which, on) => toggle(PPLUS.id, which, on)}
           />
         )}
@@ -447,7 +549,7 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
             onToggle={(build, on) => toggle(build, [open], on)}
             onReplace={(build, no) => replace(build, open, no)}
             onPlace={(of) => place(open, of)}
-            onRemove={() => remove([open.sha256])}
+            onRemove={() => void remove([open.sha256])}
           />
         )}
       </div>
@@ -465,6 +567,31 @@ export const SkinsPage = ({ launch }: { launch?: React.ReactNode }) => {
           onFallback={(slot) => setFallback(toPlace, slot)}
         />
       )}
+      <input
+        ref={profileInput}
+        type="file"
+        accept=".json,.zip"
+        hidden={true}
+        data-testid="profile-import-input"
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          importFiles(files);
+        }}
+      />
+      {exporting && (
+        <ExportDialog key={exporting.id} profile={exporting} onClose={() => setExporting(null)} onError={failed} />
+      )}
+      {shared && (
+        <ImportDialog
+          key={shared.path}
+          {...shared}
+          onClose={() => setShared(null)}
+          onImported={profileImported}
+          onError={failed}
+        />
+      )}
+      <RemoveGuard />
       {dropping && (
         <div className={styles.drop}>
           <UploadFileOutlinedIcon />

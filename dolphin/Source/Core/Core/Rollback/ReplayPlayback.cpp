@@ -161,6 +161,8 @@ u64 s_mark_picks = 0;
 // had come; clips written.
 bool s_render_open = false;
 bool s_render_draining = false;
+// The game crashed in the clip being rendered: this Dolphin plays nothing more.
+bool s_render_hung = false;
 std::chrono::steady_clock::time_point s_drain_since;
 u64 s_drain_frames = 0;
 size_t s_rendered = 0;
@@ -218,6 +220,15 @@ std::optional<std::chrono::steady_clock::time_point> s_next_at;
 bool s_next_cancelled = false;
 bool s_next_go = false;
 std::atomic<bool> s_clip_mode{false};
+// Spectating, between two games (BetweenGames): when the splash comes up (none: a game plays, or
+// nothing follows), and whether it is up.
+// Held at the end of a game's ending, it stays this long first; a game that goes on to its next one
+// without a hold plays its ending by itself after its last frame, about 2 s, then the character
+// select shows: the splash is over it by then.
+constexpr auto SPLASH_AFTER_HOLD = std::chrono::milliseconds(700);
+constexpr auto SPLASH_AFTER_ENDING = std::chrono::milliseconds(1300);
+std::optional<std::chrono::steady_clock::time_point> s_splash_at;
+std::atomic<bool> s_splash{false};
 // <comm>.overlay.json as last read, and its view (under s_overlay_mutex).
 std::string s_overlay_text;
 std::mutex s_overlay_mutex;
@@ -663,6 +674,8 @@ picojson::object StatusLocked()
   o["error"] = picojson::value(s_error);
   o["needsPlayAnyway"] = picojson::value(s_needs_play_anyway);
   o["mirror"] = picojson::value(s_request.mirror);
+  if (s_request.mirror)
+    o["splash"] = picojson::value(s_splash.load(std::memory_order_relaxed));
   if (const int port = LiveView::Port(); port != 0)
     o["viewPort"] = picojson::value(static_cast<double>(port));
   if (s_nav_seq > 0)
@@ -744,6 +757,8 @@ picojson::object StatusLocked()
     o["render"] = picojson::value(true);
     o["output"] = picojson::value(s_request.output);
     o["rendered"] = picojson::value(static_cast<double>(s_rendered));
+    if (s_render_hung)
+      o["hung"] = picojson::value(true);
     o["framesWritten"] = picojson::value(static_cast<double>(Clip::FramesWritten()));
   }
   // Spectator chat (Online/SpectatorChat.h): what the spectator typed, ignored or reported.
@@ -793,15 +808,27 @@ void FollowMirror()
   Session::ExtendPlayback(file, hold, cut);
 }
 
+// Under s_mutex: the next game is awaited; its splash comes up after `delay` (counted from the
+// first call since a game played).
+void AwaitNextGame(std::chrono::milliseconds delay)
+{
+  if (!s_splash_at)
+    s_splash_at = std::chrono::steady_clock::now() + delay;
+}
+
 // Mirror, held at the armed game's end (under s_mutex): the set's next game is coming, or the
 // stream is over: then Auto play's banner, or the close countdown, which any control cancels.
 void MirrorAtEnd(const picojson::object& st)
 {
   using std::chrono::steady_clock;
-  if (!s_request.stream_over)
+  // (The next game can come together with the news that it is the last one, before this one's match
+  // has ended for it.)
+  if (!s_request.stream_over || s_index + 1 < s_request.paths.size())
   {
     s_state = "between";
-    Session::SetPlaybackBanner("The next game starts soon");
+    // (The splash says that the next game is coming.)
+    Session::SetPlaybackBanner("");
+    AwaitNextGame(SPLASH_AFTER_HOLD);
     return;
   }
   s_state = "ended";
@@ -817,6 +844,7 @@ void MirrorAtEnd(const picojson::object& st)
     if (s_next_go)
     {
       s_state = "next";
+      AwaitNextGame(std::chrono::milliseconds(0));
       return;
     }
     const auto now = steady_clock::now();
@@ -875,6 +903,7 @@ void MirrorAtEnd(const picojson::object& st)
 }
 
 void NextHighlight();
+void RenderHung();
 
 // Rendering (under s_mutex): the output file is written out (or deleted, `error`), and the state
 // says how it went.
@@ -1026,6 +1055,17 @@ void StepHighlights(const picojson::object& st)
       RenderFinish("the replay ended before its clip");
     return;
   }
+  // Rendering, the game crashed as it did for its players: the clip it was in is done, with what
+  // there was of it. One it had not come to cannot be.
+  if (s_request.render && get_bool("hung"))
+  {
+    s_render_hung = true;
+    if (!get_bool("clip_done"))
+    {
+      RenderHung();
+      return;
+    }
+  }
   const bool started = get_bool("started");
   const bool seeking = get_bool("seeking");
   const s64 frame = get_num("frame");
@@ -1062,6 +1102,13 @@ void StepHighlights(const picojson::object& st)
   NextHighlight();
 }
 
+// Rendering (under s_mutex): the game crashed and clips are left. The file ends with those that are
+// done, and the launcher renders the rest in another Dolphin (`hung`, `rendered`).
+void RenderHung()
+{
+  RenderFinish(s_rendered > 0 ? std::string() : "the game crashes in this replay before the clip");
+}
+
 // Highlights (under s_mutex): the queue's next one, or the end.
 void NextHighlight()
 {
@@ -1070,6 +1117,11 @@ void NextHighlight()
     s_state = "ended";
     if (s_request.render)
       RenderFinish("");
+    return;
+  }
+  if (s_request.render && s_render_hung)
+  {
+    RenderHung();
     return;
   }
   ++s_index;
@@ -1139,6 +1191,8 @@ void Step()
   {
     // The next replay of the queue once this one's match is over (the session takes it when the
     // game is back from the match).
+    if (s_request.mirror && (s_index + 1 < s_request.paths.size() || !s_request.stream_over))
+      AwaitNextGame(SPLASH_AFTER_ENDING);
     if (s_index + 1 < s_request.paths.size())
     {
       ++s_index;
@@ -1185,6 +1239,16 @@ void UpdateNavView()
       n.deadline = *s_next_at;
     n.total_seconds = std::chrono::duration<double>(NEXT_AFTER).count();
   }
+  // The splash between two games: until the next one's match is there, or nothing comes any more.
+  if (!s_request.mirror || s_state == "playing" || s_state == "ended" || s_state == "close" ||
+      s_state == "error" || s_state == "idle")
+  {
+    s_splash_at.reset();
+  }
+  // (Not over a clip being made.)
+  s_splash.store(s_splash_at && std::chrono::steady_clock::now() >= *s_splash_at &&
+                     !s_clip_mode.load(std::memory_order_relaxed),
+                 std::memory_order_relaxed);
   std::lock_guard nk(s_nav_mutex);
   s_nav_view = v;
   s_next_view = n;
@@ -1471,6 +1535,7 @@ void Loop()
           }
           s_error.clear();
           s_render_draining = false;
+          s_render_hung = false;
           s_rendered = 0;
           s_state = "seeking";
           if (s_request.render)
@@ -1495,6 +1560,7 @@ void Loop()
             s_render_open = false;
           }
           s_render_draining = false;
+          s_render_hung = false;
           s_rendered = 0;
           s_request = std::move(*r);
           s_index = 0;
@@ -1561,9 +1627,9 @@ void Loop()
         FollowOverlay();
         FollowWindow(s_comm_path);
       }
-      WriteStatus();
       s_can_save_clip.store(CanSaveClipLocked(), std::memory_order_relaxed);
       UpdateNavView();
+      WriteStatus();
     }
     // (A live preview's picks are read sooner: the player waits for them.)
     std::this_thread::sleep_for(s_request.preview ? std::chrono::milliseconds(40) : POLL);
@@ -1755,6 +1821,11 @@ NextCountdown GetNextCountdown()
   return s_next_view;
 }
 
+bool BetweenGames()
+{
+  return s_splash.load(std::memory_order_relaxed);
+}
+
 void CancelNext()
 {
   std::lock_guard lk(s_mutex);
@@ -1784,6 +1855,7 @@ picojson::object Status()
 
 void Shutdown()
 {
+  s_splash.store(false, std::memory_order_relaxed);
   if (!s_run.exchange(false))
     return;
   if (s_thread.joinable())

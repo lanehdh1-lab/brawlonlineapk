@@ -248,6 +248,30 @@ TEST_F(OnlineChatUITest, ClickingANameOpensItsMenu)
 
 // Report... asks first, in the same menu, and its Report button sends Bob's messages to mm (the
 // menu item closed the menu, so the question never came and nothing was ever reported).
+// A member on a real Wii has the small Wii right before their name in the menu bar.
+TEST_F(OnlineChatUITest, AWiiPlayerHasTheirIconBeforeTheName)
+{
+  JoinWithBob();
+  for (int i = 0; i < 5; ++i)
+    Frame();
+  EXPECT_TRUE(Frame().wii_icons.empty());
+
+  auto bob = Member(BOB, "bob", CC::ToHex(m_bob_id.PublicKey()), {}, {});
+  bob["wii"] = picojson::value(true);
+  ASSERT_TRUE(Chat::OnServerMessage(
+      Group({picojson::value(Member(ME, "me", m_my_id, {}, {})), picojson::value(bob)})));
+  Frame();
+  const UI::TestFrame f = Frame();
+  ASSERT_EQ(f.wii_icons.size(), 1u);
+  ASSERT_FALSE(f.names.empty());
+  const std::array<float, 4>& icon = f.wii_icons[0];
+  const UI::TestFrame::Name& name = f.names[0];
+  EXPECT_EQ(name.uid, BOB);
+  EXPECT_EQ(name.x0 - icon[2], 5.0f);
+  EXPECT_EQ(icon[1], name.y0);
+  EXPECT_EQ(icon[3], name.y1);
+}
+
 TEST_F(OnlineChatUITest, ReportAsksThenSendsTheReport)
 {
   JoinWithBob();
@@ -672,6 +696,50 @@ TEST_F(OnlineChatUITest, TitleNamesTheChatKey)
   EXPECT_EQ(Frame().title, "Chat");
   UI::SetChatKey("`numbersign`");
   EXPECT_EQ(Frame().title, "Chat (#)");
+}
+
+// An ignored player's messages are not in the window at all (no name, no box to click open), those
+// already there and new ones, and don't count as unread. Unignoring brings them back.
+TEST_F(OnlineChatUITest, IgnoredPlayersMessagesAreNotShown)
+{
+  const auto texts = [this] {
+    std::vector<std::string> out;
+    for (const UI::TestFrame::Text& t : m_frames.back().texts)
+      out.push_back(t.text);
+    return out;
+  };
+  JoinWithBob();
+  for (int i = 0; i < 5; ++i)
+    Frame();
+  ASSERT_EQ(texts(), (std::vector<std::string>{"bob:", "hello"}));
+
+  // Ignored from his menu: everyone else is ignored now, so the window folds.
+  const UI::TestFrame::Name name = m_frames.back().names.at(1);
+  Click((name.x0 + name.x1) / 2, (name.y0 + name.y1) / 2, 0);
+  Frame();
+  ASSERT_TRUE(Frame().member_menu_open);
+  ClickItem(m_frames.back().ignore_item);
+  ASSERT_TRUE(Chat::IsHidden(BOB));
+  ASSERT_TRUE(m_frames.back().collapsed);
+  BobSays("still here");
+  Frame();
+  EXPECT_EQ(Frame().unread, 0);
+
+  ClickArrow();
+  ASSERT_FALSE(m_frames.back().collapsed);
+  EXPECT_EQ(texts(), std::vector<std::string>{});
+  EXPECT_EQ(m_frames.back().names.size(), 1u);  // the menu bar's, to unignore him
+  BobSays("and now");
+  ASSERT_EQ(Chat::Send("mine"), Chat::SendResult::Sent);
+  Frame();
+  Frame();
+  EXPECT_EQ(texts(), (std::vector<std::string>{"me:", "mine"}));
+
+  Chat::SetHidden(BOB, false);
+  Frame();
+  Frame();
+  EXPECT_EQ(texts(), (std::vector<std::string>{"bob:", "hello", "bob:", "still here", "bob:",
+                                               "and now", "me:", "mine"}));
 }
 
 // ---- Copying from the lines: text selected with the mouse ----

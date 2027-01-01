@@ -28,6 +28,9 @@ pub struct Bone<'a> {
     pub bind: Matrix,
     /// Its place on its parent, which the game puts it at.
     pub place: Vec3,
+    pub scale: [f32; 3],
+    /// About each axis, in degrees.
+    pub turned: [f32; 3],
 }
 
 #[derive(Clone, Copy, Default)]
@@ -35,12 +38,18 @@ pub struct Point {
     pub position: Vec3,
     pub normal: Vec3,
     pub uv: [f32; UV_SLOTS],
+    /// Of the colour painted on it.
+    pub alpha: f32,
     pub node: i32,
 }
 
 pub struct Part {
     pub material: usize,
     pub bone: usize,
+    /// In the list of what is drawn after all that is solid.
+    pub late: bool,
+    /// Its points have colours.
+    pub has_colours: bool,
     pub points: Vec<Point>,
     pub triangles: Vec<[u32; 3]>,
 }
@@ -53,6 +62,7 @@ pub enum Node<'m> {
 }
 
 pub struct Model<'a> {
+    pub name: &'a [u8],
     pub bones: Vec<Bone<'a>>,
     pub materials: Vec<Material<'a>>,
     pub parts: Vec<Part>,
@@ -131,13 +141,13 @@ fn read_colours(b: Bytes, group: Option<i64>) -> Vec<Rows> {
             let p = data + row * stride;
             let v = b.u16(p);
             match format {
-                0 => [widen(v >> 11, 5), widen(v >> 5 & 63, 6), widen(v & 31, 5)],
-                3 => [12, 8, 4].map(|shift| widen(v >> shift & 15, 4)),
-                4 => [18, 12, 6].map(|shift| widen((v << 8 | b.u8(p + 2)) >> shift & 63, 6)),
-                _ => [0, 1, 2].map(|k| b.u8(p + k) as u8),
+                0 => [widen(v >> 11, 5), widen(v >> 5 & 63, 6), widen(v & 31, 5), 255],
+                3 => [12, 8, 4, 0].map(|shift| widen(v >> shift & 15, 4)),
+                4 => [18, 12, 6, 0].map(|shift| widen((v << 8 | b.u8(p + 2)) >> shift & 63, 6)),
+                _ => [0, 1, 2, 3].map(|k| if format == 5 || k < 3 { b.u8(p + k) as u8 } else { 255 }),
             }
         });
-        Rows { width: 3, values: values.map(|c| f32::from(c) / 255.0).collect() }
+        Rows { width: 4, values: values.map(|c| f32::from(c) / 255.0).collect() }
     };
     group.into_iter().flat_map(|g| b.group(g)).take(MAX_ARRAYS).map(read).collect()
 }
@@ -193,6 +203,8 @@ fn read_part(b: Bytes, at: i64, part: &mut Part, arrays: &Arrays) {
     // (With more than six textures there is no room for them.)
     let colours = array(&arrays.colours, b.i16(at + 0x4C)).filter(|_| uvs.len() <= 6);
 
+    part.has_colours = colours.is_some();
+
     let mut slots = [0i32; 16];
     let mut made: HashMap<[i32; 12], u32> = HashMap::new();
     let mut ids = Vec::new();
@@ -238,7 +250,9 @@ fn read_part(b: Bytes, at: i64, part: &mut Part, arrays: &Arrays) {
                                 point.uv[2 * k..2 * k + 2].copy_from_slice(row);
                             }
                         }
-                        point.uv[DYE_SLOT..].copy_from_slice(colours.and_then(|c| c.row(colour)).unwrap_or(&[0.5; 3]));
+                        let painted = colours.and_then(|c| c.row(colour)).unwrap_or(&[0.5, 0.5, 0.5, 1.0]);
+                        point.uv[DYE_SLOT..].copy_from_slice(&painted[..3]);
+                        point.alpha = painted[3];
                         part.points.push(point);
                         part.points.len() as u32 - 1
                     }));
@@ -263,6 +277,8 @@ fn read_bones<'a>(b: Bytes<'a>, group: i64) -> Vec<Bone<'a>> {
                 visible: b.i32(bone + 20) >> 8 & 1 == 1,
                 bind: std::array::from_fn(|k| b.f32(bone + 0x70 + 4 * k as i64)),
                 place: Vec3 { x: b.f32(bone + 0x38), y: b.f32(bone + 0x3C), z: b.f32(bone + 0x40) },
+                scale: [0x20, 0x24, 0x28].map(|k| b.f32(bone + k)),
+                turned: [0x2C, 0x30, 0x34].map(|k| b.f32(bone + k)),
             }
         })
         .collect()
@@ -270,7 +286,7 @@ fn read_bones<'a>(b: Bytes<'a>, group: i64) -> Vec<Bone<'a>> {
 
 impl<'a> Model<'a> {
     pub fn empty() -> Model<'a> {
-        Model { bones: Vec::new(), materials: Vec::new(), parts: Vec::new(), triangle_count: 0, node_bone: Vec::new(), node_blend: HashMap::new() }
+        Model { name: &[], bones: Vec::new(), materials: Vec::new(), parts: Vec::new(), triangle_count: 0, node_bone: Vec::new(), node_blend: HashMap::new() }
     }
 
     pub fn read(b: Bytes<'a>, at: i64) -> Option<Model<'a>> {
@@ -297,14 +313,22 @@ impl<'a> Model<'a> {
         };
         let mut m = Model { bones, materials, node_bone, ..Model::empty() };
         m.read_draw_lists(b, lists, section(8 + more), &arrays);
-        m.drop_root_scale();
         Some(m)
+    }
+
+    /// What the game does to a fighter's model.
+    pub fn as_fighter(&mut self) {
+        self.drop_root_scale();
+        for m in self.materials.iter_mut().filter(|m| !m.stages.is_empty()) {
+            // (The game fills these in while playing.)
+            m.constants[..8].fill(0.0);
+        }
     }
 
     /// The lists that say which parts are drawn with which material, and how bones mix.
     fn read_draw_lists(&mut self, b: Bytes, lists: i64, objects: Option<i64>, arrays: &Arrays) {
         let object_count = objects.map_or(0, |o| b.group_count(o));
-        for (_, mut p) in b.group(lists) {
+        for (list, mut p) in b.group(lists) {
             for _ in 0..MAX_COMMANDS {
                 match b.u8(p) {
                     1 => break,
@@ -323,7 +347,7 @@ impl<'a> Model<'a> {
                         let room = self.parts.len() < MAX_PARTS && self.triangle_count < MAX_TRIANGLES;
                         if let (Some(objects), Some(m), true, true) = (objects, self.materials.get_mut(material), object < object_count, room) {
                             m.draw_order = b.u8(p + 7);
-                            let mut part = Part { material, bone: b.u16(p + 5) as usize, points: Vec::new(), triangles: Vec::new() };
+                            let mut part = Part { material, bone: b.u16(p + 5) as usize, late: list == b"DrawXlu", has_colours: false, points: Vec::new(), triangles: Vec::new() };
                             read_part(b, b.group_entry(objects, object).1, &mut part, arrays);
                             self.triangle_count += part.triangles.len();
                             self.parts.push(part);

@@ -1,0 +1,20 @@
+/* A ruleset's name in a line of text: the text's own font, size and colour, underlined as a chat's web links are. */
+.link {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: rgb(255 255 255 / 45%);
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.link:hover {
+  text-decoration-color: currentcolor;
+}
+
+.icon {
+  margin-right: 3px;
+  font-size: 1.1em !important;
+  vertical-align: -0.18em;
+  opacity: 0.7;
+}

@@ -56,6 +56,9 @@ namespace OnlineMenu {
     void enterRoom(int entry);           // WITH FRIENDS > Create Room / Join Room
     void enterTwos();                    // WITH ANYONE > 2V2, the launcher's Play 2v2
     bool roomCss();                      // the online CSS is a room's
+#ifdef WII_NATIVE
+    bool rankedMatchReady();             // Ranked's stage is decided and the match set up, as tickConnected asks before it leaves the CSS
+#endif
     bool stepsDecideStage();             // Ranked or a room's set: GameSetup's steps pick the stage
     // A room where anyone picks the stage, on its stage select (online_menu.cpp anyoneSss): picking,
     // this player's pick sent, the host took the first (leave with anyoneStage()), the session gone.
@@ -101,7 +104,7 @@ namespace RoomCss {
         char name[NAME_SIZE];
     };
     void prepareRecords();               // before the CSS is built: four full panels
-    void releaseRecords();               // a room's CSS built again as another: records as before
+    void releaseRecords();               // a room's CSS built again as another, or left: records as before
     void reset();                        // the CSS is gone
     void taskGone(u8* task);             // muSelCharTask's destructor: our HP boxes' leftovers deleted
     void forgetCopies();                 // its label copies are about to be freed (Labels::releaseCopies)

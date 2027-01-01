@@ -285,6 +285,16 @@ pub fn setup_with_http(registry: &mut Registry, events: Events, deps: SocialSetu
         }
     });
     let c = client.clone();
+    handle(registry, SOCIAL_SEND_NOTICE, move |payload| {
+        let c = c.clone();
+        async move {
+            let payload = destructure(&payload, "text")?;
+            let sound = payload.get("sound") == Some(&Value::Bool(true));
+            let to = payload.get("to").and_then(Value::as_str);
+            Ok(json!({ "result": c.send_notice(text(payload, "text"), sound, to).await }))
+        }
+    });
+    let c = client.clone();
     handle(registry, SOCIAL_REPORT_GLOBAL, move |payload| {
         let c = c.clone();
         async move {

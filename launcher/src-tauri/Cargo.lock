@@ -516,6 +516,7 @@ dependencies = [
  "ppo-main",
  "ppo-music",
  "ppo-platform",
+ "ppo-profiles",
  "ppo-project-punch",
  "ppo-replays",
  "ppo-settings",
@@ -523,6 +524,7 @@ dependencies = [
  "ppo-social",
  "ppo-spectate",
  "ppo-stages",
+ "ppo-wii-card",
  "rfd",
  "serde",
  "serde_json",
@@ -4164,6 +4166,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "ppo-profiles"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "futures",
+ "ppo-common",
+ "ppo-core",
+ "ppo-dolphin-base",
+ "ppo-dolphin-install",
+ "ppo-ipc",
+ "ppo-mod-pack",
+ "ppo-music",
+ "ppo-skins",
+ "ppo-stages",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ppo-project-punch"
 version = "0.1.0"
 dependencies = [
@@ -4297,6 +4320,7 @@ dependencies = [
 name = "ppo-stages"
 version = "0.1.0"
 dependencies = [
+ "costume_render",
  "futures",
  "ppo-brawl-assets",
  "ppo-common",
@@ -4309,6 +4333,24 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "skin_check",
+ "tokio",
+]
+
+[[package]]
+name = "ppo-wii-card"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "futures",
+ "ppo-brawl-assets",
+ "ppo-common",
+ "ppo-core",
+ "ppo-dolphin-install",
+ "ppo-ipc",
+ "ppo-skins",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
  "tokio",
 ]
 
