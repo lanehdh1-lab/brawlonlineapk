@@ -3,6 +3,7 @@
 //! in a slot through an SD card overlay (the card is never written), and the Project+ HD textures.
 
 pub mod align;
+pub mod alt_memory;
 pub mod art;
 pub mod art_service;
 pub mod bring_in;
@@ -26,6 +27,8 @@ pub mod library;
 pub mod library_setup;
 pub mod listing;
 pub mod looked;
+pub mod melee;
+pub mod nucleus;
 pub mod online;
 pub mod own_mods;
 pub mod pack;
@@ -36,6 +39,7 @@ pub mod preview_replay;
 pub mod preview_service;
 pub mod replace;
 pub mod setup;
+pub mod sites;
 pub mod stock;
 pub mod stock_pictures;
 pub mod texture_encode;

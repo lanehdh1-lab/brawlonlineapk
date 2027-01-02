@@ -81,6 +81,15 @@ A PC runs the game several times faster than the screen and saves its whole stat
   read three times as fast. `gather` hands those out first: 9 of 10 pages a rollback puts back come from there, and it
   takes a quarter less time on the cost-model stand-in (3.8 ms to 2.8; not yet measured on a console). That share goes up
   and down with how many snapshots are held: of two, one lies mostly there and the next hardly.
+- **No address that the game doesn't have.** While a match can go back, `rb_mem.cpp` has all of memory a second time at
+  0x40000000 and 0x50000000, where nothing traps. A float in a register is an address there: 2.0 is 0x40000000. The game
+  never follows one, but the processor does, ahead of time, behind a branch that it guesses wrong. Until 2027-01-02 the
+  first memory's second address went on for 32 MB. The console has 24, and the numbers 16 to 32 led into the 8 that are not
+  there (in Dolphin with the other side of each branch looked at, in three of eight pairs of fighters, twice first at
+  1.5 s). Brawl maps exactly the 24. It is the suspected cause of Wiis that stopped altogether in the first
+  seconds of a match; no console has shown it yet. So: a new BAT covers memory that is there, and nothing else. The second
+  memory's is still 64 MB, where Brawl maps 56: one BAT is left and it would take two. `restorePages` looks ahead into
+  those last 8 MB, IOS's, after nearly every rollback, and nearly all matches get through that.
 - **What only the picture needs is not saved.** A fighter's bones as the camera sees them fill six to nine pages. The game
   works them out again for every picture, writes them whole through the locked cache, and only the graphics chip reads
   them. `boRbViews` keeps what was there before the first ones, and from then on no snapshot copies these pages and a
@@ -91,6 +100,12 @@ A PC runs the game several times faster than the screen and saves its whole stat
 - **Of a page that is only partly the game's state, only that part is saved.** About 37 of some 240 pages a frame are
   partly something else's, and the state is a third of them (`spanOf`). 0.3 ms less a save on the stand-in (not yet
   measured on a console).
+- **The Wii Remotes' driver is left alone.** It keeps two pools of buffers in the WiiPad heap, 84 of its 90 KB, and the lists
+  of the free ones in its own memory, which no rollback touches. Until 2027-01-02 a rollback put the buffers back without
+  the lists. If one had been used in those frames (rumble, a Classic Controller plugged in), the list of free ones ended
+  early, and when the game got there, in the match or minutes after it, the console stopped at 0x8022f050, address 0 (bug
+  report #1300). `cutRemotePools` takes both pools out of the state. The rest of that heap is the game's own, its queue of
+  pads among it, and goes back as before. Only with a Wii Remote connected. The PC client's set has the whole heap still.
 - **The pages that are copied are nearly all written.** A third of them end a frame as they began, which looks like waste,
   but the game does write to them, with the same values. Only some 7 of 215 copies a frame are of a page that had gone
   quiet, and no other rule for when to look again saved 0.02 ms (two matches written down, 3,400 frames).
@@ -435,6 +450,13 @@ comes with the player's account: a console has no session, so it sends the accou
 `POST /v1/bug-reports`; a server that doesn't know them keeps the report without an account). The key is in no file of the
 zip. By hand: the same files on the card.
 
+**The crash itself is in the text** (`excerpt` in `report_zip.h`): the zip goes over a second connection, and until app 5 a
+failed one lost everything but the player's words (bug report #1301: the text came, nothing of the zip). "The game crashed
+or froze" now takes the log's first line along, and the crash with its addresses, or where the game stood still; without
+either, the last fight. A log that ends at "fight on stage" is a console that stopped altogether. The zip is tried four
+times, three seconds apart, B gives up. Checked with the app in Dolphin against a server that cuts off the first two; not
+yet on a real Wii.
+
 | In the zip | On the card | What |
 | --- | --- | --- |
 | `game-1.txt` ... `game-4.txt` | `logs/` in the app's folder | the game's log of its last four runs, the newest first |
@@ -566,7 +588,15 @@ The drive is mounted at the app's start, and looked for again while the home scr
 is asked and libogc doesn't wait for that, and a hard disk may still be spinning up; up to app 4 a drive missed at the start
 stayed missing (bug #1269). libfat takes FAT behind an MBR only. What else is on the drive is read from its first
 sectors (`usb_format.h`), and the app says it: "The USB drive is NTFS. It has to be FAT32." Windows formats a 1 TB disk
-as NTFS or exFAT. card.txt in a report has a line "USB drive:" with the state, the format and the devices' IDs, and "USB ports:" what is in which.
+as NTFS or exFAT.
+
+A drive can also be mounted and then not answer while its folders are read, each such read taking seconds (bug #1298: 17 seconds
+for 13 entries, on a stick whose Brawl had been found whole before). Then the app lets go of it, opens it anew and reads it once more,
+once for each set of devices. If that fails too it says "Part of the USB drive can't be read. Try another USB drive.", and the line
+"Brawl on USB:" ends with "no answer about" and the first such folder. With Sources on Auto and no Brawl found, app 5 said "Disc
+selected. Insert the Brawl disc." whatever was wrong with the drive; "Disc selected" is now only for a picked disc.
+
+card.txt in a report has a line "USB drive:" with the state, the format and the devices' IDs, and "USB ports:" what is in which.
 
 **"Waiting for USB devices: 20 sec left"** is Project+'s loader (USB Loader GX), after Play. It starts on IOS 58, as the app,
 which sees a drive in either USB port. Then it goes on with cIOS 249, or 250, 222, 223, 245 to 248, whichever is there first,
@@ -576,7 +606,8 @@ but then the loader waits the whole 20 seconds unless there is a drive in each.
 
 **Brawl on USB or SD needs a cIOS**, d2x in slot 249 as a rule: the loader gives it the drive in the disc's place, which no IOS of
 Nintendo's can do. Without one it says nothing, the screen goes black and the game doesn't start. The app says so on the home screen
-(`usb_ios.h`: "Brawl on USB needs cIOS 249 (d2x) on this Wii.") and leaves Play on. card.txt has a line "cIOS:" for
+(`usb_ios.h`: "Brawl can't start from USB without cIOS 249 (d2x). Use the disc.") and leaves Play on.
+With Sources on Auto and the disc in the Wii, Play takes the disc then (bug #1294). card.txt has a line "cIOS:" for
 each of slots 200 to 255; v65280 is an empty one of Nintendo's. A cIOS that is there can still be too old,
 or on the wrong base, for the drive: that looks the same.
 

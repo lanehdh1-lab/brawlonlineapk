@@ -15,7 +15,7 @@ commit that made this branch client-side is one removal, so reverting it brings 
 
 | Question | Decision |
 | --- | --- |
-| Where skins come from | A file the player picks (.zip, .rar, .7z, .pac, .pcs), a link, or the Install tab's list: GameBanana's key-less `apiv11`, behind a trait (`listing.rs` `SkinListing`), so another source can be added. |
+| Where skins come from | A file the player picks (.zip, .rar, .7z, .pac, .pcs, Melee's .dat), a link, or the Install tab's list: GameBanana's key-less `apiv11`, SSBM Nucleus (Melee's skins, made into Project+ ones: melee-skins.md) and our own server (own-mods.md), each behind a trait (`listing.rs` `SkinListing`). |
 | Who sees them | The player, on their own machine, and players who have the same skin on, from their own copy (§8.1). No file is uploaded or sent: a pick carries short ids of the skin. |
 | What is stored | The costume file LZ77-packed (a plain ARC is packed like the game's own) and, when only float noise kept its skeleton off the stock one's, aligned with it (§10.3); named by the SHA-256 of what is stored, plus the CSS portrait, stock icon and battle portrait PNGs the pack had. |
 | How the game gets them | An SD card overlay that Play's Dolphin or EmissaryRecomp reads the card through (§7.1). The player's card is never written. |
@@ -44,6 +44,8 @@ commit that made this branch client-side is one removal, so reverting it brings 
   - `slot` and `fileNo`: set only while the skin is enabled, and local to this machine
   - `enabled`, `name`, `source` (`file` or `gamebanana` with mod id, file id and page), `addedAt`
   - `checks` (§4), `hasCsp`, `hasStc`, `hasBp`
+  - `madeBy`, `given`, `was`: of a skin made from a Melee costume, for making it again (melee-skins.md); what it was made
+    from is beside it as `<sha256>.melee`
   - `origin`, `fileSha256`: the costume's path in what was imported, and the SHA-256 of its file there (§8.1)
   - `custom`: the kinds of picture the player gave it (`csp`, `stc`, `bp`); `picturesAt`: when one last changed
     (milliseconds), so the pictures file for matches (§8) is made again
@@ -434,7 +436,7 @@ Downloaded, with how many skins there are, and Install.
   back. On the left are the pictures and the live preview (`viewer.tsx`, a Dolphin started by Preview only).
   - A mod's (`listing_details.tsx`, §4.1): Install works at once; each costume has its verdict, and can be
     previewed or installed alone.
-  - The button beside the name of a GameBanana mod, here and on an installed skin's page, copies a link to share
+  - The button beside the name of a mod from the list, here and on an installed skin's page, copies a link to share
     (`copy_link.tsx`): `https://brawlonline.net/?mod=<id>`. The website's home page hands it on as
     `brawlonline://mod?id=<id>` (`website/script.js`; without the launcher it is the download page), and the launcher
     opens that mod's page over Install (`use_open_mod.ts`), logged in or not. `skins_listingItem` asks GameBanana for
@@ -854,6 +856,11 @@ file, and the strict check runs on it again. Fitting writes the stock costume's:
   leave 1/2.54 there.
 - **scaling rule**: skins of Sonic, Marth, Donkey Kong and others often have rule 0 where Project+ has Maya's (2). In
   an animation that scales a bone the bones after it would stand elsewhere, and so would their hitboxes.
+- **last bones**: where the skin's body has exactly the stock costume's first bones and only lacks the last ones, they
+  are added (rules 3). Project+ gave Game & Watch five at the end (`HeadFront`, `Entry1` to `Entry4`), and every skin of
+  him was made before that, so all were offline only. Nothing of the skin hangs on them: what Project+ draws on them
+  (part of his entrance) isn't seen. They are written behind the file's names, so nothing of the skin moves; a model
+  with another file behind it in its BRRES is left alone. A bone missing in the middle isn't added.
 - **models**: one the stock costume lacks is left out (the water pump `WpnMarioPump`, which Project+'s Mario hasn't).
   A shadow with other bones becomes the stock costume's shadow, and so does the misc data.
 
@@ -861,7 +868,7 @@ file, and the strict check runs on it again. Fitting writes the stock costume's:
 the mesh was made for them. Until rules 2 the stock costume's were written over them, which tore the mesh of skins whose
 matrices differ (two Mario skins seen beside their originals in a match; some 20 mods have such matrices).
 
-A moved face bone, bones of other names or another number of them stay offline only.
+A moved face bone, bones of other names, more of them or one missing in the middle stay offline only.
 
 **Another costume to stand for** (`pack::prepare_for_card`). A skin whose skeleton isn't the costume's its file is named
 after is tried with the fighter's others, those of the same team colour first: Wario's classic outfit and biker jacket
@@ -1024,6 +1031,11 @@ Every fighter skin on GameBanana, 1,211 mods with 3,677 usable costumes:
 
 - Rules 2 count a built model's memory and fit more skins (§10.3, §11.1). Two verified mods became unusable: with their
   models built, a Zelda and a Peach leave 8 to 12 KB of the fighter's memory.
+- Rules 3 (2 January 2027) add a body's missing last bones (§10.3): 21 more mods play online, all five of Game & Watch's
+  that have a costume in their file and the rest mostly Pikachu's. 764 of 1,207 verified, 44 partly, 222 offline only.
+  Only the 286 mods with an offline-only costume were looked at again, since the rule can change no other's verdict. Online
+  games with a Game & Watch pack (as an extra costume, and in the place of his file 00) and a Raichu: about 7,300 frames
+  compared each, no mismatches.
 - Offline only, in a sample taken by mod: about two thirds have a bone moved, renamed or in another place, a quarter another
   number of bones, the rest other models.
 - Unusable: mostly mods without a costume of a fighter the game has (added characters, alternate forms, texture-only), the

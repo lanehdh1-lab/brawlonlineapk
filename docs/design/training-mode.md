@@ -179,6 +179,32 @@ other user is the recordings (909,064 of 1,153,632 bytes), and which savestates 
 A replay now starts on the player who recorded it (INFO `recorder.port`), not on the lowest port, often the opponent.
 D-Pad Up and Down change the player, as does the menu's Take Over row.
 
+## The Input Viewer in a launcher replay
+
+Reported by @dandoesfx on Discord: no C-stick, X or R in replays. Fixed in fork commit e8c7e3c7.
+
+- While a replay was watched, the pack's Input Viewer took no pad and drew one from the fighter's actions: a C-stick
+  attack was the stick and A, every jump Y, every shield L. The .brep has the real pads, old ones too.
+- It now reads the pads the replay player's last step played (`brepPlayerShownPads`, backend op 28), for every player
+  who isn't a CPU in the match setup, and the Input History does too. `display::cpuPlayer` can't be asked in a replay:
+  there it is everyone but the picked player.
+- The DI Display reads the recorded pads too (fork commit 5d78df7a): while a replay was paused it read the
+  controllers of whoever was watching, and drew a hit's path as if its player held nothing.
+- It came with upstream's 608cb784 (2026-12-14), which took the pad away in every watched replay, for the Vault's.
+- Brawl's own Vault replays keep no pads and are still drawn from the actions.
+
+## Alternate stages in a replay
+
+Until fork commit 5a931e30 every replay on one of Project+'s alternate stages (held L, R or Z on the stage select) was
+played on the plain stage and said "Replay Desynced" at frame 96, the first one the pack compares.
+
+- Project+'s stage lookup (`StageFiles.asm`, 0x8053E000) sets the alternate's buttons (0x800B9EA2) to 0 once it has
+  picked. `launchBrepReplay` runs it twice: inside Brawl's match setup, and again itself, forced, after the setup
+  block is patched. The buttons are written before each now.
+- In a log: two `stageinfo/<name>.param` reads before "launched SD .brep", which must name the same file.
+- A replay whose `asl` is 0x1000 had only START held: that matches no alternate, so it tests nothing here.
+- To tell the pack's fault from the file's, play the replay in Brawl Online's own viewer and compare the frames'
+  random numbers and fighters.
 ## Launch, speed and Start in a launcher replay (bug report #1279)
 
 RAIN#835, launcher 0.2.84, pack bo11: Practice in Training reached the replay half the time, slowed down after a few

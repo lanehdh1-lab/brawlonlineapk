@@ -893,7 +893,7 @@ describe("SkinsPage", () => {
     expect(within(screen.getByTestId("skin-details")).queryByTestId("mod-copy")).toBeNull();
   });
 
-  it("has our own server's mods among the others: our name in place of likes, and a filter for them", async () => {
+  it("has our own server's mods among the others: our name in place of likes", async () => {
     const ours = { ...LISTING.items[0], source: "brawlonline" as const, id: "bo3", name: "Blue Mario", page: "" };
     const url = "https://brawlonline.net/v1/mods/3/blue.zip";
     const blue = skin({ sha256: "c".repeat(64), name: "Blue Mario", source: { kind: "url", url } });
@@ -907,8 +907,52 @@ describe("SkinsPage", () => {
     expect(await within(first).findByText("Installed")).toBeTruthy();
     expect(within(second).queryByTestId("own-mark")).toBeNull();
     expect(within(second).getByTestId("listing-likes")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("skins-own"));
-    await waitFor(() => expect(skins.listing).toHaveBeenLastCalledWith({ ...asked({}), own: true }, 1));
+  });
+
+  it("knows what was installed from SSBM Nucleus by its page there", async () => {
+    const page = "https://ssbmnucleus.net/post/16250";
+    const theirs = { ...LISTING.items[0], source: "nucleus" as const, id: "nu16250", name: "Banana", page };
+    const banana = skin({ sha256: "c".repeat(64), name: "Banana", source: { kind: "url", url: page } });
+    skins.library.mockImplementation(async () => ({ skins: [banana], folder: "C:/u/skins/library" }));
+    skins.listing.mockImplementation(async () => ({ ...LISTING, items: [theirs, ...LISTING.items] }));
+    render(<SkinsPage />);
+    const [first, second] = await screen.findAllByTestId("listing-item");
+    expect(await within(first).findByText("Installed")).toBeTruthy();
+    expect(within(first).getByTestId("listing-likes")).toBeTruthy();
+    expect(within(second).queryByText("Installed")).toBeNull();
+  });
+
+  it("lists the sites that are on, each a switch of its own, and keeps them", async () => {
+    const button = (name: string) => screen.getByRole("button", { name });
+    const on = () => ["Brawl Online", "GameBanana"].filter((n) => button(n).getAttribute("aria-pressed") === "true");
+    const all = () => screen.getByTestId("skins-source-all");
+    const listed = (sources: string[]) =>
+      waitFor(() => expect(skins.listing).toHaveBeenLastCalledWith({ ...asked({}), sources }, 1));
+    const page = render(<SkinsPage />);
+    await screen.findAllByTestId("listing-item");
+    expect(all().getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(button("GameBanana"));
+    await listed(["gamebanana"]);
+    fireEvent.click(button("Brawl Online"));
+    await listed(["gamebanana", "brawlonline"]);
+    expect(on()).toEqual(["Brawl Online", "GameBanana"]);
+    expect(all().getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(button("GameBanana"));
+    await listed(["brawlonline"]);
+
+    // Another page and back; and the next launch.
+    page.unmount();
+    render(<SkinsPage />);
+    expect(on()).toEqual(["Brawl Online"]);
+    await listed(["brawlonline"]);
+    vi.resetModules();
+    const { useSkinsView: nextLaunch } = await import("./skins_store");
+    expect(nextLaunch.getState().sources).toEqual(["brawlonline"]);
+
+    fireEvent.click(all());
+    await waitFor(() => expect(skins.listing).toHaveBeenLastCalledWith(asked({}), 1));
+    expect(on()).toEqual([]);
   });
 
   it("opens the mod a link asks for, over whatever is open", async () => {
@@ -1159,6 +1203,32 @@ describe("SkinsPage", () => {
     skins.enableSkin.mockResolvedValue({ skins: [METAL, ODD, { ...gold, enabled: false }, red], folder: "C:/x" });
     fireEvent.click(screen.getByRole("checkbox", { name: "Came e", hidden: true }));
     await waitFor(() => expect(screen.queryByTestId("skin-next-start")).toBeNull());
+  });
+
+  it("lists all skins of a pack for several fighters", async () => {
+    library();
+    await waitFor(() => expect(items()).toHaveLength(2));
+    const kings = [
+      skin({ sha256: "e".repeat(64), name: "Kings (8 skins) (Fox - The Dawn King)", kind: 7 }),
+      skin({ sha256: "f".repeat(64), name: "Kings (8 skins) (Marth - The High King)", kind: 19 }),
+    ];
+    skins.importLink.mockResolvedValueOnce({
+      added: kings,
+      refused: [],
+      packs: 0,
+      songs: [],
+      refusedSongs: [],
+      stages: [],
+    });
+    skins.library.mockResolvedValue({ skins: [METAL, ODD, ...kings], folder: "C:/x" });
+    fireEvent.click(screen.getByTestId("skins-import"));
+    fireEvent.click(await screen.findByText("Import from URL"));
+    fireEvent.change(await screen.findByTestId("skins-link-input"), { target: { value: "https://x.example/a.zip" } });
+    fireEvent.click(screen.getByRole("button", { name: "Import" }));
+    await waitFor(() => expect(useSkinsView.getState().ownSearch).toBe("Kings (8 skins)"));
+    await waitFor(() => expect(items()).toHaveLength(2));
+    expect(screen.getByText("Fox - The Dawn King")).toBeTruthy();
+    expect(screen.getByText("Marth - The High King")).toBeTruthy();
   });
 
   it("clears out the skins that are off, and the cache", async () => {
