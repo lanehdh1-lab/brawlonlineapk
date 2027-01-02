@@ -19,7 +19,9 @@
 //    (Slippi's ExitSSSUponStageSelect);
 //  - state 5 (never reached in our flow; kept as a fallback): set up the match;
 //  - state 10: after the match: straight back to the CSS, no results screen (Slippi's
-//    VSSceneDecide: "default to going back to CSS" for Unranked/Direct).
+//    VSSceneDecide: "default to going back to CSS" for Unranked/Direct), or on to the results
+//    screen with the player's own setting (showResults);
+//  - state 13: after the results screen: back to the CSS, as state 10.
 //
 // The match itself is an ordinary Versus match built by the Versus sequence's own setup
 // function (sqVsMelee, sora_scene text+0x218E40 = 0x806DCE94, which P+ also patches): from
@@ -56,6 +58,7 @@ extern "C" {
 #include <OS/OSError.h>
 #ifdef WII_PLAYER
 #include "wii/rooms_api.h"
+#include "wii/offline_replay.h"
 #define OSReport(...) ((void)0)
 #endif
 namespace wii { void observeStocks(unsigned,int); bool trialRunning(); bool traceDesktop(); void stagingStage(unsigned char*); void stagingInit(unsigned char*); void stagingMatch(unsigned,const unsigned char*,const unsigned char*); void stagingResult(unsigned,unsigned,int,int,unsigned,unsigned); }
@@ -265,6 +268,30 @@ namespace OnlineMatch {
     // them (board card 2484: the menus and the character select were the 16:9 ones pressed into a
     // 4:3 picture from the first match to the game's end). The next match's setup makes the camera
     // 16:9 again before anything of the match is made, as it does for a set's first game.
+    // The replay of an offline match (PPOM MODE_OFFLINE). Its match is set up as any replay's, and then
+    // nothing of an online match is in it: g_onlineCss is off while it runs, so the pause, the HUD, the
+    // stage's clock, the skins' files and the rest are as in the match that was recorded.
+#ifdef WII_PLAYER
+    enum { s_offlineReplay = 0 };            // (a console plays no replays)
+    static void offlineReplayOver() {}
+#else
+    static bool s_offlineReplay = false;
+    static bool s_offlineStandard = false;   // ... and this machine's camera is 4:3 for it
+
+    // (before anything the sequence does next)
+    static void offlineReplayOver()
+    {
+        if (!s_offlineReplay) return;
+        s_offlineReplay = false;
+        g_onlineCss = 1;
+        if (!s_offlineStandard) return;
+        s_offlineStandard = false;
+        ((SetCameraAspectFn)CAMERA_ASPECT)(((GetCameraManagerFn)CAMERA_MANAGER)(), 0);
+        u8* record = gg(0x24);
+        if (record) record[RECORD_SCREEN] |= SCREEN_WIDE;
+    }
+#endif
+
     static void restoreStandardCamera()
     {
         if (!s_standardCamera) return;
@@ -472,8 +499,34 @@ namespace OnlineMatch {
     static const u32 TAG_COSTUME_TAG = 0x804E0774;
     static const u32 TAG_COSTUME_RELOAD = 0x804E025C;
     static const u8 TAG_NONE = 0x78;
+    // R+ changed that loader (its apply_tag_costume_fix.ps1): it takes the name from the slot's record
+    // in gmSelCharData (+0x0C, as a match player's MM_NAME) and never looks at the tag byte. Online
+    // those records have no name, so no tag costume loaded there in any online match (board card,
+    // 2027-01-01). So each record gets its slot's name too. No other build reads it: the match
+    // setup takes a name only from the save, through the record's tag index (hkMatchPlayers).
+    //
+    // But for the tag CAPS (also CAPs): R+'s card has an invisible Jigglypuff for it (the plain one with
+    // every material's faces culled). That is no costume but an advantage, so online its player has the plain one.
+    static bool invisibleCostume(const u16* t)
+    {
+        return t[0] == 0xFF23 && t[1] == 0xFF21 && t[2] == 0xFF30 && (t[3] == 0xFF33 || t[3] == 0xFF53) && t[4] == 0;
+    }
+
+    static void setRecordNames(const u8* tags)
+    {
+        u8* sel = gg(0x10);
+        if (!sel) return;
+        for (int i = 0; i < 4; i++) {
+            u16* name = (u16*)(sel + SEL_PLAYERS + i * PLAYER_SIZE + MM_NAME);
+            const u16* t = OnlineMenu::tagName(tags[i]);
+            if (t && invisibleCostume(t)) t = NULL;
+            for (int k = 0; k <= PPOM::TAG_CHARS; k++) name[k] = t && k < PPOM::TAG_CHARS ? t[k] : 0;
+        }
+    }
+
     void setTagCostumes(const u8* tags, u8 renamed, u8 kept)
     {
+        setRecordNames(tags);
         for (int i = 0; i < 4; i++) {
             const u8 want = tags[i] < TAG_NONE ? tags[i] : TAG_NONE;
             volatile u8* cur = (volatile u8*)(TAG_COSTUME_TAG + i);
@@ -803,7 +856,14 @@ namespace OnlineMatch {
         // A 4:3 camera is put back once the match is over (restoreStandardCamera).
         void* camera = ((GetCameraManagerFn)CAMERA_MANAGER)();
         if (*(const float*)((const u8*)camera + MANAGER_ASPECT) < 1.5f) s_standardCamera = true;
+#ifdef WII_PLAYER
         ((SetCameraAspectFn)CAMERA_ASPECT)(camera, 0);
+#else
+        const bool standard = se.mode == PPOM::MODE_OFFLINE && se.special.standardCamera;
+        s_offlineStandard = standard && !s_standardCamera;
+        ((SetCameraAspectFn)CAMERA_ASPECT)(camera, standard ? 1 : 0);
+        if (standard && gg(0x24)) gg(0x24)[RECORD_SCREEN] &= (u8)~SCREEN_WIDE;
+#endif
 #ifdef WII_NATIVE
         drawForTv((u8*)camera);
 #endif
@@ -922,6 +982,10 @@ namespace OnlineMatch {
         memset(s_startFrames, 0, sizeof(s_startFrames));
         memset(s_pairStartFrames, 0, sizeof(s_pairStartFrames));
         TrainingRoom::pairReset();
+#ifndef WII_PLAYER
+        s_offlineReplay = se.mode == PPOM::MODE_OFFLINE;
+        if (s_offlineReplay) g_onlineCss = 0;
+#endif
         return true;
     }
 
@@ -1000,6 +1064,7 @@ namespace OnlineMatch {
 
     int onSelStage(u8* seq)
     {
+        offlineReplayOver();
         // The CSS left for the waiting room, but the search's match was set up and armed while the
         // CSS was still fading out (OnlineMenu::tickConnected): that match, and no room (bug report
         // #628). The room's state 5 would have been taken by onSetup's match anyway, and the
@@ -1052,6 +1117,7 @@ namespace OnlineMatch {
 
     int afterSelStage(u8* seq)
     {
+        offlineReplayOver();
         if (!g_onlineCss || !g_onlinePickStage) return 0;
         g_onlinePickStage = 0;
         u8* mgr = sceneManager();
@@ -1092,17 +1158,110 @@ namespace OnlineMatch {
 
     int onSetup(u8* seq)
     {
+        offlineReplayOver();
         if (!g_onlineCss || !g_onlineMatchGame) return 0;
         return setupMatch(seq) ? 1 : 0;
     }
 
+    static bool roomSetPlaying();
+
+    // ---- The results screen (CODE_RESULTS_SCREEN, the player's own setting; off by default) ----
+    // Brawl's own, in the Wi-Fi sequence's states 11 (its setup), 12 (scVsResult) and 13 (its exit
+    // code), which the CSS otherwise comes straight after (state 10). Only this machine's: the
+    // session is over, and the next game waits for this player's START as it does for anyone's.
+    // - The Wi-Fi task is taken away for it (netmenu.cpp dropWifiTaskOffline says why: with one the
+    //   screen counts down and waits on the network) and made again on the way to the CSS.
+    // - It goes on once every human port has pressed A twice. The other ports' players are not here,
+    //   so this player's controller is every port's (tickResults).
+    // - It leaves by itself: others may be waiting. Sooner where a 45 s timer runs for the next game
+    //   (Ranked's and a room set's characters, 2v2's ready): about half of it is left on the CSS.
+    // - LOCAL.results tells Dolphin, and Dolphin the other players (resultsPorts on their CSS).
+    static const u16 RESULTS_MAX_FRAMES = 60 * 30, RESULTS_MAX_FRAMES_TIMED = 60 * 20;
+    static u16 s_resultsFrames = 0;
+    static u16 s_resultsMax = RESULTS_MAX_FRAMES;
+    static const u32 BTN_MINUS_REMOTE = 0x80000;
+
+    static bool resultsWanted()
+    {
+        const PPOM::Session& se = PPOM::g_block.session;
+        return (PPOM::g_block.local.codes & PPOM::CODE_RESULTS_SCREEN) && !OnlineMenu::nobodyPlaysHere() && se.mode != PPOM::MODE_PAIR &&
+               !PPOM::g_block.local.quitLeft;
+    }
+
+    static void showResults(u8* seq)
+    {
+        PPOM::g_block.local.results = 1;
+        s_resultsFrames = 0;
+        const u8 mode = PPOM::g_block.session.mode;
+        s_resultsMax = mode == PPOM::MODE_RANKED || mode == PPOM::MODE_TWOS || roomSetPlaying() ? RESULTS_MAX_FRAMES_TIMED
+                                                                                                : RESULTS_MAX_FRAMES;
+        NetMenu::dropWifiTask();
+        *(u32*)(seq + 8) = 11;
+    }
+
+    bool resultsShown() { return PPOM::g_block.local.results != 0; }
+
+    void tickResults()
+    {
+        if (!resultsShown()) return;
+        // (until the CSS is there: the screens that load before and after it are part of it)
+        if (Online::inScene("scSelctCharacter")) PPOM::g_block.local.results = 0;
+        if (!Online::inScene("scVsResult")) return;
+        u32 ps = *(u32*)0x805A0040;
+        u8 own = PPOM::g_block.local.lockPad;
+        if (!isPtr(ps) || own >= 8) return;
+        ++s_resultsFrames;
+        const u32 BTN_A = 0x100;
+        // The panels' "REPLAY" (Z, a Wii Remote's -) does nothing: Brawl's recorder took the match down
+        // as the rollback session played it, corrected frames and all, so its replay is none.
+        const u32 REPLAY = 0x10 | BTN_MINUS_REMOTE;
+        for (u32 off = 0x244; off < 0x844; off += 0x200) {
+            u32* mine = (u32*)(ps + off + 0x40 * own);
+            for (int k = 0; k < 6; k++) mine[k] &= ~REPLAY;
+            for (int p = 0; p < 8; p++) {
+                if (p != own) memcpy((void*)(ps + off + 0x40 * p), mine, 0x40);
+            }
+        }
+        // Once over, an A twice a second on every pad: the first opens the numbers, the second is
+        // ready. As a hand presses it, down for 6 frames, in the words a press is in (current,
+        // current2, held, pressed, released, pressed2): without "current2" and "held" none was seen.
+        if (s_resultsFrames <= s_resultsMax) return;
+        const int at = (s_resultsFrames - s_resultsMax) % 30;
+        if (at > 6) return;
+        for (u32 off = 0x44; off < 0x944; off += 0x40) {
+            u32* f = (u32*)(ps + off);
+            if (at == 6) {
+                f[4] |= BTN_A;
+                continue;
+            }
+            f[0] |= BTN_A;
+            f[1] |= BTN_A;
+            f[2] |= BTN_A;
+            if (at == 0) {
+                f[3] |= BTN_A;
+                f[5] |= BTN_A;
+            }
+        }
+    }
+
+    // State 13: the results screen has ended, whatever its exit code.
+    int afterResults(u8* seq)
+    {
+        if (!resultsShown()) return 0;
+        NetMenu::ensureWifiTask();
+        backToCss(seq);
+        return 1;
+    }
+
     int afterMatch(u8* seq)
     {
+        offlineReplayOver();
         if (!g_onlineCss || !g_onlineMatchGame) return 0;
         PPOM::g_block.debug.scratch[10] = (PPOM::g_block.debug.scratch[10] & ~0xFF) | 10;
         const PPOM::Session& se = PPOM::g_block.session;
         const u8 played = g_onlineMatchGame;
         g_onlineMatchGame = 0;
+        const bool lost = s_discFrames >= 0;   // DISCONNECTED or a desync: no result to show
         s_discFrames = -1;
         s_plainTeamSkins = false;
         // The other players' tag names lent to this save's empty records for their costumes
@@ -1140,6 +1299,10 @@ namespace OnlineMatch {
         else if (quitter >= 0) OnlineMenu::noteQuit(quitter);
         // (a replay's next game would only turn it back)
         if (!OnlineMenu::playsReplay()) restoreStandardCamera();
+        if (!lost && quitter < 0 && resultsWanted()) {
+            showResults(seq);
+            return 1;
+        }
         backToCss(seq);
         return 1;
     }
@@ -1636,6 +1799,14 @@ namespace OnlineMatch {
 #endif
         return flags;
     }
+#ifdef WII_PLAYER
+    // A player has quit the match (GameplayRollback.cpp IsQuitRequested).
+    bool quitAsked()
+    {
+        const u8* oi = operatorInfo();
+        return oi && (oi[0x11B] & 0x30) != 0;
+    }
+#endif
     // The match is over: its result, from the state of this loop top.
     void reportEnd()
     {
@@ -1692,7 +1863,7 @@ namespace OnlineMatch {
         // only reaches the controllers, never the game.
         const PPOM::Local& me = PPOM::g_block.local;
         const u8 mePort = OnlineMenu::nobodyPlaysHere() ? 0xFF : me.localPort;
-        Online::setRumblePorts(g_onlineCss && g_onlineMatchGame, mePort < 4 ? s_portPad[mePort] : 0xFF,
+        Online::setRumblePorts((g_onlineCss || s_offlineReplay) && g_onlineMatchGame, mePort < 4 ? s_portPad[mePort] : 0xFF,
                                me.lockPad);
 #ifdef WII_PLAYER
         // On console PPOnline lives in Network. In local Versus the pause
@@ -1715,7 +1886,7 @@ namespace OnlineMatch {
         // This player quit a 3-4 player match (pponline_pauseResult) and Dolphin has ended the
         // session for this machine (LOCAL, set only after the session ended): the match ends here
         // as the quit's own end does (no "GAME!", no contest), then the CSS. The others play on.
-        if (g_onlineCss && g_onlineMatchGame && PPOM::g_block.local.quitLeft) {
+        if ((g_onlineCss || s_offlineReplay) && g_onlineMatchGame && PPOM::g_block.local.quitLeft) {
             u8* oi = operatorInfo();
             if (oi && !(oi[0x11B] & 0x40)) {
                 oi[0x11B] |= 0x70;   // quit (0x30, as L+R+A+START) and stop now (0x40)
@@ -1740,7 +1911,7 @@ namespace OnlineMatch {
         if (s_discFrames >= 0) return;   // counted in onFrameDrawn
         const PPOM::Local& lo = PPOM::g_block.local;
         if (!test) {
-            if (!g_onlineCss || !g_onlineMatchGame || !(lo.disconnected || lo.desynced)) return;
+            if (!(g_onlineCss || s_offlineReplay) || !g_onlineMatchGame || !(lo.disconnected || lo.desynced)) return;
         }
         dbg.cfg &= ~(u32)PPOM::CFG_TEST_DISCONNECT;
         // Slippi (design 5.6): the error sound, DISCONNECTED in red at the top, the game ends as
@@ -2481,6 +2652,7 @@ extern "C" {
     int pponline_seqState4(u8* seq) { return OnlineMatch::afterSelStage(seq); }
     int pponline_seqState5(u8* seq) { return OnlineMatch::onSetup(seq); }
     int pponline_seqState10(u8* seq) { return OnlineMatch::afterMatch(seq); }
+    int pponline_seqState13(u8* seq) { return OnlineMatch::afterResults(seq); }
 }
 
 namespace OnlineMatch {
@@ -2492,6 +2664,8 @@ namespace OnlineMatch {
     PPON_STATE_HOOK(hookState5, pponline_seqState5, "lwz 3, 0xE0(26)", 0x806F, 0x2534)
     // state 10 at text+0x37580 (0x806F2AD4) `lwz r0,0x284(r19)`
     PPON_STATE_HOOK(hookState10, pponline_seqState10, "lwz 0, 0x284(19)", 0x806F, 0x2AD8)
+    // state 13 at text+0x376A8 (0x806F2BFC) `lwz r0,0x284(r19)` (its first instruction is a call)
+    PPON_STATE_HOOK(hookState13, pponline_seqState13, "lwz 0, 0x284(19)", 0x806F, 0x2C00)
 
 #if defined(WII_STAGING) || defined(WII_PLAYER)
     // Immediately after the call at 0x80949c18 the volatile registers
@@ -2515,6 +2689,9 @@ namespace OnlineMatch {
     {
         u8* mm=gg(0x08);
         if(mm && g_onlineCss && g_onlineMatchGame) wii::stagingStage(mm+8);
+#ifdef WII_PLAYER
+        else wii::offline::stage();
+#endif
         return s_stageConstructor(self,name,kind);
     }
 #endif
@@ -2565,6 +2742,7 @@ namespace OnlineMatch {
         api->sySimpleHookRel(0x00036F8C, reinterpret_cast<void*>(hookState4), 1);
         api->sySimpleHookRel(0x00036FDC, reinterpret_cast<void*>(hookState5), 1);
         api->sySimpleHookRel(0x00037580, reinterpret_cast<void*>(hookState10), 1);
+        api->sySimpleHookRel(0x000376A8, reinterpret_cast<void*>(hookState13), 1);
         api->sySimpleHook(0x80110550, reinterpret_cast<void*>(hookPadConfigSet));
         api->syReplaceFunc(0x80110368, reinterpret_cast<void*>(hkPlayerRumble), (void**)&s_origPlayerRumble);
         api->syReplaceFunc(0x8005033C, reinterpret_cast<void*>(hkMatchPlayers), (void**)&s_origMatchPlayers);

@@ -2,8 +2,10 @@ import SearchOffIcon from "@mui/icons-material/SearchOff";
 import VerifiedIcon from "@mui/icons-material/Verified";
 import Button from "@mui/material/Button";
 import type { ListingItem, ListingPage, ListingQuery, ListingSort } from "@skins/types";
+import { clsx } from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { OwnMark } from "@/components/own_mods/own_mark";
 import { useSearchText } from "@/lib/hooks/use_search_text";
 
 import { CoverShots } from "./cover_shots";
@@ -26,7 +28,13 @@ const cardHeight = (width: number) => (width * 9) / 16 + CARD.text;
 type Listing = (query: Omit<ListingQuery, "kind">, page: number) => Promise<ListingPage>;
 
 /** What a list is narrowed to, and its order. */
-export type ListingView = ListingFilters & { search: string; sort: ListingSort; verifiedOnly: boolean };
+export type ListingView = ListingFilters & {
+  search: string;
+  sort: ListingSort;
+  verifiedOnly: boolean;
+  /** Only our own server's; absent: the list has none of them. */
+  ownOnly?: boolean;
+};
 
 type Props = {
   /** Another list when this is another function. */
@@ -45,7 +53,7 @@ type Props = {
 };
 
 /**
- * GameBanana's mods of a kind (skins, stages) to install, sorted and filtered, the next page fetched as the list's end
+ * The mods of a kind (skins, stages) to install, GameBanana's and our own server's (the app puts ours first), sorted and filtered, the next page fetched as the list's end
  * comes near.
  */
 export const ListingBrowser = ({
@@ -60,7 +68,7 @@ export const ListingBrowser = ({
   renderCard,
   onError,
 }: Props) => {
-  const { search, sort, verifiedOnly, age, featured, hideInstalled, hideMature } = view;
+  const { search, sort, verifiedOnly, ownOnly, age, featured, hideInstalled, hideMature } = view;
   const filters = { age, featured, hideInstalled, hideMature };
   const query = useSearchText(search);
   const {
@@ -69,7 +77,7 @@ export const ListingBrowser = ({
     checked,
     loading,
     next,
-  } = useListing({ list, search: query, sort, featured, age, onError });
+  } = useListing({ list, search: query, sort, featured, age, own: ownOnly === true, onError });
 
   /** Installed from this list: they stay in it, with their switch. */
   const [came, setCame] = useState<ReadonlySet<string>>(new Set());
@@ -127,6 +135,17 @@ export const ListingBrowser = ({
             {Messages.verified()}
           </button>
         )}
+        {ownOnly !== undefined && (
+          <button
+            type="button"
+            className={clsx(styles.chip, styles.ownChip)}
+            aria-pressed={ownOnly}
+            onClick={() => onView({ ownOnly: !ownOnly })}
+            data-testid="skins-own"
+          >
+            <OwnMark />
+          </button>
+        )}
         <FiltersButton value={filters} onChange={onView} />
       </div>
       {listed.length === 0 && loading ? (
@@ -134,11 +153,11 @@ export const ListingBrowser = ({
       ) : listed.length === 0 ? (
         <div className={styles.empty} data-testid="skins-none">
           <SearchOffIcon />
-          {(search || picked || activeFilters(filters) > 0) && (
+          {(search || picked || ownOnly || activeFilters(filters) > 0) && (
             <Button
               variant="outlined"
               onClick={() => {
-                onView({ search: "", ...NO_FILTERS });
+                onView({ search: "", ...NO_FILTERS, ...(ownOnly && { ownOnly: false }) });
                 onClear?.();
               }}
             >
@@ -148,7 +167,7 @@ export const ListingBrowser = ({
         </div>
       ) : (
         <VirtualGrid
-          key={[lists.current.no, query, sort, filtering, ...Object.values(filters)].join(" ")}
+          key={[lists.current.no, query, sort, filtering, ownOnly, ...Object.values(filters)].join(" ")}
           sections={sections}
           minWidth={CARD.minWidth}
           height={cardHeight}
@@ -169,7 +188,7 @@ type Asked = Omit<ListingQuery, "since" | "kind"> & {
 };
 
 /** The list asked for, page by page; `next` fetches the page after, when there is one and none is on its way. */
-const useListing = ({ list, search, sort, featured, age, onError }: Asked) => {
+const useListing = ({ list, search, sort, featured, age, own, onError }: Asked) => {
   const [state, setState] = useState({
     items: [] as ListingItem[],
     page: 0,
@@ -187,7 +206,7 @@ const useListing = ({ list, search, sort, featured, age, onError }: Asked) => {
       const { listingDownloads } = window.launcher.skins;
       /** The site's list doesn't say how often a mod was downloaded: that comes after it. */
       const tellDownloads = (items: ListingItem[]) => {
-        const unsaid = items.filter((i) => i.downloads === 0).map((i) => i.id);
+        const unsaid = items.filter((i) => i.downloads === 0 && i.source === "gamebanana").map((i) => i.id);
         if (unsaid.length === 0) {
           return;
         }
@@ -201,7 +220,7 @@ const useListing = ({ list, search, sort, featured, age, onError }: Asked) => {
           .then(tell)
           .catch(() => undefined);
       };
-      list({ search, sort, featured, since: sinceOf(age) }, page)
+      list({ search, sort, featured, since: sinceOf(age), ...(own && { own }) }, page)
         .then((p) => {
           if (turn.current === asked) {
             tellDownloads(p.items);
@@ -222,7 +241,7 @@ const useListing = ({ list, search, sort, featured, age, onError }: Asked) => {
           }
         });
     },
-    [list, search, sort, featured, age, onError],
+    [list, search, sort, featured, age, own, onError],
   );
 
   useEffect(() => {

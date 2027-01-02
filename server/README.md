@@ -170,6 +170,7 @@ Rules:
   | Profiles (`GET /v1/profiles/<id>` and the `/profile/<code>` page; one count) | IP | 60 per minute, 1,000 per hour |
   | Profile changes (`PUT /v1/me/profile`) | account | 30 per minute, 300 per hour |
   | Blog pages (`/blog`, `/blog/<slug>`; not their images and videos) | IP | 120 per minute, 2,000 per hour |
+  | Files of our own mods (`GET /v1/mods/<id>/<file>`) | IP | 60 per minute, 400 per hour |
   | Own ruleset calls (drafts, hide, remembered ruleset, lists) | account | 120 per minute |
   | mm tickets | account | 1 per 2 s |
   | mm `hello` (online connection) | account | 10 per minute |
@@ -335,6 +336,10 @@ The launcher's bug icon (next to the profile in the header) opens a popup: the p
 
 `brawlonline.net/blog`: posts written in the web editor (`/blog/write/`, accounts with `role = 'admin'`: `admin user role IDENT admin`) and rendered here from Markdown, plus their images and videos (`BLOG_MEDIA_DIR`, served at `/blog/media/<hash>.<ext>`). Editor API under `/v1/blog/` (Bearer session, admins only). Code: `crates/accounts/src/blog.rs`, migration `0033_blog.sql`; the editor and the website's login are static files in `website/`. Design, the one-time production steps (nginx, the unit's `StateDirectory`) and the reasons: docs/design/blog.md.
 
+## Mods on our own server
+
+Skins an admin puts up, which the launcher's Skins page lists beside GameBanana's. Files and pictures are in `MODS_DIR` (at most `MODS_MAX_TOTAL_BYTES`), the rest in `own_mods` and `own_mod_files` (migration `0080_own_mods.sql`). Public: `GET /v1/mods`, `GET /v1/mods/<id>/<file>`, `GET /v1/mods/pictures/<name>`. Admins only: `GET`/`POST /v1/admin/mods`, `PUT`/`DELETE /v1/admin/mods/<id>`, `PUT /v1/admin/mods/files`; the same with `admin mods`. Code: `crates/accounts/src/own_mods.rs`. Design, how to add one and the one-time production steps: docs/design/own-mods.md.
+
 ## Admin CLI
 
 ```sh
@@ -351,9 +356,9 @@ admin user rename IDENT NAME                   # the launcher's name rule; rooms
 admin user set-code IDENT CODE
 admin user lock-name IDENT [--reason TEXT]     # the player can no longer rename (403 rename_locked); never automatic
 admin user unlock-name IDENT
-admin user lock-socials IDENT [--reason TEXT]  # the player can no longer set or change their profile's socials or connect Twitch (403 socials_locked), only remove them; what they have stays
+admin user lock-socials IDENT [--reason TEXT]  # the player can no longer set or change their profile's socials or connect Twitch (403 socials_locked), only remove them; what they have stays, except that start.gg (linked for tournaments, never refused) is not shown on the profile while locked
 admin user unlock-socials IDENT
-admin user clear-socials IDENT                 # removes every social on the profile and the Twitch connection (live list within a minute); prints them, audit detail {cleared: {platform: handle}}
+admin user clear-socials IDENT                 # removes every social on the profile and the Twitch connection (live list within a minute); prints them, audit detail {cleared: {platform: handle}}; a start.gg link stays (tournaments run on it)
 admin user role IDENT user|admin               # admin may write the blog (brawlonline.net/blog/write/, docs/design/blog.md), gets the launcher's admin tools (/v1/admin/) and the Dev mark; audited
 admin user slur-scan [--apply]                 # the name filter's rules that are on over the name and code start of every account but banned ones and admins; --apply replaces the flagged ones
 admin user slur-log [--limit 50]               # every slur replacement (filter and slur-scan), newest first: typed -> stored, the account now
@@ -386,6 +391,9 @@ admin notify send TEXT [--sound] [--to PLAYER] --yes  # a notification to every 
 admin notify list [--limit N] / notify withdraw ID   # the latest ones; withdraw takes one off every launcher
 admin ruleset rename CODE NAME [--all-versions]      # the publisher's name rule; JSON and hash too (docs/rulesets-protocol.md §2.2)
 admin ruleset delete CODE [--all-versions] --yes     # for good: its link, game count, remembered and recent uses
+admin mods list                                # the skins on our own server, the hidden ones too (docs/design/own-mods.md)
+admin mods add FILE --name N --check JSON [--author A] [--author-page URL] [--description T] [--credits T] [--picture F]... [--nsfw true] [--hidden true] [--unverified true]   # JSON: what check_mods --file printed
+admin mods set ID [any of these] [--file FILE --check JSON] / mods delete ID --yes
 admin stats [--days 14] [--offset -5] [--game pplus]  # the queues now (in queue / in game per mode, from MM_STATUS_URL, then per game), each game's searches, and one game's estimated wait by hour of day (below)
 ```
 

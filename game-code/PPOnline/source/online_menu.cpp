@@ -1061,6 +1061,8 @@ namespace OnlineMenu {
         return isPtr(rec) ? (u8*)(rec + TAG_NAME + index * TAG_SIZE) : NULL;
     }
 
+    const u16* tagName(u8 index) { return index < 0x78 ? (const u16*)tagSlot(index) : NULL; }
+
     static bool sameName(const u16* t, const u16* name)
     {
         int k = 0;
@@ -4153,6 +4155,9 @@ namespace OnlineMenu {
 
     static bool roomStockControl() { return roomIn() && stockControlOn(); }
 
+    // Another player is still on the results screen of the last game: their badge says "Results...".
+    static bool inResults(int port) { return (PPOM::g_block.local.resultsPorts >> port) & 1; }
+
     static void roomPanels(RoomCss::PanelView v[3], int* myTeam)
     {
         const PPOM::Session& se = PPOM::g_block.session;
@@ -4208,6 +4213,7 @@ namespace OnlineMenu {
                 } else {
                     p.kind = RoomCss::PV_CHOOSING;
                 }
+                if (!p.sittingOut && inResults(i)) p.kind = RoomCss::PV_RESULTS;
             }
         }
         // Sounds (rooms.md #16): a player joining gets Brawl's own join sound (SE 0x2051, what
@@ -4662,6 +4668,7 @@ namespace OnlineMenu {
             } else {
                 v.kind = (pl.roomSlot & PPOM::SLOT_READY) ? RoomCss::PV_READY : RoomCss::PV_CHOOSING;
             }
+            if (inResults(i)) v.kind = RoomCss::PV_RESULTS;
         }
         const int myTeam = se.players[me].roomTeam < PPOM::TEAM_COUNT ? se.players[me].roomTeam : -1;
         char myName[RoomCss::NAME_SIZE];
@@ -5019,7 +5026,11 @@ namespace OnlineMenu {
             // them, which the user did not want: a P+ player after another shade changed team, as
             // in bug #22.) In the rainbow team battle they stay Brawl's, every costume.
             const bool teamColours = teamsOn && (se.roomFlags & PPOM::RF_TEAM_COLORS);
-            g_cssTeamColours = teamColours ? 1 : 0;
+            // Not with L held where L+X / L+Y step the panel to its character's other forms (Combo
+            // Mode: Fox to Fox (Melee)): those presses are the build's own code's, which comes after
+            // cssCostume and never saw them.
+            const bool formStep = teamColours && ((held | pressed) & BTN_L) && Build::hasRandomExtras() && lLoad;
+            g_cssTeamColours = teamColours && !formStep ? 1 : 0;
             u8 step = g_cssTeamStep;
             g_cssTeamStep = 0;
             // The costume on the panel is always one of the team's: a costume picked in the rainbow
@@ -5031,13 +5042,16 @@ namespace OnlineMenu {
             if (myArea && se.players[me].roomTeam < PPOM::TEAM_COUNT) {
                 int css = *(int*)(myArea + 0x1B8), cur = *(int*)(myArea + 0x1BC);
                 if (css >= 0 && css < Build::CSS_IDS && css != Build::CSS_NONE && css != Build::CSS_RANDOM && cur >= 0 && cur < 0x20) {
+                    // (the form on the panel: its costumes are its own, and its picture is shown)
+                    const int form = Build::subSlotCss(css, *(const int*)(myArea + 0x1F0));
+                    if (form != css && Build::playableCharKind(charKindOf(form))) css = form;
                     u8 kind = charKindOf(css), team = se.players[me].roomTeam;
                     int shade = OnlineMatch::teamShadeOf(kind, team, (u8)cur);
                     if (shade >= 0) s_teamShade = shade;
                     if (step && waiting) s_teamShade += step == 1 ? 1 : -1;
                     u8 want = OnlineMatch::teamShadeCostume(kind, team, s_teamShade, (u8)cur);
                     if (want != cur) {
-                        RoomCss::setMyCostume(want);
+                        RoomCss::setMyCostume(css, want);
                         if (step) playSE(1);
                     }
                 }
@@ -5081,6 +5095,9 @@ namespace OnlineMenu {
             screen = TrainingRoom::active() || OnlineMatch::pairRoom() ? PPOM::SCREEN_ONLINE_BUSY : PPOM::SCREEN_MATCH;
         } else if (strcmp(scene, "muMenuMain") == 0) {
             screen = PPOM::g_block.debug.frames - s_jumpFrame < 3 ? PPOM::SCREEN_MENUS : PPOM::SCREEN_OTHER;
+        } else if (OnlineMatch::resultsShown() && strcmp(scene, "scSelctCharacter") != 0) {
+            // The results screen is the match's: in a room it is not "away from the room's CSS".
+            screen = PPOM::SCREEN_MATCH;
         } else if (g_onlineCss && s.mode >= 0 && strcmp(scene, "scSelctCharacter") == 0) {
             if (roomCss()) screen = PPOM::SCREEN_ROOM;
             else screen = s.phase == PH_IDLE ? PPOM::SCREEN_ONLINE_CSS : PPOM::SCREEN_ONLINE_BUSY;
@@ -6240,11 +6257,14 @@ namespace OnlineMenu {
                 tickConnected(pressed);
                 if (s.mode == PPOM::MODE_TWOS) tickTwosLobby();
             }
+            if (s.mode != PPOM::MODE_TWOS)
+                RoomCss::opponentResults(s.phase == PH_CONNECTED && PPOM::g_block.local.resultsPorts != 0);
         }
         showDraw();
         followLocalSlot(pressed);   // the slot colour lines for the local panel's slot
         g_onlineCssLock = (lockedIn() || waitsForCharTurn() || resumeStep()) ? 1 : 0;
-        PPOM::g_block.debug.scratch[1] = (u32)g_onlineCssLock | ((u32)s.phase << 4);   // harness/tests
+        // harness/tests (bits 16-19: the areas whose badge says "Results...")
+        PPOM::g_block.debug.scratch[1] = (u32)g_onlineCssLock | ((u32)s.phase << 4) | ((u32)RoomCss::resultsBadges() << 16);
         if (s.quitNoticeFrames) --s.quitNoticeFrames;
         updateStatus();
         if (s.statusDirty && s.cssMsg) {

@@ -23,6 +23,11 @@ struct Plan {
     char argv0[48]={},game[16]={},codes[128]={},loader[48]={},where[24]={};
 };
 static Plan plan;
+// Project+'s loader says nothing when it gives up: the screen stays black. After a start that the game never came out of,
+// the next one has it write down what it does (report.h, which sends it).
+static bool log=false;
+static constexpr const char *loaderLog="sd:/debug.txt";   // its own name for it
+static constexpr const char *played="play.txt";           // in the app's folder: the last Play, until the next start
 static bool traceUsb(const Plan& p) {
 #if defined(USB_TRACE_LAB)
     return !p.imageSD && !strcmp(p.game,"RSBE01") && !strcmp(p.codes,"-codespath=usb:/Project+");
@@ -72,20 +77,21 @@ static bool reloadOk(int before,int result,int after) {
 // Use the existing SD launcher's order. Disc launches have no title ID.
 static const char* argument(const Plan& p,unsigned n) {
     if(!n) return p.argv0;
-    if(p.imageSD) return n==1?p.codes:n==2?"-sdmode=1":n==3?p.game:nullptr;
+    if(p.imageSD) return n==1?p.codes:n==2?"-sdmode=1":n==3?p.game:n==4 && log?"-debug=1":nullptr;
     if(n==1) return p.game;
     if(n==2) return p.codes;
-    if(!traceUsb(p)) return nullptr;
+    if(!traceUsb(p)) return n==3 && log?"-debug=1":nullptr;
     // Ask the downstream loader to switch before the first mount.
     return n==3?"-bootios=249":n==4?"-debug=1":nullptr;
 }
 // Seimy's integrated USB-only loader (loader_usb.dol from usb-only/scripts/patch_loader.py).
 static const Byte usbLoaderSha[]={0x3f,0x14,0xeb,0x50,0x7e,0x0b,0x23,0x65,0x47,0xa4,0xd2,0x61,0xce,0x63,0x3c,0x7d,
     0x61,0xac,0x35,0x8b,0xec,0x48,0x6c,0x5b,0x4c,0x20,0x3d,0x37,0x16,0xfa,0x3c,0xc4};
-// Project+ on a USB drive needs that loader, which no download of ours has: the files have to go on an SD card.
-static constexpr const char *needsCard="Copy apps and Project+ from the USB drive to an SD card.";
+// The app makes that loader itself (usb_only.h), unless there is Project+ on an SD card too or the SD card was picked.
+static constexpr const char *noUsbSetup="Project+ on USB is not set up. See Options > Sources.";
 // A card with this app alone: without Project+, or with it in a folder of its own ("Project+ Wii SD").
 static constexpr const char *noPack="Copy apps and Project+ to the SD card.";
+static constexpr const char *noBrawl="Put in your Brawl disc or USB drive.";
 // Picked in Sources, and its Brawl has parts missing (main.cpp says so when there is none at all).
 static constexpr const char *badSd="Brawl on the SD card is incomplete. Copy it again.";
 static constexpr const char *badUsb="Brawl on the USB drive is incomplete. Copy it again.";
@@ -206,7 +212,7 @@ static void resolve(bool usbAsSd,bool cardMoved,bool imageOk,bool disc,Method me
             if(!isFile(loader)) continue;
         }
         if(usb && !own && usbAsSd && !same(loader,usbLoaderSha)) {
-            plan.issue=needsCard;
+            plan.issue=usbonly::issue?usbonly::issue:noUsbSetup;
             return;
         }
         char codes[112],local[128],gct[160];
@@ -250,7 +256,7 @@ static void resolve(bool usbAsSd,bool cardMoved,bool imageOk,bool disc,Method me
         if(plan.imageSD && !imageOk) {plan.issue=badSd;return;}
         if(method==Usb && !imageOk) {plan.issue=badUsb;return;}
         if(!fromImage && !disc) {
-            plan.issue=method==Disc?"Disc selected. Insert the Brawl disc.":"Put in your Brawl disc or USB drive.";
+            plan.issue=method==Disc?"Disc selected. Insert the Brawl disc.":noBrawl;
             return;
         }
         snprintf(plan.game,sizeof plan.game,"%s",fromImage?region:"-sdmode=1");
@@ -299,6 +305,8 @@ static void boot(const char *self=nullptr,const char *ask=nullptr) {
     // and could overwrite the copy at 0x92000000.
     const char *path=self?self:plan.loader;
     const bool trace=!self && traceUsb(plan);
+    struct stat there;
+    if(usbAsSd || trace || !stat(loaderLog,&there)) log=false;   // a debug.txt of somebody else's stays as it is
     const int entryIOS=IOS_GetVersion();
     auto mark=[&](const char *label) {
         if(!trace) return;
@@ -368,6 +376,13 @@ static void boot(const char *self=nullptr,const char *ask=nullptr) {
     memcpy(booter,appBooter,sizeof appBooter);
     DCFlushRange(booter,sizeof appBooter);
     ICInvalidateRange(booter,sizeof appBooter);
+#ifndef START_HOST_TEST
+    if(!self) if(FILE *note=fopen(played,"w")) {
+        fprintf(note,"%d",log?1:0);
+        for(unsigned i=1;i<5;i++) if(const char *s=argument(plan,i)) fprintf(note," %s",s);
+        fclose(note);
+    }
+#endif
     mark("03   Loader ready / closing network");
 #ifndef START_HOST_TEST
     updates::cancel();

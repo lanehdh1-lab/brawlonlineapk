@@ -6,8 +6,9 @@ import DialogTitle from "@mui/material/DialogTitle";
 import TextField from "@mui/material/TextField";
 import { useState } from "react";
 
+import { OwnModList } from "@/components/own_mods/own_mod_list";
 import { TickBox } from "@/components/tick_box/tick_box";
-import { TournamentBetaLists } from "@/components/tournament_beta/beta_lists";
+import { TournamentBetaList } from "@/components/tournament_beta/beta_list";
 import { useAccount } from "@/lib/hooks/use_account";
 import { useToasts } from "@/lib/hooks/use_toasts";
 import { playSound } from "@/lib/social/sounds";
@@ -30,7 +31,8 @@ const EMPTY: Draft = { text: "", sound: false, to: "all", player: null };
 /**
  * The sidebar's Admin entry (an admin account only): writes a notification to every launcher, one player's or only
  * this account's, shows it as they will see it (and plays its sound), and only then sends it. One sent to this account
- * stays written here, to send it to the others next. Under it, who is in the closed beta of tournaments.
+ * stays written here, to send it to the others next. Under it, who is in the closed beta of tournaments, and the skins on our own
+ * server.
  */
 export const AdminDialog = ({ open, onClose }: { open: boolean; onClose: () => void }) => {
   const [draft, setDraft] = useState(EMPTY);
@@ -38,7 +40,8 @@ export const AdminDialog = ({ open, onClose }: { open: boolean; onClose: () => v
     <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth={true}>
       <div className={styles.scroll}>
         <NotifyForm draft={draft} setDraft={setDraft} onClose={onClose} />
-        <TournamentBetaLists />
+        <TournamentBetaList />
+        <OwnModList />
       </div>
     </Dialog>
   );

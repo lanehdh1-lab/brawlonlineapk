@@ -420,8 +420,9 @@ handle go seeks there too, so the screen shows the frame chosen (hovered: "Clip 
 press elsewhere on the bar still seeks. The row says "Clip 1:03 -
 1:23 (20 s): Move the start and end position.", and the buttons are **Cancel clip** and **Save as highlight** ("Clip
 saved to Replays > Highlights > Manual Clips" on screen). Clip mode ends with either, or when
-another replay is armed (a spectated set's next game). A live game's clip ends at the live edge at
-the latest.
+another replay is armed. A spectated game holds at its end for it: a set's next game waits until
+clip mode is left (spectating.md §6.2, bug report #1288), and Play there plays the clip again. A
+live game's clip ends at the live edge at the latest.
 
 The overlay is drawn on the GPU thread, so it never waits on the session's lock: the CPU thread
 holds that lock while it waits for the GPU (a match's start flushes the GPU in `StartRunning`). A
@@ -683,8 +684,10 @@ The section stays under the toolbar as the list scrolls (`headerBelow` of `Highl
 high only the toolbar stays, or the rows would have no room. The button and Hide fold it away with the filter still on: the
 button has how many limits are set. The filter and whether the section is open are kept (`highlightFilter` and
 `highlightFilterOpen` in the page's local storage); Reset goes back to the detector's list. It is this tab's alone: a
-replay's own page and its seek bar keep the detector's highlights. Clips are never left out by it; in the clips', manual
-clips' and Favorites' lists the button is greyed and the section away.
+replay's own page and its seek bar keep the detector's highlights. With a filter on, All highlights has no hotkey or manual
+clips, which have nothing it measures (bug report #1275, 2027-01-01: they stayed listed until then, so a player who made
+about one a game saw "34 highlights", selected all with Ctrl+A and got a combo movie of 2,652 rows, nearly all clips of
+22 s). In the clips', manual clips' and Favorites' lists the button is greyed and the section away, and nothing is left out.
 
 The detector's results can't be filtered for this: they are the strings with a tag only (about 3 a game), without what was
 measured. More than half of the KOs of 3 moves or more have no tag. So every string of 2 moves or more (about 20 a game),

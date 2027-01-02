@@ -271,3 +271,51 @@ launcher does not find the release's card in the table and cannot play Cobalt on
 tables are new: add them under its id), a new mod, and anything outside the table (a new rule, menu or file of the
 card the launcher patches). Older launchers (level 2 and below) keep their built-in table: a release for them still
 goes through `ahead` as before.
+
+## 12. R+ 2027-01-01
+
+R+'s makers now publish the card's files on GitHub (github.com/S-A-U-Z/Rex-Raturday, commit `73cfba349`). Nothing there
+names a version, so "2027-01-01" is ours. Their launcher file is the one we already have.
+
+**The card** is not published, only its files. Ours is -0½'s card made larger (5.25 to 6 GiB: the new files do not fit),
+with every file not in the repository deleted and every other one written, then each file's git hash checked against the
+repository's tree. `HD Textures` is left out: Dolphin loads those from its own folder, not from the card. One file is not
+the makers': `pf/plugins/CSSRebrand.rel`, below.
+
+**What changed:** Goemon (`0x96`) and a second Dark Pit (`0x98`, L on Dark Pit) are new, both Byleths are gone. New L-loads:
+Young Link, Suitless Samus, Toon Zelda, one on slot `0x10` (`0x8F`). Landings without an L-cancel keep sliding (`L-Cancel.asm`, `carryMomentum`). Each
+name has an input buffer (`InputBuffer.asm`); online every match player's name index is `0x78`, so everyone has none.
+Ratura has two alternates, on L and R. `CSSCoins.rel` is now `CSSRebrand.rel`. All four codesets changed: the netplay key is
+`e16902d16c59f357950d007318f90ffc`. REX's offline launcher file was not at hand, so the entry has that one key only.
+
+**The table:** games.json version 9, `rplus-2027.01.01` with `"ladder": "rex-raturdays-1.2.0"` and `"tables": "rplus"`
+(the stage table and `SwitchFF.rss` are -0½'s, and no new fighter is a P+ character's form), and `rplus`, now retired with
+`catalogRelease` "-0½".
+
+**The hook that clashed, moved on the card.** `CSSRebrand.rel` has a hook of its own at `0x8001792C` (the frame loop), where
+our match HUD's is. The hook library moves its relative branch into our stub as it is, so with our plugin of 0.2.84 and
+before the makers' card dies on its first frame ("Unhandled Exception 3", SRR0 `0x82084050`), on any launcher file. Our
+card's copy of the plugin sets that hook two instructions later, at `0x80017934` (`lbz r0, 0xed(r30)`): the same place in
+the frame, after the same call, with nothing in a register it could lose. Six words of the file, by their offset in it:
+
+| offset | makers' | ours | what |
+|---|---|---|---|
+| `0x1D4` | `387E0118` | `881E00ED` | the stub's displaced instruction |
+| `0xECC` | `63FF792C` | `63FF7934` | the address |
+| `0xED8` | `6D49387E` | `6D49881E` | the instruction it expects there, high half |
+| `0xEDC` | `2C090118` | `2C0900ED` | low half |
+| `0xEF0` | `61297930` | `61297938` | the way back |
+| `0xF20` | `392986D4` | `392986CC` | the branch to the stub |
+
+So the release needs no launcher release and goes out as section 11 has it (`ahead` level 3). Our loader also keeps a mod's
+hook at an address of ours from the next launcher on (`loader.cpp` `keepModsHook`: ours runs, then the mod's); the card
+plays with both plugins. **Do the same to `CSSRebrand.rel` in R+'s next release** while a launcher up to 0.2.84 plays:
+it is not in the game's key, so nothing else would tell. `CATALOG_AHEAD_LEVEL` is 4 from the launcher with `keepModsHook`
+on, for a release that needs it.
+
+Of our other 58 hooks in the main program none is taken by the card (each compared with the disc in the running game
+without our plugin). **For the next mod release: boot the card with our plugin before anything else**, a mod's new plugin
+can take any address of ours.
+
+**Tag costumes** did not load on R+ in any online match, -0½ included: a plugin fix, so that part comes with the next
+launcher, with no change to the card (game-code.md, "R+ reads the name from the character select's record").

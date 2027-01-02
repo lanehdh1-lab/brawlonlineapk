@@ -111,6 +111,84 @@ describe("OnlinePlayers flags", () => {
   });
 });
 
+describe("OnlinePlayers country filter (bug report #1285)", () => {
+  const online: SocialPlayer[] = [
+    { uid: "a", displayName: "Lucas", connectCode: "LUCA#5", country: "se" },
+    { uid: "b", displayName: "Ness", connectCode: "NESS#44" },
+    { uid: "h", displayName: "Hana", connectCode: "HANA#1", country: "jp" },
+    { uid: "k", displayName: "Kenji", connectCode: "KENJ#2", country: "jp" },
+  ];
+  const names = () => ["Lucas", "Ness", "Hana", "Kenji", "Aki", "Zed"].filter((n) => screen.queryByText(n));
+  const openPicker = () => {
+    if (!screen.queryByTestId("online-search")) {
+      fireEvent.click(screen.getByTestId("online-search-toggle"));
+    }
+    fireEvent.click(screen.getByTestId("country-filter"));
+  };
+
+  it("opens the profile editor's country picker, and shows only the picked one's players", () => {
+    renderList(false, [], online);
+    openPicker();
+    // (Found by name, as in the editor.)
+    fireEvent.change(screen.getByLabelText("Search countries"), { target: { value: "japan" } });
+    expect(screen.queryByTestId("pick-country-se")).toBeNull();
+    fireEvent.click(screen.getByTestId("pick-country-jp"));
+    expect(names()).toEqual(["Hana", "Kenji"]);
+    // On top of the typed name.
+    fireEvent.change(screen.getByTestId("online-search"), { target: { value: "ken" } });
+    expect(names()).toEqual(["Kenji"]);
+    fireEvent.change(screen.getByTestId("online-search"), { target: { value: "lucas" } });
+    expect(screen.getByText('Nobody online matches "lucas, Japan".')).toBeTruthy();
+  });
+
+  it("lists everyone again after the dashed flag, or closing the search", () => {
+    renderList(false, [], online);
+    for (const undo of [
+      () => (openPicker(), fireEvent.click(screen.getByTestId("pick-no-country"))),
+      () => fireEvent.click(screen.getByTestId("online-search-toggle")),
+    ]) {
+      openPicker();
+      fireEvent.click(screen.getByTestId("pick-country-se"));
+      expect(names()).toEqual(["Lucas"]);
+      undo();
+      expect(names()).toEqual(["Lucas", "Ness", "Hana", "Kenji"]);
+    }
+  });
+
+  it("keeps the search open with no name typed while the flag or its picker has the focus", () => {
+    renderList(false, [], online);
+    fireEvent.click(screen.getByTestId("online-search-toggle"));
+    fireEvent.blur(screen.getByTestId("online-search"), { relatedTarget: screen.getByTestId("country-filter") });
+    openPicker();
+    fireEvent.blur(screen.getByTestId("online-search"), { relatedTarget: screen.getByTestId("pick-country-jp") });
+    fireEvent.click(screen.getByTestId("pick-country-jp"));
+    fireEvent.blur(screen.getByTestId("online-search"));
+    expect(screen.getByTestId("online-search")).toBeTruthy();
+    expect(names()).toEqual(["Hana", "Kenji"]);
+  });
+
+  it("filters the Friends tab too, offline friends with it", () => {
+    renderList(
+      false,
+      [
+        { uid: "a", displayName: "Lucas", connectCode: "LUCA#5", country: "se" },
+        { uid: "h", displayName: "Hana", connectCode: "HANA#1", country: "jp" },
+        { uid: "y", displayName: "Aki", connectCode: "AKI#7", country: "jp" },
+        { uid: "z", displayName: "Zed", connectCode: "ZED#9" },
+      ] as SocialState["friends"]["friends"],
+      online,
+    );
+    fireEvent.click(screen.getByRole("tab", { name: /friends/i }));
+    openPicker();
+    fireEvent.click(screen.getByTestId("pick-country-jp"));
+    expect(names()).toEqual(["Hana", "Aki"]);
+    // A friend's code the flag leaves out: no friend request is offered for it.
+    fireEvent.change(screen.getByTestId("online-search"), { target: { value: "zed#9" } });
+    expect(screen.getByTestId("friends-no-match")).toBeTruthy();
+    expect(screen.queryByTestId("friends-search-request")).toBeNull();
+  });
+});
+
 describe("OnlinePlayers on an admin account", () => {
   const offline = [
     { uid: "a", displayName: "Lucas", connectCode: "LUCA#5", banned: false },

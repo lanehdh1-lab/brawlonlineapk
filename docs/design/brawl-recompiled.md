@@ -2307,3 +2307,39 @@ On a fixed-rate 165 Hz screen, 60 frames are shown for 2 or 3 refreshes each (12
 | A start with everything saved | 3.0 s | 2.4-2.5 s |
 
 Also: the old file renamed and read, another GPU's old file left alone, a look that is on (Polygonal) built at the start, `mkw_spirv_cache_tests`. Not checked: Linux, an Intel or AMD GPU, changing Shading while the game runs. Not explained: #1257's 14:57 start took 26-40 ms a pipeline although it had read a 194 MiB file, against 7 ms the evening before with the same driver.
+
+## 104. A GPU that stopped answering froze the game for good on Vulkan (bug report #1245, 2027-01-01)
+
+**Report:** SCRB#807 (launcher 0.2.83, no description; the three freezes are on v0.7.41, Windows 11 26300, Ryzen 7 5800X, RX 9070 XT, AMD driver 26.12.1, Vulkan, exclusive fullscreen 120 Hz). The game froze on 12-30 at 15:42 (1263 frames into a match) and 17:36 (Ranked, in the bans after game 1), and on 12-31 at 15:11 (frame 890 of a match). Two of the three logs end on a 200 ms present. The third game stood frozen for 2.5 hours, and beside it the launcher's own GPU process hung for 85 to 100 s and died, six times. Windows logged no driver reset.
+
+**Cause:** the same in all three hang dumps. The presenter (`VULKAN_WaitAndAcquireSwapchainTexture`) and the frame worker (`retire_finished_work_without_present`) both wait in SDL's `VULKAN_WaitForFences`, inside `amdvlk64.dll`, and the game thread waits for the frame worker. `vkWaitForFences` had no time limit. §83 gave Direct3D 12 one and left Vulkan alone, expecting its driver to report `VK_ERROR_DEVICE_LOST`; this one reports nothing. Why the GPU or its driver stops finishing work on that PC is not known. The launcher's GPU process hanging too points at the PC's graphics as a whole. The ten other recent log zips from RX 9070 XT PCs on the same driver (several are one player's) have no such freeze, and nothing v0.7.41 changed in the drawing explains it.
+
+**Fix** (recomp, `AuroraSDL3Patches.cmake`, `gpu/gpu.cpp`, `aurora.cpp`, `gx_copy.cpp`, `gx_frame.cpp`):
+
+- The wait goes 100 ms at a time. After 100 of them (10 s, counted in waits, as in §83) SDL marks the GPU as stopped, and every later wait and submit fails at once.
+- The game then closes in order, with exit code 0x4c, for which the launcher has a message. It makes no new device: Vulkan can't take a stuck one away as Direct3D 12 can, and destroying it may wait for the same work.
+- Outside a match the game runs on until its save is written. It crashed there after any lost device that closes the game: the menu overlay drew with no ImGui frame begun. The overlay is left out now, and the game no longer waits 100 ms for a picture several times a frame.
+
+Test hook: `WIICOMPILED_TEST_VULKAN_HANG_AT_WAIT=N` makes every fence wait from the Nth on see a GPU that finishes nothing.
+
+**Checked** with the hook on an RTX 4070, vanilla Brawl, hanging at the first screen and at the title: the game gives up after 10 s, closes within 0.2 s of that with code 0x4c, and at the title writes both save files first. Without the hook it runs on. The patches apply to a fresh SDL 3.4.4, and a second pass changes nothing. Not checked: a real hang, an AMD GPU, a match. Recomp a3e5e50 on brawlonline/windows-build (after v0.7.43); takes the next EmissaryRecomp release.
+
+## 105. Pokémon Stadium 2's big screen flickered online (bug report #1256, 2027-01-01)
+
+**Report:** VS#546 (launcher 0.2.83, v0.7.42, Windows 11, GTX 970): the big screen on PS2 flickers, maybe because of an old graphics card. It is not the card. In their log's PS2 match 43% of the frames came after a rollback, and frame interpolation is off.
+
+**Cause:** while the big screen shows the fight, it draws the EFB copy the pass before it made. Since a8231d1 (2026-11-28) a rollback's last re-run is not drawn when nothing shows it, so it makes no copy either. The copy left is then the last presented frame's, drawn from the inputs the rollback has just corrected. After every such correction the screen shows the wrong pose or place for one frame. Dolphin draws the last re-run and has no such bug. Nor does the game with Interpolate or Predict on, where nothing extra is hidden.
+
+**Fix** (recomp, `lib/gx/gx.cpp`, `runtime/src/brawl_online_core.cpp`): aurora counts the draws that use a copy made 1 to 16 frames earlier (`aurora_carried_copy_samples`). While that count moves, and for 120 passes after, the last re-run is drawn again. It names no stage, so a mod's stage with such a screen is covered too. Brawl's name tags, drawn once and kept, don't count.
+
+**Checked** on an RTX 4070, Vulkan, with the sync test at distance 3, seeded, the same scripted inputs and deliberate mispredictions in each run. 400 frames of the game's own pictures in a row, against a run with `PPR_GPRB_RESIM_HIDE=0` (every re-run drawn):
+
+| | Frames where the big screen differs | At most | Rest of the picture |
+|---|---|---|---|
+| v0.7.42 | 86 | 3,782 px | the same |
+| With the fix | 2 | 251 px | the same |
+
+The two left are the big screen seen inside itself, which needs the re-run before the last one; the core hides that one in Dolphin too.
+
+Cost of a re-run frame, two runs each: on PS2 0.91 and 0.92 ms before, 1.09 and 1.14 ms now; on Battlefield 0.94 and 0.87 ms before, 0.82 and 0.85 ms now, so other stages keep what a8231d1 saved. (The fixed build also has v0.7.43's changes.)
+Not checked: a real match between two players with the fix, a GTX 970, other mods' PS2. Recomp a9ca54c on brawlonline/windows-build; takes the next EmissaryRecomp release.

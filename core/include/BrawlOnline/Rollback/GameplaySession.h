@@ -466,6 +466,10 @@ LinkRoundTrip GetLinkRoundTrip();
 // Another player has answered one of this session's pings: the link works both ways. No lock.
 bool PeerAnswered();
 
+// This player is on the results screen of the last game (their own setting, Config
+// ONLINE_RESULTS_SCREEN): told to the other players with the session's state between games.
+void SetLocalResults(bool on);
+
 // A player's cursor on an online stage select (the game's LOCAL ownCursor, PPOM v10; Sarah's
 // board, 2026-10-29: the players see each other's cursors where several are on it at once: a room
 // where anyone picks, Ranked's strikes). x, y in 1/64 units of the stage select; page: P+'s page.
@@ -529,6 +533,8 @@ struct Lobby
   // The other players' stage select cursors, by in-game port (this player's own and anyone not
   // heard from lately: not `on`). None in a match.
   std::array<SssCursor, MAX_LOBBY_PLAYERS> sss_cursors{};
+  // The other players still on the last game's results screen (SetLocalResults there), ports as bits.
+  u8 results_ports = 0;
   // A 2v2 session (ConnectOptions::twos_splits): between games, the seconds left to ready up for
   // the next game (0: none running), and the ports (bits) locked in for it, this player's included.
   bool twos = false;
@@ -745,8 +751,9 @@ struct PlaybackMark
 };
 void SetPlaybackMarks(std::vector<PlaybackMark> marks);
 // The overlay's clip mode (Clip): playing pauses each time it reaches frame `end` as at a clip's
-// end, also after a seek back to before it (-1: none).
-void SetPlaybackStop(s64 end);
+// end, also after a seek back to before it (-1: none). `start`: the clip's first frame: Play, held
+// at the game's end, plays the clip again from there instead of leaving the game (-1: it leaves).
+void SetPlaybackStop(s64 end, s64 start = -1);
 // Ends a playback (its match ends at the next loop top, and the game then leaves it).
 void StopPlayback();
 // A stopped playback's game is still in its match: the next replay arms once this is false
@@ -771,6 +778,8 @@ struct PlaybackView
   std::array<std::string, MAX_LOBBY_PLAYERS> skins{};  // the recorded setup's LobbyPlayer::skin
   u32 song = 0;                // the song the recording player heard (SETP "song"), 0 unknown, or a
                                // game being watched, which has the watcher's own music
+  bool offline = false;        // an offline game's replay
+  u64 stage_clock = 0;         // ... and the time its stage was told (ppom.h Skins.stageTime)
 };
 PlaybackView GetPlaybackView();
 // For the harness and the launcher: phase, frame, last frame, desync, error.

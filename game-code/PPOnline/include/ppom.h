@@ -129,9 +129,13 @@ namespace PPOM {
         CODE_NO_SCREEN_SHAKE = 1 << 0,      // [Online] DisableScreenShake, screen_shake.cpp
         CODE_RED_FLASH_L_CANCEL = 1 << 1,   // [Online] RedFlashLCancel, red_flash.cpp
         CODE_HOLD_TO_PAUSE = 1 << 2,        // [Online] HoldToPause: this player pauses (Unranked: shows the quit hint) on START held 50 frames
+        CODE_RESULTS_SCREEN = 1 << 3,       // [Online] ResultsScreen: Brawl's results screen after this player's online matches (online_match.cpp showResults)
     };
 
-    enum Mode { MODE_RANKED = 0, MODE_UNRANKED = 1, MODE_DIRECT = 2, MODE_TEAMS = 3, MODE_TWOS = 5, MODE_PAIR = 6 };
+    enum Mode { MODE_RANKED = 0, MODE_UNRANKED = 1, MODE_DIRECT = 2, MODE_TEAMS = 3, MODE_TWOS = 5, MODE_PAIR = 6,
+                // A replay of an offline match: the match is set up from SESSION and then plays as offline, with
+                // nothing of an online match in it (online_match.cpp setupMatch).
+                MODE_OFFLINE = 7 };
 
     // mmState values = Slippi's ProcessState (SlippiMatchmaking.h).
     enum MmState {
@@ -644,7 +648,12 @@ namespace PPOM {
         // Dolphin (still v15, this was padding), every frame: 1 = `aspect` is Options > Screen >
         // Standard's picture. A match is then drawn as Brawl's own 4:3 looks (local_aspect.cpp).
         u8 standard;
-        u8 _pad15[2];
+        // Both still v15 (they were padding), the results screen after an online match (docs/game-code.md,
+        // Results screen). Game: 1 from the match's end until the CSS is back, while this player is on it
+        // (CODE_RESULTS_SCREEN); Dolphin tells the others. Dolphin, every frame: the other players
+        // (bits: in-game ports, a room's slots) who are on theirs; the CSS says so.
+        u8 results;
+        u8 resultsPorts;
     };                    // 0x1A4
 
 
@@ -882,7 +891,8 @@ namespace PPOM {
         // reserved before, 0 from a core without it, from a server that leaves it on, and when a player
         // of the match has an older build.
         u8 noMaxAura;     // +0x2A
-        u8 _reserved[0x15];
+        u8 standardCamera;   // +0x2B, MODE_OFFLINE: the match was framed for a 4:3 screen
+        u8 _reserved[0x14];
     };                    // 0x40
 
     struct Session {
@@ -1077,6 +1087,8 @@ namespace PPOM {
     // port online. Without it the port shows the stock slot here too.
     const u8 SKIN_SHOWN_ONLINE = 1;
     const u32 SKIN_PICS_OWN = 0x80000000;   // picsWant: this | kind << 8 | the skin's CSS slot
+    const u8 ROOM_CPU_RANDOM = 0xFF;   // Skins.roomCpuKind: drawn anew for each room
+    const u8 ROOM_CPU_SAME = 0xFE;     // the player's own character
     struct SkinSlot {
         u8 kind;          // gmCharacterKind
         u8 slot;          // this machine's CSS slot of it (the costume number the CSS shows)
@@ -1102,7 +1114,13 @@ namespace PPOM {
         u8 _pad;
         u32 songPicked;       // +0x18 game: the song last drawn from a tracklist, by what it is in any
                               // list: a card song's file name, hashed (bit 31), else its id; 0 none
-        u32 _reserved2;       // +0x1C
+        // (These were reserved: 0, the Sandbag, from a Dolphin before them.) +0x1C Dolphin, on the menus:
+        // who is in this player's waiting room (Settings > Game > Waiting Room; training_room.cpp): 0
+        // the Sandbag, else 1 + a CPU's level, 0 (it stands still) to 9; and its gmCharacterKind, or
+        // ROOM_CPU_*.
+        u8 roomCpu;
+        u8 roomCpuKind;       // +0x1D
+        u8 _reserved2[2];
         SkinSlot map[SKIN_MAP];   // +0x20
         // Pictures (skins.cpp):
         u32 picsBase;         // +0x220 game: its four 64 KB picture buffers (port p's at + p * 64 KB), 0 none
@@ -1110,7 +1128,11 @@ namespace PPOM {
                                          // (SKIN_PICS_OWN | kind << 8 | its slot), 0 none
         u32 picsHave[SESSION_PLAYERS];   // +0x234 Dolphin: the key whose pictures file is in that
                                          // port's buffer, 0 none
-    };                        // 0x244
+        // The stage's clock (stage_clock.cpp). A plugin with these plays offline matches' replays.
+        u32 stageTimeWanted[2];   // +0x244 Dolphin: the time (OSGetTime, 64 bits) an offline replay's stage
+                                  // is told, 0 none
+        u32 stageTime[2];         // +0x24C game: the time an offline match's stage was told, 0 never asked
+    };                        // 0x254
 
     // Offsets are from the header's own address.
     struct Header {

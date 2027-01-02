@@ -19,6 +19,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <set>
@@ -71,6 +72,7 @@
 #include "Core/Rollback/InputTrace.h"
 #include "BrawlOnline/Rollback/InputEquivalence.h"
 #include "BrawlOnline/Rollback/LoopWatch.h"
+#include "BrawlOnline/Rollback/OfflineMatch.h"
 #include "BrawlOnline/Rollback/PeerData.h"
 #include "Core/Rollback/PresentStats.h"
 #include "Core/Rollback/ReplayKeyframes.h"
@@ -221,6 +223,13 @@ struct RecoveryList
   std::vector<u32> crcs;  // 0: no record of that frame
 };
 
+// An IPv4 socket of the session: its handle is needed for the voice mark and the network picked.
+class MarkableUdpSocket : public sf::UdpSocket
+{
+public:
+  using sf::Socket::getNativeHandle;
+};
+
 // One other player of the session, by in-game port (State::peers). Everything here that came
 // from the network was checked on receipt (HandleControl, PeerData.h).
 struct PeerView
@@ -244,6 +253,18 @@ struct PeerView
   Clock::time_point rx4{}, rx6{}, path_note_at{}, good4_since{};
   bool hears4 = false, hears6 = false;
   u32 path_switches = 0;
+  // A spare port (UpdateSpare). Ours for this player: its port (0: none open), when it was opened,
+  // when we last asked the player to send there, whether its packets come there (ours leave from
+  // there then), and how many were opened. And the player's own: the port it asked us to send to
+  // (0: none), since when, whether its packets from us come there (nothing goes to `port` then),
+  // and the last one that did not work.
+  u16 spare_port = 0;
+  Clock::time_point spare_since{}, spare_asked{};
+  bool on_spare = false;
+  u32 spares = 0;
+  u16 moved_port = 0, moved_failed = 0;
+  Clock::time_point moved_since{};
+  bool moved = false;
   // It left the session (a "leave" message, silence, or GekkoNet dropped it). In a match of 3-4
   // players the others play on (it is gone from the agreed frame on); otherwise the session ends.
   bool left = false;
@@ -261,6 +282,7 @@ struct PeerView
   // Its cursor on an online stage select (its state's "sc"; off without one), and when heard.
   SssCursor sss_cursor;
   Clock::time_point sss_cursor_at{};
+  bool results = false;  // it is on its results screen (its state's "rs")
   MatchSetup setup;  // the host's setup (joiner)
   std::optional<RecoveryList> recovery;  // its checksums after a desync (the state's "dsr")
   u8 last_winner = 0xFF;
@@ -412,6 +434,9 @@ struct State
   std::unique_ptr<sf::UdpSocket> socket;
   // IPv6 beside it (ConnectOptions::local_ip6), if this match has IPv6.
   std::unique_ptr<UdpSocket6> socket6;
+  // The spare ports, by player (PeerView::spare_port, UpdateSpare). Bound and closed by the
+  // network thread, under the mutex.
+  std::array<MarkableUdpSocket, MAX_LOBBY_PLAYERS> spare;
   // The IPv4 socket's voice mark (UdpSocket6 marks itself) and Windows' Wi-Fi media streaming
   // mode, from Connect to CloseNetwork (Online/MatchQoS.h).
   std::optional<Online::MatchQoS::Marking> qos4;
@@ -525,6 +550,7 @@ struct State
   std::array<u8, MAX_LOBBY_PLAYERS> session_wins{};
   // This player's cursor on an online stage select (the game's, SetLocalSssCursor).
   SssCursor local_sss_cursor;
+  bool local_results = false;  // SetLocalResults
   // Ports (bits) that pick the next game's stage (GameSetup::DecideOutcome; a 1v1: the loser,
   // both after a draw), and why the next game cannot be set up (GameSetup::SetupError).
   u8 last_pickers = 0;
@@ -1049,6 +1075,7 @@ struct State
     std::array<u16, MAX_LOBBY_PLAYERS> holds{};  // the countdown's buttons (SETP "holds")
     std::array<std::string, MAX_LOBBY_PLAYERS> skins{};  // the players' skins (the setup's "sk")
     u32 song = 0;                // the song of the player who recorded it (SETP "song"), 0 unknown
+    std::optional<OfflineMatch::Setup> offline;  // an offline game's own match setup (SETP "offline")
     // The countdown's live buttons per port from game frame cd_from on (SETP "cd"; none: off).
     u32 cd_from = 0;
     std::vector<std::array<u16, MAX_LOBBY_PLAYERS>> cd;
@@ -1112,6 +1139,7 @@ struct State
     bool clip_armed = false;
     // The overlay's clip mode (SetPlaybackStop): its end, set by any seek to before it (-1: none).
     s64 stop_end = -1;
+    s64 stop_start = -1;  // the clip's first frame (-1: not told)
     bool stop_armed = false;
     bool clip_ff = false;
     // A replay's long seek forward (past the frames played, so no keyframe near it): its
@@ -1192,6 +1220,39 @@ void NoteGekkoPoll()
 
 // LinkHealth (GetLinkHealth): written on the CPU thread, read by the spectate uploader.
 std::atomic<bool> s_health_running{false};
+// An offline match being recorded (OfflineLoopTop). Apart from State: to everything else no session
+// runs, and the match plays as it does without a recording. Under s.mutex.
+enum class OfflinePhase
+{
+  Idle,       // no match
+  Seeded,     // the match loads, its RNGs seeded
+  Countdown,  // its first frames, up to the recording's first
+  Running,    // recorded
+  Over,       // ended, or not one to record: until the game leaves the match
+};
+struct OfflineRun
+{
+  std::atomic<OfflinePhase> phase{OfflinePhase::Idle};
+  bool special = false;  // Special Versus (sqSpMelee)
+  u32 seed = 0;
+  std::vector<u8> init;
+  std::optional<u8> marks;
+  std::vector<u8> setup_key;
+  SyncBlock sync;
+  std::vector<std::vector<std::string>> tasks;
+  OfflineMatch::Setup setup;
+  u32 ports = 0;  // every fighter's, and the players' among them
+  u32 humans = 0;
+  u32 row_frame = 0;  // the game frame of the countdown's last row
+  s64 next = 0;       // the frame that runs next
+  s64 game_set_frame = -1;
+  bool game_set_quit = false;
+  // A sudden death, as RunFrame follows one.
+  s64 tie_frame = -1, clear_frame = -1;
+  int sd_stage = 0;
+};
+OfflineRun s_off;
+
 // A 2v2 party's pair room's match was set up and the game may still be in its scene
 // (ConnectOptions::pair_room): set by its match start, cleared once the game is out of the match
 // scene. A session connecting meanwhile waits for that (await_scene_exit).
@@ -2123,8 +2184,11 @@ int SlotOf(const sf::IpAddress& from, u16 from_port)
 {
   int found = -1;
   ForEachPeer([&](int slot, const PeerView& p) {
-    if (p.confirmed && p.ip && *p.ip == from && p.port == from_port)
+    if (p.confirmed && p.ip && *p.ip == from &&
+        (p.port == from_port || (p.moved_port != 0 && p.moved_port == from_port)))
+    {
       found = slot;
+    }
     if (p.ip6 && *p.ip6 == from && p.port6 == from_port)
       found = slot;
   });
@@ -2157,6 +2221,23 @@ bool TestIpv4Dropped()
     exists = File::Exists(file);
   }
   return exists.load();
+}
+
+// Tests: PPR_GPRB_TEST_DROP_IN4_FILE=<path>: while that file exists, nothing that comes to the
+// session's IPv4 port is taken, and what it sends still goes out (UpdateSpare). Network thread.
+bool TestIn4Dropped()
+{
+  static const char* file = std::getenv("PPR_GPRB_TEST_DROP_IN4_FILE");
+  if (!file)
+    return false;
+  static Clock::time_point checked{};
+  static bool exists = false;
+  if (const auto now = Clock::now(); now - checked >= std::chrono::milliseconds(100))
+  {
+    checked = now;
+    exists = File::Exists(file);
+  }
+  return exists;
 }
 
 // Tests: PPR_GPRB_TEST_BLOCK_PORTS=<in-game ports 1-4, e.g. "4" or "2,4">: nothing the session
@@ -2221,6 +2302,26 @@ sf::Socket::Status SendTo(const void* data, std::size_t size, const sf::IpAddres
   return s.socket->send(data, size, to, port);
 }
 
+// A datagram to player `slot` over IPv4 (under s.mutex): from our spare port once its packets come
+// there, to the port it asked for, and to its first one too until it says ours come (UpdateSpare).
+sf::Socket::Status SendTo4(int slot, const void* data, std::size_t size)
+{
+  const PeerView& p = s.peers[slot];
+  const auto send = [&](u16 port) {
+    if (!p.on_spare || p.spare_port == 0)
+      return SendTo(data, size, *p.ip, port);
+    if (TestPortBlocked(*p.ip, port) || TestIpv4Dropped())
+      return sf::Socket::Status::Done;
+    return s.spare[slot].send(data, size, *p.ip, port);
+  };
+  if (p.moved_port == 0)
+    return send(p.port);
+  const sf::Socket::Status st = send(p.moved_port);
+  if (!p.moved)
+    (void)send(p.port);
+  return st;
+}
+
 // Datagrams sent to each player (GekkoNet's 'G' and 'B', the rest), those the socket did not
 // take, and the last such status (sf::Socket::Status): a long wait logs them (LogPeerWait). Any
 // thread sends.
@@ -2235,12 +2336,13 @@ void SendRaw(int slot, const std::vector<u8>& data)
 {
   if (!s.socket || slot < 0 || slot >= MAX_LOBBY_PLAYERS)
     return;
+  std::lock_guard<std::recursive_timed_mutex> lk(s.mutex);
   const PeerView& p = s.peers[slot];
   const bool six = p.via6 && p.ip6 && s.socket6;
   if (!p.expected || (!six && (!p.ip || p.port == 0)))
     return;
   const sf::Socket::Status st = six ? s.socket6->Send(data.data(), data.size(), *p.ip6, p.port6) :
-                                      SendTo(data.data(), data.size(), *p.ip, p.port);
+                                      SendTo4(slot, data.data(), data.size());
   TxCounts& tx = s_tx[slot];
   ++(!data.empty() && (data[0] == 'G' || data[0] == 'B') ? tx.gekko : tx.other);
   if (st != sf::Socket::Status::Done)
@@ -2257,7 +2359,7 @@ void UpdateSuggestPeers()
   std::vector<Suggest::Peer> to;
   ForEachPeer([&](int, const PeerView& p) {
     if (p.suggestions && !p.left && p.expected && p.ip && p.port != 0)
-      to.push_back({*p.ip, p.port});
+      to.push_back({*p.ip, p.moved_port != 0 ? p.moved_port : p.port});
   });
   Suggest::SetPeers(std::move(to));
 }
@@ -3475,6 +3577,8 @@ void SendState(bool tick = false)
     o["behind"] = picojson::value(s.behind);
     if (!s_local_extra.empty())
       o["x"] = picojson::value(s_local_extra);
+    if (s.local_results && !InMatchPhase())
+      o["rs"] = picojson::value(true);
     // The stage select's cursor (20 a second with the tick), for the others to draw.
     if (s.local_sss_cursor.on && !InMatchPhase())
     {
@@ -4161,6 +4265,10 @@ void HandleControl(std::string_view text, const sf::IpAddress& from, u16 from_po
   }
   if (const auto* x = get("lock"); x && x->is<picojson::object>())
     p.lock = LockFromJson(x->get<picojson::object>());
+  {
+    const auto* x = get("rs");
+    p.results = x && x->is<bool>() && x->get<bool>();
+  }
   // Its stage select cursor: a page and position the stage select can have, else none.
   if (const auto c = PeerData::ParseSssCursor(get("sc"), SSS_PAGES, SSS_CURSOR_RANGE))
   {
@@ -4390,6 +4498,152 @@ void UpdatePaths(Clock::time_point now)
   });
 }
 
+// ---- A spare port -------------------------------------------------------------------------------
+// A router can stop passing what comes to the game's port in the middle of a match while what the
+// game sends still goes out (bug reports #1215 and #1244: 10-24 s into a match, the server and the
+// next match fine; in two weeks of speed reports a third of the matches that ended in 7 s of
+// silence were silent one way only). The router's entry for the port is what broke, so a new port
+// works. A player not heard from for SPARE_QUIET is asked, over the way that still works, to send
+// to another port of ours: an 'N' message with its number, every SPARE_ASK_EVERY, from our port,
+// and from the new one, which opens our router for the player. The player sends to both ports
+// until our 'N' says its packets come on the new one, and to that alone from then on; ours leave
+// from there too. Both keep their address, and only an address that is the player's already can
+// ask, so nobody else can move a match.
+// A new port that brings nothing within SPARE_TRY (a router that changes ports, both ways dead, an
+// older build, which ignores 'N') is given up, and both are as before. The player is gone after
+// GekkoNet's 7.2 s as ever, so a second port is tried at most.
+constexpr u8 SPARE_DATAGRAM = 'N';
+constexpr std::size_t SPARE_SIZE = 4;  // 'N', the port (big endian), 1: yours come there
+constexpr auto SPARE_QUIET = std::chrono::milliseconds(1000);
+constexpr auto SPARE_ASK_EVERY = std::chrono::milliseconds(100);
+constexpr auto SPARE_KEEP_EVERY = std::chrono::milliseconds(1000);  // once its packets come there
+constexpr auto SPARE_TRY = std::chrono::milliseconds(3000);
+constexpr u32 SPARES_MAX = 20;  // a session
+
+void CloseSpare(int slot, sf::SocketSelector& selector)
+{
+  PeerView& p = s.peers[slot];
+  if (p.spare_port == 0)
+    return;
+  selector.remove(s.spare[slot]);
+  s.spare[slot].unbind();
+  p.spare_port = 0;
+  p.on_spare = false;
+}
+
+// 'N' from our port and the spare one.
+void AskForSpare(int slot, Clock::time_point now)
+{
+  PeerView& p = s.peers[slot];
+  p.spare_asked = now;
+  const u8 ask[SPARE_SIZE] = {SPARE_DATAGRAM, static_cast<u8>(p.spare_port >> 8),
+                              static_cast<u8>(p.spare_port & 0xFF),
+                              static_cast<u8>(p.on_spare ? 1 : 0)};
+  const u16 to = p.moved_port != 0 ? p.moved_port : p.port;
+  (void)SendTo(ask, sizeof(ask), *p.ip, to);
+  if (!TestPortBlocked(*p.ip, to) && !TestIpv4Dropped())
+    (void)s.spare[slot].send(ask, sizeof(ask), *p.ip, to);
+}
+
+// Network thread, under s.mutex.
+void UpdateSpare(Clock::time_point now, sf::SocketSelector& selector)
+{
+  if (s.peer_left || s.phase == Phase::Ended || s.phase == Phase::Error)
+    return;  // the session is over: nothing to save
+  ForEachPeer([&](int slot, PeerView& p) {
+    if (p.left)
+    {
+      CloseSpare(slot, selector);
+      return;
+    }
+    if (!p.seen || !p.confirmed || !p.ip || p.port == 0 || p.via6)
+      return;
+    if (p.moved_port != 0 && !p.moved && now - p.moved_since >= SPARE_TRY)
+    {
+      INFO_LOG_FMT(BRAWLBACK, "gprb: P{} does not hear us on its port {}; only its first one again",
+                   slot + 1, p.moved_port);
+      p.moved_failed = p.moved_port;
+      p.moved_port = 0;
+      UpdateSuggestPeers();
+    }
+    const bool quiet = now - p.last_packet >= SPARE_QUIET;
+    if (p.spare_port != 0 && !p.on_spare && now - p.spare_since >= SPARE_TRY)
+    {
+      INFO_LOG_FMT(BRAWLBACK, "gprb: nothing from P{} on our port {}: closed", slot + 1,
+                   p.spare_port);
+      CloseSpare(slot, selector);
+    }
+    // The spare port went quiet as the first one did: another.
+    if (p.on_spare && quiet)
+      CloseSpare(slot, selector);
+    if (p.spare_port == 0)
+    {
+      if (!quiet || p.spares >= SPARES_MAX)
+        return;
+      MarkableUdpSocket& sock = s.spare[slot];
+      sock.setBlocking(false);
+      ++p.spares;
+      if (sock.bind(sf::Socket::AnyPort) != sf::Socket::Status::Done)
+        return;
+      if (s.net_opts.adapter)
+      {
+        (void)Common::NetworkAdapter::SendFrom(
+            static_cast<Common::NetworkAdapter::NativeSocket>(sock.getNativeHandle()),
+            *s.net_opts.adapter);
+      }
+      selector.add(sock);
+      p.spare_port = sock.getLocalPort();
+      p.spare_since = now;
+      WARN_LOG_FMT(BRAWLBACK, "gprb: nothing from P{} for {} ms: asking it to send to our port {}",
+                   slot + 1,
+                   std::chrono::duration_cast<std::chrono::milliseconds>(now - p.last_packet).count(),
+                   p.spare_port);
+      AskForSpare(slot, now);
+      return;
+    }
+    if (now - p.spare_asked >= (p.on_spare && now - p.spare_since >= SPARE_TRY ? SPARE_KEEP_EVERY :
+                                                                                 SPARE_ASK_EVERY))
+      AskForSpare(slot, now);
+  });
+}
+
+// A datagram of player `slot` came to our spare port (network thread, under s.mutex).
+void OnSparePacket(int slot, Clock::time_point now)
+{
+  PeerView& p = s.peers[slot];
+  if (p.on_spare)
+    return;
+  p.on_spare = true;
+  INFO_LOG_FMT(BRAWLBACK, "gprb: P{}'s packets come on our port {}, {} ms after it was opened",
+               slot + 1, p.spare_port,
+               std::chrono::duration_cast<std::chrono::milliseconds>(now - p.spare_since).count());
+  AskForSpare(slot, now);
+}
+
+// Player `slot` asks for its packets on another port of its own (under s.mutex).
+void OnSpareAsked(int slot, const u8* data)
+{
+  PeerView& p = s.peers[slot];
+  const u16 port = static_cast<u16>((data[1] << 8) | data[2]);
+  if (port < 1024 || port == p.port || port == p.moved_failed)
+    return;
+  if (port != p.moved_port)
+  {
+    WARN_LOG_FMT(BRAWLBACK, "gprb: P{} does not hear us on its port {}: our packets go to its port "
+                            "{} too",
+                 slot + 1, p.moved_port != 0 ? p.moved_port : p.port, port);
+    p.moved_port = port;
+    p.moved = false;
+    p.moved_since = Clock::now();
+    UpdateSuggestPeers();
+  }
+  if ((data[3] & 1) && !p.moved)
+  {
+    p.moved = true;
+    INFO_LOG_FMT(BRAWLBACK, "gprb: P{} hears us on its port {}", slot + 1, port);
+  }
+}
+
 // ---- The loop watch -----------------------------------------------------------------------------
 // A network session whose frames stop coming. EmissaryRecomp against Dolphin, 2026-11-18: after the
 // start barrier the recomp ran one frame in 10.3 s, its GekkoNet sent nothing (the peer dropped it
@@ -4596,28 +4850,43 @@ void NetThread()
     WatchLoop();
     if (selector.wait(sf::milliseconds(5)))
     {
-      // IPv4's datagrams, then IPv6's (Rollback/UdpSocket6.h).
+      // IPv4's datagrams, then IPv6's (Rollback/UdpSocket6.h), then the spare ports' (UpdateSpare;
+      // only this thread opens and closes them).
       bool six = false;
+      int spare = -1;
+      const auto next_spare = [&spare] {
+        for (++spare; spare < MAX_LOBBY_PLAYERS; ++spare)
+        {
+          if (s.peers[spare].spare_port != 0)
+            return true;
+        }
+        return false;
+      };
       while (true)
       {
         std::size_t received = 0;
         std::optional<sf::IpAddress> from;
         unsigned short from_port = 0;
-        if ((six ? s.socket6->Receive(buf.data(), buf.size(), received, from, from_port) :
+        if ((spare >= 0 ?
+                 s.spare[spare].receive(buf.data(), buf.size(), received, from, from_port) :
+             six ? s.socket6->Receive(buf.data(), buf.size(), received, from, from_port) :
                    s.socket->receive(buf.data(), buf.size(), received, from, from_port)) !=
                 sf::Socket::Status::Done ||
             !from)
         {
-          if (!six && s.socket6)
+          if (!six && spare < 0 && s.socket6)
           {
             six = true;
             continue;
           }
+          six = false;
+          if (next_spare())
+            continue;
           break;
         }
         if (received == 0)
           continue;
-        if (!six && TestIpv4Dropped())
+        if (!six && (TestIpv4Dropped() || (spare < 0 && TestIn4Dropped())))
           continue;
         // Only control packets may come from an address that is not a peer's yet
         // (HandleControl decides); everything else must come from a peer.
@@ -4632,6 +4901,8 @@ void NetThread()
             PeerView& from_peer = s.peers[slot];
             from_peer.last_packet = Clock::now();
             (six ? from_peer.rx6 : from_peer.rx4) = from_peer.last_packet;
+            if (spare == slot)
+              OnSparePacket(slot, from_peer.last_packet);
             ++(buf[0] == 'G' || buf[0] == 'B' ? from_peer.rx_gekko : from_peer.rx_other);
             if (buf[0] == 'F')
               ++from_peer.rx_pieces;
@@ -4703,7 +4974,16 @@ void NetThread()
         {
           // ping: answer with the same payload
           buf[0] = 'Q';
-          (void)SendTo(buf.data(), received, *from, from_port);
+          std::lock_guard<std::recursive_timed_mutex> lk(s.mutex);
+          if (six)
+            (void)SendTo(buf.data(), received, *from, from_port);
+          else
+            (void)SendTo4(slot, buf.data(), received);
+        }
+        else if (buf[0] == SPARE_DATAGRAM && received == SPARE_SIZE && known)
+        {
+          std::lock_guard<std::recursive_timed_mutex> lk(s.mutex);
+          OnSpareAsked(slot, buf.data());
         }
         else if (buf[0] == 'K' && received == 2 && known)
         {
@@ -4801,6 +5081,7 @@ void NetThread()
         }
       });
       CheckMarking(now);
+      UpdateSpare(now, selector);
       // A player never heard from at all: its own connect to another player failed, so it never
       // started a session. Everyone gives up (the leave below tells the others at once) rather
       // than waiting on the CSS for good.
@@ -4925,6 +5206,13 @@ void CloseNetwork()
       s.socket->unbind();
     s.socket.reset();
     s.socket6.reset();
+    for (MarkableUdpSocket& sock : s.spare)
+      sock.unbind();
+    for (PeerView& p : s.peers)
+    {
+      p.spare_port = 0;
+      p.on_spare = false;
+    }
   }
   std::lock_guard lk(s.gekko_rx_mutex);
   s.gekko_rx.clear();
@@ -6344,6 +6632,8 @@ bool ItemMarksDiffer(s64 frame)
   return true;
 }
 
+s64 PlaybackLast();
+
 void PerformQueuedSave(Core::System& system)
 {
   if (!s.queued_save.pending)
@@ -6363,9 +6653,12 @@ void PerformQueuedSave(Core::System& system)
         f - file.first_frame < static_cast<s64>(file.checksums.size()) &&
         (s.pb.final_frame < 0 || f <= s.pb.final_frame) && (f + 1) % s.pb.sums_every == 0)
     {
-      ++s.pb.frames_checked;
       const u32 want = file.checksums[static_cast<size_t>(f - file.first_frame)];
-      if (want != crc && s.pb.desync_frame < 0 && !ItemMarksDiffer(f))
+      // (An offline game on a Wii runs several frames in one go when it is late: no checksum of those before the last.)
+      const bool none = want == 0 && s.pb.sums_every > 1 && s.pb.offline;
+      if (!none)
+        ++s.pb.frames_checked;
+      if (!none && want != crc && s.pb.desync_frame < 0 && !ItemMarksDiffer(f))
       {
         s.pb.desync_frame = f;
         std::string parts;
@@ -6392,6 +6685,11 @@ void PerformQueuedSave(Core::System& system)
                         OSD::Duration::VERY_LONG, OSD::Color::YELLOW);
       }
     }
+    // A spectated game: its fighter memory, which the stream leaves out (Replay::WatchFighters).
+    if (s.pb.live && s.pb.desync_frame >= 0)
+      Replay::EndWatchedFighters(-1);
+    else if (s.pb.live && !s.pb.marks_restart && f <= PlaybackLast())
+      Replay::OnWatchedFrame(system, f, file.first_frame, s.pb.ports);
     return;
   }
   if (NeedsSnapshot(s.queued_save.frame))
@@ -9029,6 +9327,16 @@ CountdownWaitResult CountdownWait(Core::System& system, u32 frame)
 PadSlots CountdownSlots(u32 frame = 0)
 {
   PadSlots slots{};
+  // An offline game's countdown took the players' whole pads, which its file has.
+  if (s.mode == Mode::Playback && s.pb.offline && !s.pb.offline->countdown.empty())
+  {
+    const auto& rows = s.pb.offline->countdown;
+    const u32 row = frame > OfflineMatch::COUNTDOWN_FROM ? frame - OfflineMatch::COUNTDOWN_FROM : 0;
+    slots = rows[std::min<size_t>(row, rows.size() - 1)];
+    for (u32 port = 0; port < 4; ++port)
+      PeerData::SanitizePad(slots.data() + port * INPUT_SIZE);
+    return slots;
+  }
   const u32 ports = s.mode == Mode::SyncTest ? s.st_opts.ports : s.match_ports ? s.match_ports : 0x3u;
   for (u32 port = 0; port < 4; ++port)
   {
@@ -9843,6 +10151,7 @@ void RestartWithItemMarks(Core::System& system)
 {
   auto& pb = s.pb;
   pb.marks_restart = false;
+  Replay::RestartWatchedFighters();
   const s64 first = pb.file->first_frame;
   const s64 target = std::max({first + static_cast<s64>(pb.next) - 1, pb.ff_until, pb.seek_to});
   const bool clip_armed = pb.clip_armed, stop_armed = pb.stop_armed;
@@ -9938,6 +10247,8 @@ PlaybackStep PlaybackLoopTopControls(Core::System& system)
       continue;
     if (pb.live)
       LiveLoopTop(f);
+    if (pb.live && f > last && PlaybackComplete())
+      Replay::EndWatchedFighters(pb.cut ? -1 : last);
     // Muted while the spectator's first catch-up runs (the user, 2026-10-14), and through the
     // fast-forward of a seek or jump made during it (a click on the bar stops the catch-up: bug
     // report #103, the skipped frames' sound effects played in bursts), until normal play.
@@ -10414,7 +10725,8 @@ bool RunFrame(const Core::CPUThreadGuard& guard)
       // the game is told one is ranked first, so it ends the match without a sudden death (it
       // reads that about 2 s after the game set). A function of this frame's state, so every
       // machine, re-run, replay and spectator does the same. Only an exact tie plays it.
-      if (tie && StockTimeOut(g))
+      // (Not an offline game, which goes by the game's own rules alone.)
+      if (tie && StockTimeOut(g) && !(s.mode == Mode::Playback && s.pb.offline))
       {
         const GameResult decided = ReadGameResult(system);
         const auto at = RankedFirstAddr(g);
@@ -10778,12 +11090,6 @@ std::optional<std::string> ArmSyncTest(const SyncTestOptions& options)
 }
 
 // SFML keeps a socket's handle protected; the match's IPv4 socket is marked by it.
-class MarkableUdpSocket : public sf::UdpSocket
-{
-public:
-  using sf::Socket::getNativeHandle;
-};
-
 std::optional<std::string> Connect(const ConnectOptions& options)
 {
   std::lock_guard<std::recursive_timed_mutex> lk(s.mutex);
@@ -11147,6 +11453,12 @@ void SetLocalSssCursor(const SssCursor& cursor)
   s.local_sss_cursor = cursor;
 }
 
+void SetLocalResults(bool on)
+{
+  std::lock_guard<std::recursive_timed_mutex> lk(s.mutex);
+  s.local_results = on;
+}
+
 void SetLocalExtra(const picojson::object& extra)
 {
   std::lock_guard<std::recursive_timed_mutex> lk(s.mutex);
@@ -11266,6 +11578,8 @@ Lobby GetLobby()
   {
     const auto now = Clock::now();
     ForEachPeer([&](int slot, const PeerView& p) {
+      if (!p.left && p.results && slot < MAX_LOBBY_PLAYERS)
+        l.results_ports |= static_cast<u8>(1u << slot);
       if (!p.left && p.sss_cursor.on && now - p.sss_cursor_at < std::chrono::seconds(1))
         l.sss_cursors[slot] = p.sss_cursor;
     });
@@ -11432,8 +11746,9 @@ std::optional<std::string> ArmPlayback(std::shared_ptr<const Replay::File> file,
                           mode == "room"     ? "Room" :
                           mode == "teams"    ? "Teams" :
                           mode == "twos"     ? "2v2" :
+                          mode == "offline"  ? "Offline" :
                                                "Replay";
-      pb.title = g && *g ? fmt::format("{} - Game {}", label, *g) : std::string(label);
+      pb.title = g && *g && mode != "offline" ? fmt::format("{} - Game {}", label, *g) : std::string(label);
     }
   }
   const auto sim = pb.preview ? std::optional<u64>(Replay::SIM_VERSION) : PeerData::JsonUInt(get("sim"), 0xFFFFFFFF);
@@ -11449,8 +11764,15 @@ std::optional<std::string> ArmPlayback(std::shared_ptr<const Replay::File> file,
   const auto seed = PeerData::JsonUInt(get("seed"), 0xFFFFFFFF);
   const auto ports = PeerData::JsonUInt(get("ports"), 0xF);
   const auto local = PeerData::JsonUInt(get("local_slot"), MAX_LOBBY_PLAYERS - 1);
-  if (!start || *start < 60 || !index || !seed || !ports || std::popcount(*ports) < 2 || !local ||
-      !((*ports >> *local) & 1))
+  // An offline game's own match setup: one player may have played alone (stamina, a CPU).
+  if (const auto* x = get("offline"); x && !pb.preview && !live)
+  {
+    pb.offline = OfflineMatch::FromJson(x);
+    if (!pb.offline || !ports || OfflineMatch::FighterPorts(pb.offline->mode_melee) != *ports)
+      return "the replay's match setup is damaged";
+  }
+  if (!start || *start < 60 || !index || !seed || !ports || std::popcount(*ports) < (pb.offline ? 1 : 2) ||
+      !local || !((*ports >> *local) & 1))
   {
     return "the replay's match setup is damaged";
   }
@@ -11472,8 +11794,17 @@ std::optional<std::string> ArmPlayback(std::shared_ptr<const Replay::File> file,
   auto key = hex("setup_key", 1, 16 * 1024);
   // (Any plugin's SESSION: v9's 0x420 bytes since 2026-10-27, v13's 0x640 since bug #351,
   // PlaybackSession takes each size.)
-  const auto session =
-      hex("session", Online::GameBridge::SESSION_MIN_SIZE, Online::GameBridge::SESSION_MAX_SIZE);
+  auto session = hex("session", Online::GameBridge::SESSION_MIN_SIZE, Online::GameBridge::SESSION_MAX_SIZE);
+  // (A Wii's file of an offline game leaves it out: it all comes from "offline".)
+  if (!session && !get("session") && pb.offline)
+  {
+    const auto& rule = pb.offline->set_rule;
+    auto made = Online::GameBridge::OfflineSession(
+        *pb.offline, std::any_of(rule.begin() + SPECIAL_ROWS_AT, rule.begin() + SPECIAL_ROWS_AT + SPECIAL_ROWS,
+                                 [](u8 b) { return b != 0; }));
+    if (made.size() >= Online::GameBridge::SESSION_MIN_SIZE)
+      session = std::move(made);
+  }
   auto sync = get("sync") ? SyncBlockFromJson(*get("sync")) : std::nullopt;
   auto tasks = get("tasks") ? TaskListsFromJson(*get("tasks")) : std::nullopt;
   if (pb.preview)
@@ -11716,11 +12047,15 @@ void SetPreviewStill(bool still)
   s_preview_still = still;
 }
 
-void SetPlaybackStop(s64 end)
+void SetPlaybackStop(s64 end, s64 start)
 {
   std::lock_guard<std::recursive_timed_mutex> lk(s.mutex);
   auto& pb = s.pb;
   if (s.mode != Mode::Playback || !pb.file)
+    return;
+  pb.stop_start = end >= 0 ? start : -1;
+  // (Only the start moved: a stop already passed stays passed, or Play would pause at once.)
+  if (pb.stop_end == end)
     return;
   pb.stop_end = end;
   // (Set from where it is shown: a line ahead of it pauses there.)
@@ -11746,6 +12081,13 @@ void PlaybackControl(PlaybackCommand command, double arg)
     pb.catch_up = false;
     pb.ff_until = -1;
     pb.seek_to = -1;
+  }
+  // Clip mode, held at the game's end: nothing is left to play, and going on would leave the game
+  // (spectating, for the set's next one) with the clip unsaved. The clip plays again.
+  if (pb.at_end && pb.paused && pb.stop_end >= 0 && pb.stop_start >= 0 &&
+      (command == PlaybackCommand::Play || command == PlaybackCommand::TogglePause))
+  {
+    pb.seek_to = pb.stop_start;
   }
   switch (command)
   {
@@ -11951,6 +12293,8 @@ PlaybackView GetPlaybackView()
   v.live = s.pb.live;
   v.buffering = s.pb.buffering;
   v.skins = s.pb.skins;
+  v.offline = s.pb.offline.has_value();
+  v.stage_clock = s.pb.offline ? s.pb.offline->clock : 0;
   // A game being watched has the watcher's own music, by their own odds (bug report #1185): the
   // players' song is nearly always one of the game's, which the watcher's list has too, switched off.
   v.song = s.pb.live || s.pb.room_watch ? 0 : s.pb.song;
@@ -12170,6 +12514,8 @@ picojson::value Status()
       p["address"] = picojson::value(q.ip ? EndpointText(*q.ip, q.port) : std::string());
       p["address6"] = picojson::value(q.ip6 ? EndpointText(*q.ip6, q.port6) : std::string());
       p["path"] = picojson::value(q.via6 && q.ip6 ? "ipv6" : "ipv4");
+      p["spare_port"] = picojson::value(static_cast<double>(q.on_spare ? q.spare_port : 0));
+      p["moved_port"] = picojson::value(static_cast<double>(q.moved ? q.moved_port : 0));
       p["path_switches"] = picojson::value(static_cast<double>(q.path_switches));
       p["handle"] = picojson::value(static_cast<double>(q.handle));
       p["gekko_dropped"] = picojson::value(q.gekko_dropped);
@@ -12453,6 +12799,12 @@ std::optional<u8> AgreedSubstage(const Guest& g)
       return std::nullopt;
     }
     return s.pb.init[PeerData::INIT_BLOCK_VARIANT];
+  }
+  if (s.mode == Mode::None)
+  {
+    if (s_off.phase != OfflinePhase::Seeded)
+      return std::nullopt;
+    return static_cast<u8>((MatchSeeds(s_off.seed, 0)[0] >> 8) % range);
   }
   if (s.mode != Mode::Network || s.phase != Phase::Connected || s.await_scene_exit ||
       !(IsHost() || s.have_seed))
@@ -12852,7 +13204,16 @@ void FinishRecordingAfterStop()
   // what the recorder holds; the result is not read (the game's memory may be garbage).
   WARN_LOG_FMT(BRAWLBACK, "replay: the emulation stopped at session frame {} before the game "
                           "ended; saving the frames that ran",
-               s.current_frame);
+               s_off.phase == OfflinePhase::Running ? s_off.next - 1 : s.current_frame);
+  if (s_off.phase == OfflinePhase::Running)
+  {
+    s_off.phase = OfflinePhase::Over;
+    Replay::EndInfo off;
+    off.method = "stopped";
+    off.game_set_frame = s_off.game_set_frame;
+    Replay::End(off);
+    return;
+  }
   Replay::EndInfo e;
   e.method = ReplayEndMethod(s.end_reason.empty() ? "stopped" : s.end_reason);
   e.game_set_frame = s.game_set_frame;
@@ -12955,13 +13316,666 @@ void RestoreLegacyTeamCostumes(Core::System& system, const Guest& g)
   }
 }
 
+// ---- Offline games (docs/design/replays.md, "Offline games") ----
+//
+// A match of the game's own Versus and Special Versus is recorded as it is played: nothing of its
+// input is touched, each frame's pads are read back from where the game took them
+// (gfPadSystem::updateGame's pads) once the frame has run. What playback needs on top is what an
+// online match has too: the RNGs seeded and the free memory cleared before the match is built, one
+// step of the game a pass (DrivesLoop), and the loop waiting for a file load in the match.
+
+void FillMatchMemory(Core::System& system, std::string_view who);
+
+// gfPadSystem's pads as the last updateGame took them from the slots: 4 GameCube, 4 Wii Remote. (Its game
+// pads, at +0x444, are these one frame later; the fighters act on a press with these.)
+constexpr u32 PAD_TAKEN_OFF = 0x244;
+constexpr u32 SCENE_MANAGER_SEQUENCE = 0x10;
+constexpr u32 PI_CONTROLLER = 0x07;
+
+// The Versus sequence the game is in: 1 Versus, 2 Special Versus, 0 any other (training, events...).
+static int OfflineSequence(const Guest& g)
+{
+  const auto manager = g.Ptr32(Addr::SCENE_MANAGER_PTR);
+  const auto sequence = manager ? g.Ptr32(*manager + SCENE_MANAGER_SEQUENCE) : std::nullopt;
+  const auto name = sequence ? g.Ptr32(*sequence) : std::nullopt;
+  const std::string n = name ? g.CStr(*name, 32).value_or("") : "";
+  return n == "sqVsMelee" ? 1 : n == "sqSpMelee" ? 2 : 0;
+}
+
+static std::span<const u8> ModeMelee(const Guest& g)
+{
+  const auto mm = ModeMeleeAddr(g);
+  const u8* p = mm ? g.Ptr(*mm, Addr::MODE_MELEE_SIZE) : nullptr;
+  return p ? std::span<const u8>(p, Addr::MODE_MELEE_SIZE) : std::span<const u8>{};
+}
+
+static std::optional<u32> SetRuleAddr(const Guest& g)
+{
+  const auto gg = g.Ptr32(Addr::GAME_GLOBAL_PTR);
+  return gg ? g.Ptr32(*gg + GG_SET_RULE) : std::nullopt;
+}
+
+// Whether the match the game is on its way to, or loads, is one to record.
+static bool OfflineWanted(const Guest& g)
+{
+  if (s_pair_scene || OfflineSequence(g) == 0 || !Replay::Saving() || !Online::GameBridge::SessionAddress())
+    return false;
+  const auto mm = ModeMelee(g);
+  return !mm.empty() && (mm[0x08] >> 2) == 0 && OfflineMatch::FighterPorts(mm) != 0 &&
+         PeerData::ValidStageKind(static_cast<u32>(mm[0x1A] << 8 | mm[0x1B]));
+}
+
+// P+'s alternate costumes as its character select left them (the plugin's Build::setAltCostumes).
+constexpr u8 ALT_Z_FILE = 62, ALT_R_FILE = 61;
+static std::array<u8, 4> OfflineAlts(const Guest& g)
+{
+  std::array<u8, 4> alts{};
+  const auto mm = ModeMelee(g);
+  const u32 hidden = g.U32(0x8084CE34).value_or(0) == 0x4800001C ? g.Ptr32(0x8084CE38).value_or(0) : 0;
+  for (u32 i = 0; i < 4; ++i)
+  {
+    u32 v = 0;
+    if (hidden)
+    {
+      const u8* p = g.Ptr(hidden + i, 1);
+      v = p ? *p : 0;
+    }
+    else if (!mm.empty())
+    {
+      // P+ makes its four words the costume itself, every frame (the code that wrote them has left
+      // the memory with the character select by now).
+      const u8 file = mm[MM_PLAYERS + i * MM_PLAYER_SIZE + PI_COLOR_FILE];
+      v = file == ALT_Z_FILE ? 1 : file == ALT_R_FILE ? 2 : 0;
+    }
+    alts[i] = v <= 2 ? static_cast<u8>(v) : 0;
+  }
+  return alts;
+}
+
+constexpr u32 ASL_HOOK = 0x800B99FC, ASL_BUTTONS = 0x800B9EA2;
+static bool StageAlternates(const Guest& g)
+{
+  return (g.U32(ASL_HOOK).value_or(0) >> 26) == 18;
+}
+
+static bool StandardScreen(const Guest& g)
+{
+  const auto gg = g.Ptr32(Addr::GAME_GLOBAL_PTR);
+  const auto record = gg ? g.Ptr32(*gg + GG_RECORD) : std::nullopt;
+  const u8* p = record ? g.Ptr(*record + RECORD_SCREEN, 1) : nullptr;
+  return p && (*p & SCREEN_BITS) != SCREEN_WIDE;
+}
+
+// Whether P+'s All-Star is on, whose setup key ends in its tables.
+static bool OfflineAllStar(const Guest& g)
+{
+  const auto at = SetRuleAddr(g);
+  const u8* r = at ? g.Ptr(*at + SPECIAL_ROWS_AT, SPECIAL_ROWS) : nullptr;
+  return r && r[SPECIAL_OTHER] == OTHER_ALL_STAR && (g.U32(PPLUS_SPECIAL_HOOK).value_or(0) >> 26) == 18;
+}
+
+// All-Star's tables as the character select left them (all_star.cpp): three bytes a fighter up to an
+// 0xCC, and the twin's two.
+static std::array<std::vector<std::array<u8, 4>>, 4> OfflineRosters(const Guest& g)
+{
+  std::array<std::vector<std::array<u8, 4>>, 4> out;
+  const u8* a = OfflineAllStar(g) ? g.Ptr(ALL_STAR_TABLE, ALL_STAR_SIZE) : nullptr;
+  const u8* b = a ? g.Ptr(ALL_STAR_TABLE2, ALL_STAR_SIZE2) : nullptr;
+  for (u32 i = 0; i < 4 && b; ++i)
+  {
+    const u8* t = a + i * (ALL_STAR_SIZE / 4);
+    const u8* css = b + i * (ALL_STAR_SIZE2 / 4);
+    for (size_t k = 0; k < PeerData::ROSTER_MAX && PeerData::ValidCharKind(t[3 * k]); ++k)
+      out[i].push_back({t[3 * k], t[3 * k + 1], t[3 * k + 2], css[2 * k]});
+  }
+  return out;
+}
+
+static void OfflineSeed(Core::System& system)
+{
+  const auto seeds = MatchSeeds(s_off.seed, 0);
+  WriteU32(system, Addr::MTRAND_DEFAULT_SEED, seeds[0]);
+  WriteU32(system, Addr::MTRAND_OTHER_SEED, seeds[1]);
+  WriteU32(system, Addr::LIBC_RAND_NEXT, seeds[2]);
+}
+
+static void OfflineStart(Core::System& system, std::string_view when)
+{
+  const Guest g(system.GetMemory());
+  auto& o = s_off;
+  std::random_device rd;
+  o.special = OfflineSequence(g) == 2;
+  o.seed = rd();
+  o.phase = OfflinePhase::Seeded;
+  o.setup = {};
+  o.setup.alts = OfflineAlts(g);
+  if (const u8* asl = StageAlternates(g) ? g.Ptr(ASL_BUTTONS, 2) : nullptr)
+    o.setup.asl = static_cast<u16>(asl[0] << 8 | asl[1]);
+  if (o.special)
+    o.setup.rosters = OfflineRosters(g);
+  PinSubstage(system, false, "at the match start");
+  o.marks = MatchMarks(g);
+  OfflineSeed(system);
+  WriteU32(system, Addr::OBJECT_SERIAL_COUNTER, SERIAL_COUNTER_START);
+  MoveTaskIdsOutOf(system, SERIAL_COUNTER_START, "at the offline match's start");
+  INFO_LOG_FMT(BRAWLBACK, "replay: an offline match starts{}{}, its RNG seeded from {:08x}",
+               when.empty() ? "" : " ", when, o.seed);
+}
+
+// The match's players and how they ended it, as ReadGameResult without a session.
+static void OfflineResult(const Guest& g, Replay::EndInfo* e)
+{
+  const auto f = ReadFighterFields(g);
+  const auto teams = MatchTeams(g);
+  const auto score_place = ReadScorePlaces(g);
+  std::array<Online::GameSetup::PortEnd, Online::GameSetup::MAX_PORTS> ends{};
+  bool team_battle = false;
+  for (int port = 0; port < MAX_LOBBY_PLAYERS; ++port)
+  {
+    if (!((s_off.ports >> port) & 1))
+      continue;
+    e->present[port] = true;
+    e->stocks[port] = static_cast<s32>(f[port][2]);
+    std::memcpy(&e->damage[port], &f[port][1], 4);
+    auto& end = ends[port];
+    end.present = true;
+    end.team = teams[port];
+    end.stocks = e->stocks[port];
+    end.damage = e->damage[port];
+    end.score_place = score_place[port];
+    team_battle = team_battle || teams[port] != NO_TEAM;
+  }
+  const auto outcome = Online::GameSetup::DecideOutcome(team_battle, ends);
+  e->winner = outcome.winner;
+  e->place = outcome.place;
+}
+
+static void OfflineEnd(Core::System& system, const std::string& reason)
+{
+  auto& o = s_off;
+  o.phase = OfflinePhase::Over;
+  Replay::EndInfo e;
+  e.method = ReplayEndMethod(reason);
+  e.game_set_frame = o.game_set_frame;
+  const Guest g(system.GetMemory());
+  if (reason != "stopped")
+    OfflineResult(g, &e);
+  // (A match given up has no winner.)
+  if (reason != "game set")
+  {
+    e.winner = 0xFF;
+    e.place = {};
+  }
+  INFO_LOG_FMT(BRAWLBACK, "replay: the offline match ended ({}) after {} frames", reason, o.next);
+  Replay::End(e);
+}
+
+// The match left the screen: after a quit at once, without the frames a game set is followed for.
+static void OfflineGone(Core::System& system)
+{
+  const auto& o = s_off;
+  OfflineEnd(system, o.game_set_frame < 0 ? "stopped" : o.game_set_quit ? "quit" : "game set");
+}
+
+static void OfflineStop(Core::System& system)
+{
+  if (s_off.phase == OfflinePhase::Running)
+    OfflineGone(system);
+  s_off.phase = OfflinePhase::Idle;
+}
+
+// The pads the frame that just ran read, each port's player's from their own controller. A pad nobody
+// plays (a CPU's) is unplugged.
+static PadSlots OfflinePads(const Guest& g)
+{
+  PadSlots out{};
+  const auto mm = ModeMelee(g);
+  const auto system = g.Ptr32(Addr::PAD_SYSTEM_PTR);
+  const u8* pads = system ? g.Ptr(*system + PAD_TAKEN_OFF, RAW_PADS_SIZE) : nullptr;
+  for (u32 port = 0; port < 4; ++port)
+  {
+    u8* rec = out.data() + port * INPUT_SIZE;
+    rec[Addr::PAD_ERROR_OFF] = 0xFF;
+    const u8 c = mm.empty() ? 0 : mm[MM_PLAYERS + port * MM_PLAYER_SIZE + PI_CONTROLLER];
+    if (!pads || !((s_off.humans >> port) & 1) || c < 1 || c > 8)
+      continue;
+    std::memcpy(rec, pads + (c - 1) * Addr::PAD_STRIDE, INPUT_SIZE);
+    // (WriteSlots tells the port's two pads apart by the type.)
+    if (const bool wii = c > 4; wii != IsWiiPad(rec))
+    {
+      std::memset(rec + Addr::PAD_TYPE_OFF - 3, 0, 4);
+      rec[Addr::PAD_TYPE_OFF] = wii ? 2 : 0;
+    }
+  }
+  return out;
+}
+
+// SetupKey of an offline match: the controls are the players' own, each from the controller they play on
+// (the key has each pad's, and a pad nobody plays keeps what this machine last had on it).
+static std::vector<u8> OfflineSetupKey(const Guest& g)
+{
+  std::vector<u8> key = SetupKey(g);
+  const auto mm = ModeMelee(g);
+  const u8* cfg = g.Ptr(Addr::PAD_CONFIG, PAD_CONFIG_KEY_SIZE);
+  if (mm.empty() || !cfg)
+    return key;
+  // All-Star's tables, whose unused bytes are whatever was there: the file's SESSION has the rosters.
+  if (OfflineAllStar(g) && key.size() > ALL_STAR_SIZE + ALL_STAR_SIZE2)
+    key.resize(key.size() - ALL_STAR_SIZE - ALL_STAR_SIZE2);
+  constexpr size_t LAYOUT = 12, PADS_SIZE = 4 * LAYOUT + 4;
+  const size_t at = INIT_BLOCK_SIZE + 4 * (mm[MM_IS_TEAMS] != 0 ? 5 : 4);
+  if (key.size() < at + PADS_SIZE)
+    return key;
+  std::fill_n(key.begin() + at, PADS_SIZE, u8(0));
+  std::iota(key.begin() + at + 4 * LAYOUT, key.begin() + at + PADS_SIZE, u8(0));
+  for (u32 port = 0; port < 4; ++port)
+  {
+    const u8* pl = mm.data() + MM_PLAYERS + port * MM_PLAYER_SIZE;
+    const u8 c = pl[PI_CONTROLLER];
+    if (pl[PI_STATE] != 0 || c < 1 || c > 8)
+      continue;
+    u8* to = key.data() + at + port * LAYOUT;
+    key[at + 4 * LAYOUT + port] = static_cast<u8>(c > 4 ? 4 + port : port);  // as an online match's
+    if (c <= 4)
+    {
+      std::copy_n(cfg + (c - 1) * LAYOUT, LAYOUT, to);
+      continue;
+    }
+    const XXH128_hash_t h = XXH3_128bits(cfg + 4 * LAYOUT + (c - 5) * 0x21, 0x21);
+    for (int k = 0; k < 8; ++k)
+      to[k] = static_cast<u8>(h.high64 >> (56 - 8 * k));
+    for (int k = 0; k < 4; ++k)
+      to[8 + k] = static_cast<u8>(h.low64 >> (56 - 8 * k));
+  }
+  return key;
+}
+
+// The first frame of the match: its setup, as the game made it, and what the barrier of an online
+// match compares and shares.
+static bool OfflineSimStart(Core::System& system)
+{
+  const Guest g(system.GetMemory());
+  auto& o = s_off;
+  const auto mm = ModeMelee(g);
+  const auto rule_at = SetRuleAddr(g);
+  const u8* rule = rule_at ? g.Ptr(*rule_at, OfflineMatch::SET_RULE_SIZE) : nullptr;
+  const u8* pads = g.Ptr(Addr::PAD_CONFIG, OfflineMatch::PAD_CONFIG_SIZE);
+  if (mm.size() != OfflineMatch::MODE_MELEE_SIZE || !rule || !pads)
+    return false;
+  o.setup.mode_melee.assign(mm.begin(), mm.end());
+  o.setup.set_rule.assign(rule, rule + OfflineMatch::SET_RULE_SIZE);
+  o.setup.pad_config.assign(pads, pads + OfflineMatch::PAD_CONFIG_SIZE);
+  o.setup.standard_camera = StandardScreen(g);
+  if (const u32 at = Online::GameBridge::StageTimeAddress())
+    o.setup.clock = u64{g.U32(at).value_or(0)} << 32 | g.U32(at + 4).value_or(0);
+  // Its file must be one that plays: a fighter or a stage no menu of the game's has is not recorded.
+  const picojson::value as_json = OfflineMatch::ToJson(o.setup);
+  if (!OfflineMatch::FromJson(&as_json))
+    return false;
+  o.ports = OfflineMatch::FighterPorts(mm);
+  o.humans = OfflineMatch::HumanPorts(mm);
+  o.init = InitBlock(g);
+  o.sync = ReadSyncBlock(system);
+  o.tasks = TaskOrderNames(g);
+  o.row_frame = 0;
+  o.next = 0;
+  o.game_set_frame = o.tie_frame = o.clear_frame = -1;
+  o.game_set_quit = false;
+  o.sd_stage = 0;
+  o.setup_key = OfflineSetupKey(g);
+  s.io_wait_active = s.io_wait_sound = s.io_wait_strm = s.strm_wait_off = false;
+  s.io_wait_n = 0;
+  return true;
+}
+
+static void OfflineBegin(Core::System& system)
+{
+  const Guest g(system.GetMemory());
+  auto& o = s_off;
+  const auto& mm = o.setup.mode_melee;
+  const int local = std::countr_zero(o.humans ? o.humans : o.ports);
+  const auto session = Online::GameBridge::OfflineSession(o.setup, o.special);
+
+  picojson::object j;
+  j["v"] = picojson::value(1.0);
+  j["sim"] = picojson::value(static_cast<double>(Replay::SIM_VERSION_FRAME_END));
+  j["start_frame"] = picojson::value(static_cast<double>(DEFAULT_START_FRAME));
+  j["match_index"] = picojson::value(0.0);
+  j["seed"] = picojson::value(static_cast<double>(o.seed));
+  j["init"] = picojson::value(Hex(o.init));
+  if (o.marks)
+    j["item_marks"] = picojson::value(static_cast<double>(*o.marks));
+  j["setup_key"] = picojson::value(Hex(o.setup_key));
+  j["setup_hash"] = picojson::value(
+      fmt::format("{:016x}", HashSetupKey(o.setup_key, DEFAULT_START_FRAME, COUNTDOWN_INPUT_VERSION)));
+  j["ports"] = picojson::value(static_cast<double>(o.ports));
+  j["local_slot"] = picojson::value(static_cast<double>(local));
+  j["host_slot"] = picojson::value(static_cast<double>(local));
+  j["sync"] = SyncBlockJson(o.sync);
+  picojson::array lists;
+  for (const auto& l : o.tasks)
+  {
+    picojson::array names;
+    for (const auto& n : l)
+      names.emplace_back(n);
+    lists.emplace_back(names);
+  }
+  j["tasks"] = picojson::value(lists);
+  j["sync_task_order"] = picojson::value(true);
+  j["gone"] = picojson::value(false);
+  j["holds"] = picojson::value(picojson::array(4, picojson::value(0.0)));
+  {
+    // (The countdown's buttons as an online game's file has them too, for the Training Mode; playback
+    // plays "offline"'s, which have the sticks.)
+    std::vector<std::array<u16, MAX_LOBBY_PLAYERS>> rows;
+    for (const auto& row : o.setup.countdown)
+    {
+      auto& buttons = rows.emplace_back();
+      for (int port = 0; port < MAX_LOBBY_PLAYERS; ++port)
+      {
+        const u8* pad = row.data() + port * INPUT_SIZE;
+        buttons[port] = static_cast<u16>((pad[2] << 8 | pad[3]) & HOLD_BUTTONS);
+      }
+    }
+    picojson::object cd;
+    cd["from"] = picojson::value(static_cast<double>(OfflineMatch::COUNTDOWN_FROM));
+    cd["a"] = picojson::value(CountdownAgreedJson(rows));
+    j["cd"] = picojson::value(cd);
+  }
+  j["session"] = picojson::value(Hex(session));
+  j["offline"] = OfflineMatch::ToJson(o.setup);
+  if (const u32 at = Online::GameBridge::SongPickedAddress())
+  {
+    if (const u32 song = g.U32(at).value_or(0))
+      j["song"] = picojson::value(static_cast<double>(song));
+  }
+
+  Replay::BeginInfo info;
+  info.meta.offline = true;
+  info.local_port = local;
+  const u8 c = mm[MM_PLAYERS + local * MM_PLAYER_SIZE + PI_CONTROLLER];
+  info.local_pad = o.humans && c >= 1 && c <= 8 ? c - 1 : -1;
+  info.host = true;
+  info.match_ports = o.ports;
+  info.game = info.session_game = 1;
+  info.start_frame = DEFAULT_START_FRAME;
+  info.teams = mm[MM_IS_TEAMS] != 0;
+  info.stage = static_cast<u16>(mm[0x1A] << 8 | mm[0x1B]);
+  info.asl = o.setup.asl;
+  for (int port = 0; port < MAX_LOBBY_PLAYERS; ++port)
+  {
+    const u8* pl = mm.data() + MM_PLAYERS + port * MM_PLAYER_SIZE;
+    info.char_kind[port] = pl[0];
+    info.costume[port] = pl[PI_COLOR_FILE];
+    info.team[port] = info.teams ? pl[PI_TEAM] : NO_TEAM;
+    if (((o.ports & ~o.humans) >> port) & 1)
+      info.meta.cpu[port] = pl[OfflineMatch::PI_CPU_RANK];
+  }
+  std::random_device rd;
+  for (size_t i = 0; i < info.uid.size(); i += 4)
+  {
+    const u32 v = rd();
+    std::memcpy(info.uid.data() + i, &v, 4);
+  }
+  info.setup_json = picojson::value(j).serialize();
+  info.sim_version = Replay::SIM_VERSION_FRAME_END;
+  INFO_LOG_FMT(BRAWLBACK, "replay: an offline match is recorded (ports {:#x}, players {:#x}{}), setup {}", o.ports,
+               o.humans, o.special ? ", Special Versus" : "", Hex(o.setup_key));
+  Replay::Begin(system, info);
+}
+
+// A frame has run: recorded, and whether the match ends with it (as RunFrame follows a session's).
+static void OfflineFrame(Core::System& system)
+{
+  const Guest g(system.GetMemory());
+  auto& o = s_off;
+  const s64 f = o.next++;
+  Replay::OnPass(f, OfflinePads(g));
+  FrameRecord rec;
+  const u32 crc = FrameChecksum(g, &rec);
+  Replay::Parts parts;
+  parts.rng = rec.rng;
+  parts.fighters_crc = rec.fighters_crc;
+  Replay::OnSave(system, f, crc, parts);
+  Replay::Advance(f);
+
+  const bool rule_set = IsGameSet(g);
+  bool game_set = false;
+  if (o.sd_stage == 0)
+  {
+    const bool tie = rule_set && SuddenDeathFollows(g);
+    if (!tie)
+      o.tie_frame = -1;
+    else if (o.tie_frame < 0)
+      o.tie_frame = f;
+    if (o.tie_frame >= 0 && o.next >= o.tie_frame + END_AFTER_GAME_SET)
+    {
+      o.sd_stage = 1;
+      INFO_LOG_FMT(BRAWLBACK, "replay: game set at frame {} is a tie: the match goes on to sudden death",
+                   o.tie_frame);
+    }
+    game_set = rule_set && !tie;
+  }
+  else if (o.sd_stage == 1)
+  {
+    if (SceneShowsGameSet(g))
+      o.clear_frame = -1;
+    else if (o.clear_frame < 0)
+      o.clear_frame = f;
+    if (o.clear_frame >= 0 && o.next >= o.clear_frame + END_AFTER_GAME_SET)
+      o.sd_stage = 2;
+  }
+  else
+  {
+    game_set = rule_set && SceneShowsGameSet(g);
+  }
+  const bool quit = !game_set && IsQuitRequested(g);
+  if ((game_set || quit) && o.game_set_frame < 0)
+  {
+    o.game_set_frame = f;
+    o.game_set_quit = quit;
+  }
+  if (o.game_set_frame >= 0 && o.next >= o.game_set_frame + END_AFTER_GAME_SET)
+    OfflineEnd(system, o.game_set_quit ? "quit" : "game set");
+  else if (o.next >= Replay::MAX_FRAMES - 1)
+    OfflineEnd(system, "stopped");
+}
+
+// The loop top without a session. True: this pass is a wait for a file load.
+static bool OfflineLoopTop(const Core::CPUThreadGuard& guard)
+{
+  auto& system = guard.GetSystem();
+  const Guest g(system.GetMemory());
+  auto& o = s_off;
+  const bool melee = IsSceneMelee(g);
+  if (!melee && !IsNextSceneMelee(g))
+  {
+    if (o.phase != OfflinePhase::Idle)
+      OfflineStop(system);
+    return false;
+  }
+  switch (o.phase)
+  {
+  case OfflinePhase::Idle:
+    if (!melee && OfflineWanted(g))
+      OfflineStart(system, "before the scene change");
+    return false;
+  case OfflinePhase::Seeded:
+  {
+    u32 fc;
+    if (!melee || !IsSimStart(g, &fc))
+      return false;
+    o.phase = OfflineSimStart(system) ? OfflinePhase::Countdown : OfflinePhase::Over;
+    if (o.phase == OfflinePhase::Over)
+      INFO_LOG_FMT(BRAWLBACK, "replay: this offline match is not recorded (a fighter or stage of no menu)");
+    return false;
+  }
+  case OfflinePhase::Countdown:
+  {
+    const u32 fc = g.U32(Addr::GAME_FRAME + 4).value_or(0);
+    if (fc < OfflineMatch::COUNTDOWN_FROM)
+      return false;
+    auto& rows = o.setup.countdown;
+    const size_t row = fc - OfflineMatch::COUNTDOWN_FROM;
+    if (row > rows.size())
+    {
+      WARN_LOG_FMT(BRAWLBACK, "replay: the offline match's countdown jumped to game frame {}: not recorded", fc);
+      o.phase = OfflinePhase::Over;
+      return false;
+    }
+    if (row == rows.size())
+      rows.emplace_back();
+    rows[row] = OfflinePads(g);
+    // (No pause before GO: a START here would only ever be read as one.)
+    for (u32 port = 0; port < 4; ++port)
+    {
+      for (u32 off = 0; off < 0x18; off += 4)
+        rows[row][port * INPUT_SIZE + off + 2] &= 0xEF;
+    }
+    if (fc + 1 < DEFAULT_START_FRAME)
+      return false;
+    if (RunIoWait(guard))
+      return true;
+    OfflineBegin(system);
+    o.phase = Replay::Active() ? OfflinePhase::Running : OfflinePhase::Over;
+    return false;
+  }
+  case OfflinePhase::Running:
+    if (!melee)
+    {
+      OfflineGone(system);
+      return false;
+    }
+    if (RunIoWait(guard))
+      return true;
+    OfflineFrame(system);
+    return false;
+  case OfflinePhase::Over:
+    return false;
+  }
+  return false;
+}
+
+static void OfflineStageCreate(Core::System& system)
+{
+  const Guest g(system.GetMemory());
+  auto& o = s_off;
+  // (A sudden death builds the stage again in the same match.)
+  if (o.phase == OfflinePhase::Running && (o.tie_frame >= 0 || o.sd_stage != 0))
+    return;
+  if (o.phase != OfflinePhase::Seeded)
+  {
+    // Not seen on its way: a match straight from another one (P+'s salty runback).
+    if (o.phase == OfflinePhase::Running)
+      OfflineEnd(system, "stopped");
+    o.phase = OfflinePhase::Idle;
+    if (!OfflineWanted(g))
+      return;
+    FillMatchMemory(system, "replay");
+    OfflineStart(system, "at the stage's construction");
+    return;
+  }
+  FillMatchMemory(system, "replay");
+  OfflineSeed(system);
+  PinSubstage(system, false, "at the stage's construction");
+}
+
+// Playback starts its match from the character select of the game's Wi-Fi menus, whose task lives on in
+// the match: the order a match of the Versus menu has, with that task where it is here.
+static std::vector<std::vector<std::string>> OfflineTaskOrder(const Guest& g, std::vector<std::vector<std::string>> order)
+{
+  const std::string wifi = "muWifiIterface";  // (the game's own spelling)
+  const auto here = TaskOrderNames(g);
+  for (size_t i = 0; i < here.size() && i < order.size(); ++i)
+  {
+    std::erase(order[i], wifi);
+    for (size_t k = 0; k < here[i].size(); ++k)
+    {
+      if (here[i][k] == wifi)
+        order[i].insert(order[i].begin() + std::min(k, order[i].size()), wifi);
+    }
+  }
+  return order;
+}
+
+// Playback: the recorded match setup over the one the plugin made from the file's SESSION, before the
+// match loads, so that the CPUs, handicaps, items and every rule are the recorded ones.
+static void ApplyOfflineSetup(Core::System& system, const Guest& g, const OfflineMatch::Setup& setup)
+{
+  auto& memory = system.GetMemory();
+  if (const auto mine = ModeMelee(g); !mine.empty())
+  {
+    std::string kept;
+    const auto merged = OfflineMatch::MergeModeMelee(mine, setup, &kept);
+    memory.CopyToEmu(*ModeMeleeAddr(g), merged.data(), merged.size());
+    if (!kept.empty())
+      INFO_LOG_FMT(BRAWLBACK, "replay: of the offline match's setup, kept as it is here (here/file):{}", kept);
+  }
+  if (const auto at = SetRuleAddr(g))
+  {
+    if (const u8* mine = g.Ptr(*at, OfflineMatch::SET_RULE_SIZE))
+    {
+      const auto merged = OfflineMatch::MergeSetRule({mine, OfflineMatch::SET_RULE_SIZE}, setup);
+      memory.CopyToEmu(*at, merged.data(), merged.size());
+    }
+  }
+  if (StageAlternates(g))
+  {
+    const u8 asl[2] = {static_cast<u8>(setup.asl >> 8), static_cast<u8>(setup.asl)};
+    memory.CopyToEmu(ASL_BUTTONS, asl, 2);
+  }
+}
+
+static void ApplyOfflinePadConfig(Core::System& system, const Guest& g, const OfflineMatch::Setup& setup)
+{
+  const u8* mine = g.Ptr(Addr::PAD_CONFIG, OfflineMatch::PAD_CONFIG_SIZE);
+  if (!mine)
+    return;
+  const auto merged = OfflineMatch::MergePadConfig({mine, OfflineMatch::PAD_CONFIG_SIZE}, setup);
+  system.GetMemory().CopyToEmu(Addr::PAD_CONFIG, merged.data(), merged.size());
+}
+
+// Every Code Menu line as the recording's player had it: offline the whole menu is theirs to set. A
+// selection's value is one of the line's own options here, a number one the game can hold.
+constexpr u32 CODE_MENU_TYPE = 2, CODE_MENU_MAX_VALUE = 0x14;
+static std::vector<std::optional<u32>> OfflineCodeMenuValues(const Guest& g,
+                                                             const std::vector<CodeMenuLine>& lines)
+{
+  std::vector<std::optional<u32>> out(lines.size());
+  const auto& key = s.pb.setup_key;
+  const auto at = PeerData::SetupKeyCodeMenuAt(key);
+  if (!at || key.size() < *at + 4 * lines.size())
+    return out;
+  for (size_t i = 0; i < lines.size(); ++i)
+  {
+    if (PeerData::CodeMenuLineIsLocal(lines[i].text) || PeerData::CodeMenuLineKeysDefault(lines[i].text))
+      continue;
+    const u8* v = key.data() + *at + 4 * i;
+    const u32 value = u32(v[0]) << 24 | u32(v[1]) << 16 | u32(v[2]) << 8 | v[3];
+    const u8* type = g.Ptr(lines[i].addr + CODE_MENU_TYPE, 1);
+    if (!type)
+      continue;
+    const bool ok = *type == 0 ? value <= g.U32(lines[i].addr + CODE_MENU_MAX_VALUE).value_or(0) :
+                    *type == 1 ? std::abs(static_cast<s64>(static_cast<s32>(value))) <= 1'000'000 :
+                                 std::isfinite(std::bit_cast<float>(value)) &&
+                                     std::fabs(std::bit_cast<float>(value)) <= 1e6f;
+    if (ok)
+      out[i] = value;
+    else
+      WARN_LOG_FMT(BRAWLBACK, "replay: Code Menu line \"{}\" cannot be {:08x} here", lines[i].text, value);
+  }
+  return out;
+}
+
 // The Code Menu lines a replay takes from its recording (PeerData::ReplayCodeMenuLine::Recorded:
 // the slot colours, only drawn), written before the match loads: the players' colours as the
 // recorder saw them, whatever this plugin made of the recorded SESSION.
 void ApplyRecordedCodeMenu(Core::System& system, const Guest& g)
 {
   const auto lines = CodeMenuValueLines(g);
-  const auto values = PeerData::RecordedCodeMenuValues(s.pb.setup_key, ReplayCodeMenuLines(g, lines));
+  const auto values = s.pb.offline ?
+                          OfflineCodeMenuValues(g, lines) :
+                          PeerData::RecordedCodeMenuValues(s.pb.setup_key, ReplayCodeMenuLines(g, lines));
   for (size_t i = 0; i < lines.size(); ++i)
   {
     const auto mine = g.U32(lines[i].addr + CODE_MENU_VALUE);
@@ -13005,11 +14019,14 @@ void WriteTestCodeMenuValues(Core::System& system, const Guest& g)
 void ApplyPlaybackStart(Core::System& system, std::string_view when)
 {
   const Guest g(system.GetMemory());
+  if (s.pb.offline)
+    ApplyOfflineSetup(system, g, *s.pb.offline);
   const auto mine = InitBlock(g);
   bool rejected = false;
   // (A preview keeps the game's own init block: it has no recorded one.)
   const auto merged = s.pb.preview ? mine : PeerData::MergeInitBlock(mine, s.pb.init, &rejected);
-  if (rejected)
+  // (An offline game's own setup is over the game's already, its bytes the game changes while loading left out.)
+  if (rejected && !s.pb.offline)
   {
     WARN_LOG_FMT(BRAWLBACK, "replay: the recorded match init block differs beyond the stage variant; "
                             "kept ours ({} against {})",
@@ -13020,13 +14037,16 @@ void ApplyPlaybackStart(Core::System& system, std::string_view when)
   PinSubstage(system, false, "at the match start");
   if (!s.pb.preview)
   {
-    RestoreLegacyTeamCostumes(system, g);
+    if (!s.pb.offline)
+      RestoreLegacyTeamCostumes(system, g);
     ApplyRecordedCodeMenu(system, g);
     // (A file from before they were kept: as a fresh game has them, not as the last replay
     // played in this Dolphin left them.)
     WriteMatchMarks(system, s.pb.item_marks.value_or(0), "the recording's");
   }
-  PinScreenSetting(system);
+  // (An offline game framed for a 4:3 screen plays so: the plugin has set its camera.)
+  if (!s.pb.offline || !s.pb.offline->standard_camera)
+    PinScreenSetting(system);
   const auto seeds = MatchSeeds(s.pb.seed, s.pb.match_index);
   WriteU32(system, Addr::MTRAND_DEFAULT_SEED, seeds[0]);
   WriteU32(system, Addr::MTRAND_OTHER_SEED, seeds[1]);
@@ -13121,12 +14141,15 @@ bool PlaybackLoopTop(const Core::CPUThreadGuard& guard)
     s.pb.end_disconnected = true;
     return false;
   };
+  // The players' controls: the game gave each port its own as the match loaded.
+  if (s.pb.offline)
+    ApplyOfflinePadConfig(system, g, *s.pb.offline);
   // The Code Menu lines the match never reads (PeerData::ReplayCodeMenuLine) are not compared:
   // the recorder's plugin may have written other values in them (Autosave Replays was ON before
   // 2026-10-18). Live peers still compare every line.
   // A recording from before launcher 0.2.36 has the game's own damage gauge rule and flag in its
   // key, which SetupKey no longer holds (bug report #573: every older P+ replay was refused).
-  const auto key = SetupKey(g);
+  const auto key = s.pb.offline ? OfflineSetupKey(g) : SetupKey(g);
   const auto recorded = PeerData::ReplaySetupKey(key, PeerData::DamageGaugeSetupKey(s.pb.setup_key),
                                                  ReplayCodeMenuLines(g, CodeMenuValueLines(g)));
   if (s.pb.preview)
@@ -13148,7 +14171,8 @@ bool PlaybackLoopTop(const Core::CPUThreadGuard& guard)
                             "gauge from before 0.2.36) differs from the recording's (not compared): {}",
                  fmt::join(PeerData::SetupKeyDiff(key, s.pb.setup_key), "; "));
   }
-  const u32 human = HumanPorts(g);
+  const u8* now = s.pb.offline ? g.Ptr(ModeMeleeAddr(g).value_or(0), Addr::MODE_MELEE_SIZE) : nullptr;
+  const u32 human = now ? OfflineMatch::FighterPorts({now, Addr::MODE_MELEE_SIZE}) : HumanPorts(g);
   if (human != s.pb.ports)
     return fail(fmt::format("its players could not be rebuilt here (ports {:#x}, recorded {:#x})",
                             human, s.pb.ports));
@@ -13157,7 +14181,7 @@ bool PlaybackLoopTop(const Core::CPUThreadGuard& guard)
   s.peers = {};
   for (int port = 0; port < MAX_LOBBY_PLAYERS; ++port)
     s.peers[port].expected = port != s.local_slot && ((s.match_ports >> port) & 1);
-  s.gone_enabled = std::popcount(s.match_ports) >= 3;
+  s.gone_enabled = std::popcount(s.match_ports) >= 3 && !s.pb.offline;
   s.gone_addr = s.quit_addr = 0;
   s.session_addr = Online::GameBridge::SessionAddress();
   s.gone_written.fill(0);
@@ -13181,7 +14205,7 @@ bool PlaybackLoopTop(const Core::CPUThreadGuard& guard)
   int relinked = 0;
   if (s.pb.sync_task_order)
   {
-    relinked = ApplyTaskOrder(system, s.pb.tasks);
+    relinked = ApplyTaskOrder(system, s.pb.offline ? OfflineTaskOrder(g, s.pb.tasks) : s.pb.tasks);
     if (relinked < 0)
       WARN_LOG_FMT(BRAWLBACK, "replay: the recorded task lists differ from this game's; not relinked");
   }
@@ -13397,8 +14421,10 @@ bool OnLoopTop(const Core::CPUThreadGuard& guard)
       if (!IsSceneMelee(pg) && !IsNextSceneMelee(pg))
         s_pair_scene = false;
     }
-    return false;
+    return OfflineLoopTop(guard);
   }
+  if (s_off.phase != OfflinePhase::Idle)
+    OfflineStop(system);
 
   // A replay stopped in its match (StopPlayback): the session ends here; the game then leaves the
   // match (end_quit_left).
@@ -14078,6 +15104,8 @@ void OnStageCreate(const Core::CPUThreadGuard& guard)
     PinSubstage(system, false, "at the stage's construction");
     return;
   }
+  if (s.mode == Mode::None)
+    OfflineStageCreate(guard.GetSystem());
   if (s.mode != Mode::Network)
     return;
   auto& system = guard.GetSystem();
@@ -14086,6 +15114,13 @@ void OnStageCreate(const Core::CPUThreadGuard& guard)
   if (IsWaitingRoom(Guest(system.GetMemory())))
   {
     INFO_LOG_FMT(BRAWLBACK, "gprb: the waiting room's stage constructed (not a match)");
+    return;
+  }
+  // The results screen's own stage (ONLINE_RESULTS_SCREEN), between two games: taken for the next
+  // game's, the joiner froze there until the host had set that game up, or left after 60 s.
+  if (IsSceneResults(Guest(system.GetMemory())))
+  {
+    INFO_LOG_FMT(BRAWLBACK, "gprb: the results screen's stage constructed (not a match)");
     return;
   }
   INFO_LOG_FMT(BRAWLBACK, "gprb: stage constructed (match {}, seeded {})", s.match_index, s.did_frame0);
@@ -15151,6 +16186,9 @@ void OnRngCall(u32 rng, const std::array<u32, 8>& callers, u32 state)
 bool DrivesLoop()
 {
   const Phase p = s.phase;
-  return p == Phase::Running || p == Phase::Countdown || p == Phase::StartBarrier;
+  // An offline match being recorded: one step of the game a pass, as its playback runs it.
+  const OfflinePhase off = s_off.phase;
+  return p == Phase::Running || p == Phase::Countdown || p == Phase::StartBarrier ||
+         off == OfflinePhase::Countdown || off == OfflinePhase::Running;
 }
 }  // namespace Gprb::Session

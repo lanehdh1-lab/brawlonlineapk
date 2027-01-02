@@ -1,10 +1,10 @@
 // Copyright 2026 Dolphin Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// Recording online games into replay files (docs/design/replays.md §5).
+// Recording games into replay files (docs/design/replays.md §5).
 //
-// Every player records the games they play (Direct, Unranked, Ranked, rooms; 2-4 players) into
-// their own replay folder. The gameplay session calls in on the CPU thread with its mutex held:
+// Every player records the games they play (Direct, Unranked, Ranked, rooms; 2-4 players; offline
+// Versus and Special Versus) into their own replay folder. The gameplay session calls in on the CPU thread with its mutex held:
 // - Begin at the barrier, once the host's values are applied: the match setup and everything
 //   playback needs to rebuild the match from a fresh boot (the SETP JSON, built by the session);
 // - OnPass for every pass: the frame's input (a later pass of the same frame overwrites it, so
@@ -95,6 +95,10 @@ struct MatchMeta
   // A tournament set's room: streamed and listed whatever the player's setting, as the
   // tournament's sets are always watchable.
   bool tournament = false;
+  // A game of the game's own Versus menus, with nobody's name: the players are P1-P4, and a CPU has its
+  // level as the game keeps it (0-100), -1 a player.
+  bool offline = false;
+  std::array<int, PORTS> cpu{-1, -1, -1, -1};
   std::array<PlayerMeta, PORTS> players{};
   picojson::object rules;  // MatchRules::ToJson, {} when the server sent none
 };
@@ -179,6 +183,8 @@ struct EndInfo
   } perf;
 };
 
+// Whether games are saved to files ([Online] SaveReplays), offline ones too.
+bool Saving();
 // Whether this match's games are recorded: saved ([Online] SaveReplays) or streamed (Streamed).
 // The settings (and ReplayDir, ReplayMonthlyFolders) are read at Begin.
 bool Enabled(const MatchMeta& meta);
@@ -241,4 +247,20 @@ u32 FighterBlockBytes();
 std::string FighterSpecJson();
 // The port's blocks, concatenated (zeros where a pointer does not resolve).
 void ReadFighterMemory(Core::System& system, int port, u8* out);
+
+// A spectated game's fighter memory. Its stream has none (it would be ten times the players' upload),
+// but the spectator's game runs every frame of the match, so it reads what the players' games read and
+// writes it to `path`: a replay file's header with the game's uid, FTSP, then the FTRM chunks of the
+// same frames as the stream's FRMS chunks. The launcher puts them into the replay it keeps of the game
+// (replays/src/highlights/fighter_memory.rs). The file is `path`.part until the whole game is in it;
+// one left early, or one that came apart from the recording, leaves no `path`.
+// Any thread: the game about to play (the one before is given up, if it was not done).
+void WatchFighters(const std::string& path, const std::array<u8, 16>& uid);
+// CPU thread: frame `frame` ran and matches the recording; `first` is the recording's first frame. A
+// frame run again after a seek back is kept once.
+void OnWatchedFrame(Core::System& system, s64 frame, s64 first, u32 ports);
+// CPU thread: the match starts again from its first frame, and what was read counts for nothing.
+void RestartWatchedFighters();
+// CPU thread: the game's last frame, `last`, ran (the file is done); -1: give it up.
+void EndWatchedFighters(s64 last);
 }  // namespace Gprb::Replay

@@ -134,7 +134,7 @@ pub fn analyze_timeline(t: &Timeline, options: &AnalyzeOptions) -> ReplayHighlig
     };
     let clip_players: Vec<usize> = match options.clip_players {
         ClipPlayers::All => t.players.iter().map(|p| p.index).collect(),
-        ClipPlayers::Local => t.players.iter().filter(|p| Some(p.port) == t.recorder_port).map(|p| p.index).collect(),
+        ClipPlayers::Local => t.players.iter().filter(|p| p.local).map(|p| p.index).collect(),
     };
     let clips = if options.clips {
         find_lrz_clips(t, &clip_players, options.clip_buttons)
@@ -179,5 +179,14 @@ pub fn analyze_timeline(t: &Timeline, options: &AnalyzeOptions) -> ReplayHighlig
 }
 
 pub fn analyze_replay(full_path: &str, options: &AnalyzeOptions) -> Result<ReplayHighlights, ReadTimelineError> {
-    Ok(analyze_timeline(&read_timeline(full_path)?, options))
+    let mut timeline = read_timeline(full_path)?;
+    // A spectated game's recorder is the player who streamed it: nobody in it is this launcher's player, so none of
+    // its strings are "mine" and the streamer's presses of the clip hotkey are no clips of ours.
+    if super::manual_clips::is_spectated_file(full_path) {
+        timeline.recorder_port = None;
+        for player in &mut timeline.players {
+            player.local = false;
+        }
+    }
+    Ok(analyze_timeline(&timeline, options))
 }

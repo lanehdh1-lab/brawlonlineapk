@@ -345,10 +345,13 @@ L_POTATO = 0xF0
 L_READY_SECONDS, L_READY_PORTS = 0xF1, 0xF2
 # (still v13) the launcher's Gecko Codes that are on (docs/game-code.md, Gecko Codes), one bit each.
 L_CODES = 0xF3
-CODE_NO_SCREEN_SHAKE, CODE_RED_FLASH_L_CANCEL, CODE_HOLD_TO_PAUSE = 1 << 0, 1 << 1, 1 << 2
+CODE_NO_SCREEN_SHAKE, CODE_RED_FLASH_L_CANCEL, CODE_HOLD_TO_PAUSE, CODE_RESULTS_SCREEN = 1 << 0, 1 << 1, 1 << 2, 1 << 3
 # v12: any screen shape (LOCAL; docs/game-code.md, Any screen shape): the shape this machine shows
 # the picture at (width / height, f32), Dolphin's every frame; 0 = as the game draws it.
 L_ASPECT = 0xF4
+# (still v15) the results screen after an online match (docs/game-code.md, Results screen): this player
+# is on it; the other players who are on theirs (bits).
+L_RESULTS, L_RESULTS_PORTS = 0x1A2, 0x1A3
 # (still v15) 1: that shape is Options > Screen > Standard's picture (a match is drawn as Brawl's 4:3).
 L_STANDARD = 0x1A1
 
@@ -864,6 +867,10 @@ if __name__ == "__main__":
 # SKINS (game-code ppom.h Skins): the player's own skins in the match. The header names it at +0x20
 # (offset) / +0x22 (size), words that were reserved: 0 in a plugin from before.
 H_SKINS_OFF = 0x20
+# The waiting room's CPU (ppom.h Skins.roomCpu / roomCpuKind): 1 + its level, 0 the Sandbag; its
+# gmCharacterKind, or random / the player's own.
+SK_ROOM_CPU = 0x1C
+ROOM_CPU_RANDOM, ROOM_CPU_SAME = 0xFF, 0xFE
 
 
 def read_skins(c: HarnessClient, b: Block) -> dict | None:

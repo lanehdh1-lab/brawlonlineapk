@@ -38,11 +38,22 @@ export const GameSettingsMessages = {
   pauseBehavior: () => "Pause Behavior",
   pauseBehaviorHold: () => "Hold",
   pauseBehaviorPress: () => "Press",
+  // The name is Sarah's word for it (her board, 2027-01-01).
+  resultsScreen: () => "Results Screen",
   // Card 2177: the label is ours; the three options are Sarah's words.
   rankedOpponent: () => "Ranked Opponent",
   rankedOpponentFull: () => "Full",
   rankedOpponentNameOnly: () => "Name Only",
   rankedOpponentBlind: () => "Blind",
+  // The words are ours.
+  waitingRoom: () => "Waiting Room",
+  waitingRoomDescription: () => "Who you fight while Unranked or Ranked looks for an opponent.",
+  waitingRoomSandbag: () => "Sandbag",
+  waitingRoomCpu: () => "CPU",
+  waitingRoomLevel: () => "Level",
+  waitingRoomCharacter: () => "CPU Character",
+  waitingRoomSame: () => "Same as yours",
+  waitingRoomRandom: () => "Random",
   geckoCodes: () => "Gecko Codes",
   disableScreenShake: () => "Disable Screen Shake",
   redFlashLCancel: () => "Red Flash on L-Cancel Failure",

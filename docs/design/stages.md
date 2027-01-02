@@ -84,7 +84,7 @@ another name today, and a Smashville skin fits every Smashville.
 | Its animation has another name | The game asks for it by its number |
 | Its key frames' pace is off in the last bit (tools round 1/length differently) | The stock one's |
 | No model for a platform that goes about | The stock platform stays, and is drawn, with its textures |
-| Its own platform on another model, that goes another way than the stock one | It is folded away with its rope and shadow, and the stock platform is drawn, with its textures (below) |
+| Its own platform on another model, that goes another way than the stock one | It is folded away with its rope and shadow, and what it draws goes on the stock platform (below) |
 | Its own platform on another model, where both stand still | The stock platform stays, and draws nothing |
 | Nothing for a stock model (a background) | The stock model stays, and draws nothing |
 | An empty model where the stock one is empty too | The stock one stays (below) |
@@ -106,6 +106,24 @@ anywhere, the skin's isn't seen: every bone that moves like it (`Models::along`;
 key frames) gets no size and no animation (`Models::fold`), and the stock platform is. The skin doesn't fit where that
 can't be: a platform over ground that stands still in the stock stage, or one that stands still on the bone all of its model
 hangs on.
+
+**The skin's platform on the stock one** (`platforms.rs`, bug report #1264). Most skins of Green Hill Zone and Smashville are of
+that kind, and with the stock platform on them they looked half imported. So once the file is made, the stock platform's
+model gets what the skin draws on its own: points, materials, shaders and lists of draws are copied behind the stock file, and
+the model's lists point there. Its bones, its animations and how it is put together stay the stock file's bytes, and those are
+all that the game plays by, hazards on or off.
+
+- Each object goes on the stock bone of the name of its own, or of one it hangs on (`dai`, the rope's `furiko3`), or on the one
+  that is where its own is. Places are those at the first frame of the animation: many makers leave a platform at rest
+  anywhere. A bone of another size, or ground that lies elsewhere on it, is made up for in the points.
+- Textures that the skin has in its model's own file come along as one more texture file, as the game doesn't look there for
+  another file's model. The stock platform's are left out, so most of these files are smaller than they were.
+- The stock platform stays where the skin's can't be taken over: what it draws isn't at the height of the floor or over half of
+  it (a skin that folded only a rope), a part of it is turned against the stock bone, the model is of another version than the stock one's,
+  or the file would be too large.
+- Animations of its textures don't come along.
+
+This is no part of the checks: a skin fits where it did. It is under `MADE_RULES` (`library.rs`).
 
 **Smashville's underside, and Yoshi's Island's clouds** (bug report #1072). Project+ made the left underside of Smashville
 like the right one, up to 3.2 units from where all older skins have it. By the floors' 2 units none of them fitted
@@ -168,6 +186,15 @@ its background there.
 The skins with their sky in model 101 (Floats Stadium, Poké Amie, Club DTP, Black Mesa, Dr. Wily) still had none on Stadium 2
 itself (bug report #1168): 101 is positions there, and only the signs were left. Its trainer's place, 110, is drawn like
 101 is elsewhere, and is where the sky goes now.
+
+**Models that stand by their root bone** (bug reports #1253 and #1255). Most of a stage's own code makes its model files as
+`grMadein`, which have a place, a turn and a size of their own, and the game puts those in the root bone of the file's first model
+(`grMadein::create`, `setCalcuCallbackRoot` with 7). Most models have nothing in that bone. The hall of Umamusume: Tracen
+Anniversary is turned upright and moved back by it: in the place of Stadium 2's search light (model 4) it lay around the camera, and
+all that was seen was blue. Galar Stadium, Black City, Piranha Heights and Bell Tower have such models too. The trainer's place
+isn't made that way, and shows a model as it is, so the first file like this (`Models::askew`) goes there, before any other that
+needs a place. There is one such place: with two of them, another layout comes first (`unseen`). The code most stages run with
+(`Place::blind`) shows all files as they are, which is why the same skin was right on Stadium 2's Z layout.
 
 **Ground on nothing.** Some stock ground hangs on a bone that no model of its stage has, and lies where it is written. A
 skin with such a bone would take it along, a third of a unit down on Metal Cavern, so it isn't for that layout. Ground

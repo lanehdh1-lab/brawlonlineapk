@@ -29,6 +29,7 @@
 #include <picojson.h>
 
 #include "Common/CommonTypes.h"
+#include "BrawlOnline/Rollback/OfflineMatch.h"
 
 namespace Core
 {
@@ -93,6 +94,11 @@ u32 SessionAddress();
 u32 SessionSize();
 // Where the plugin says which song it drew last (ppom.h songPicked, a u32), 0 without one.
 u32 SongPickedAddress();
+// Where the plugin says what time it told the match's stage (ppom.h Skins.stageTime, a u64), 0 without one.
+u32 StageTimeAddress();
+// SESSION for an offline match's replay, as the plugin's own version has it: who plays what on which
+// stage, by the plain rules of it. Playback puts the match's own setup over what comes of it.
+std::vector<u8> OfflineSession(const Gprb::OfflineMatch::Setup& setup, bool special);
 
 // From the frame-end HLE hook (CPU thread), every game frame.
 void OnFrameEnd(const Core::CPUThreadGuard& guard);
@@ -134,6 +140,12 @@ void SetHandOff(bool hand_off);
 // The character (gmCharacterKind) of the player's last lock-in, 0xFF none: a game switch places it
 // on the new game's character select (docs/design/game-switch.md §4.3). Any thread.
 u8 LastLockKind();
+
+// waiting-room.json in the launcher's online folder (Settings > Game > Waiting Room, changed while the
+// game runs): {"version": 1, "cpuLevel": -1..9, "cpuCharacter": n}, as [Online] WaitingRoomCpuLevel and
+// WaitingRoomCpuCharacter (OnlineSettings.h). Taken into the config and deleted; the next room has it.
+// Rooms' file poll calls it.
+void PollLauncherFile(const std::string& online_dir);
 
 // For the harness (`game_bridge_status`).
 picojson::object Status();

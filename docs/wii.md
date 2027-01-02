@@ -68,7 +68,12 @@ A PC runs the game several times faster than the screen and saves its whole stat
 - **Memory decides the cost.** The CPU reads the second memory (MEM2) at some 140 MB/s, and saving a frame copies
   about 220 pages. So `l2Features` switches on what the game leaves off in the L2 cache (64-byte fetches, a second
   castout buffer, a second miss under way), as libogc's `L2Enhance` does. That happens once, when the module is loaded
-  at the main menu, and it makes the whole game faster. Pages are copied by the CPU or by the locked cache's DMA:
+  at the main menu, and it makes the whole game faster. The game counts on 32-byte fetches in one place, though: a
+  skeleton worked out in the locked cache goes to memory by DMA, past the caches, and a 64-byte fetch of what lies beside
+  it brings its old last matrix back. That is the one a fighter's shield hangs on, so shields were drawn the size of a
+  fist, or jumped between small and big, in some matches, offline too. `dropEnds` takes those lines out again right
+  before each such DMA. (Dolphin has no second cache and never shows this.) Pages are copied by the CPU or by the locked
+  cache's DMA:
   `measure` checks and times both at the session's first match and takes the faster one that is right. The caches' work
   for all pages comes first and the copies after it: between two copies the same work waits for the bus and takes four
   times as long.
@@ -229,6 +234,9 @@ By hand: `attrib +A "E:\Project+\pf\plugins\PPOnline.rel"`.
 **Other mods' plugins move out of the way.** Project+ loads every plugin in that folder, and some crash the game beside
 ours (Training Mode's does). Make SD card moves each one that is neither Project+ 3.2.1's nor ours to `pf/plugins/Old`, which the
 game doesn't search, with a `README.txt` that says why. Cards without Brawl Online keep theirs where they are.
+The app does the same each time it looks at the card (`plugins.h`), for cards made by hand: Project+ 3.2.0 had a
+`Physics.rel` that 3.2.1 took out, and 3.2.1 unpacked over a 3.2.0 card leaves it there. The game then lands an air dodge
+of one frame sooner than the opponent's does, and the match ends as a desync (bug #1259).
 
 ## The app's start
 
@@ -394,8 +402,8 @@ with this. A mod whose stages ask for uneven numbers gains the same.
 
 Every online game is kept as a `.brep` in `Brawl Online Replays` on the SD card, named and built as the PC client's
 (docs/design/replays.md): the same game id, setup and inputs, so it plays back in the launcher once copied into its
-replay folder. Off: the app's Options, Save replays (`plugins/bo-noreplay.bin` on the card). Not with the game on USB
-(its driver drops writes), and not for offline games. `source/wii/replay_tape.cpp` is the format, `replay.cpp` the
+replay folder. Off: the app's Preferences, Save Replays (`plugins/bo-noreplay.bin` on the card). Not with the game on USB
+(its driver drops writes). `source/wii/replay_tape.cpp` is the format, `replay.cpp` the
 console's side; both are in the plugin (the heap of the two blocks has 4 KB to spare).
 
 - **In the match** only the pads of a frame that is final are looked at, once: never a guessed frame, nor one played again
@@ -404,6 +412,11 @@ console's side; both are in the plugin (the heap of the two blocks has 4 KB to s
   compression and no checksum of its own; the state's checksums are the ones made for the opponent anyway.
 - **The memory** is one block of the Network heap, taken when both sides have loaded: up to 257 KB for two players and
   about 500 KB for four, always leaving 128 KB. 8 minutes fit. When it is full the replay ends there (`complete` false).
+- **Offline games** (2027-01-01, bug report #1278) are kept too: every match of the game's own Versus and Special Versus
+  (not P+'s All-Star), with "Offline" in its name and P1 to P4 for its players (docs/design/replays.md, "Offline games").
+  The game runs as it does without them, also when it is late: a frame of the file is one of the game's own steps
+  (`hkStep` and `hkStepEnd` in `online.cpp`, `offline_replay.inc`), of which a late console does several for one picture. No account is
+  needed. The same memory, switch and limits as an online game's.
 - **After the match**, once it has left the screen, a thread below the game's priority turns it into the file and writes it in
   pieces of 16 KB, giving the game's own reads their turn in between. If it is still writing when the next match begins,
   that match goes without a replay instead of waiting.
@@ -429,8 +442,21 @@ zip. By hand: the same files on the card.
 | `bo-net.txt` | `Project+/pf/plugins/bo-net.txt` | the steps to the server and the last two matches (above) |
 | `start.txt` | the app's folder | the app's own start |
 | `channel.txt` | - | how adding the Wii Menu channel went |
-| `card.txt` | - | console, IOS, versions, options, free space, the plugin folder |
+| `card.txt` | - | the console (below), versions, options, drives, free space, the plugin folder |
+| `loader.txt` | `sd:/debug.txt`, then the app's folder | what Project+'s loader did, after a start that failed twice (below) |
+| `loader.cfg` | `Project+/launcher` | the loader's settings: cIOS, USB port |
 | `last-game.brep` | `Brawl Online Replays` | the newest replay, up to 1 MB |
+
+**The console** in card.txt (`wii/app/console_info.h`): Wii or Wii U, the Wii Menu's version, region, boot2, Homebrew Channel; cable,
+480p, 4:3 or 16:9; controllers; every IOS with its version, and for each cIOS whose files it is made of ("249 v21010, 24
+files, 19 of them IOS 56's": the base, which a version doesn't tell); what is in which USB port (`usb_ports.h`, read from the
+USB controllers; the numbers are the loader's). No serial number, name or address. Tests: `tools/wii/test_usb_ports.py`; the
+rest in Dolphin, which has no USB controllers. Not yet seen from a real Wii.
+
+**A Play that stays black** leaves no game log. The app writes down each Play (`play.txt`), and its next start looks whether the
+game left a log: card.txt's "last Play:" has the loader's arguments and "the game came up" or "no log from the game". After
+the latter the next Play has `-debug=1`: Project+'s loader then writes each step to `sd:/debug.txt`, which goes into the report
+as `loader.txt`. Every second start only, in case it is the log that fails. Not with Project+ on USB.
 
 **The game's log** (`source/wii/game_log.cpp`) is text, a line per event with the seconds since the start: scenes with the
 free memory of four heaps, each fight's stage, fighters, opponent and how it ran, every step of the network, what the
@@ -447,9 +473,10 @@ about 10 KB a file, one file, at least four seconds apart.
   of the frame: the value that differs is where to look. Only when the console saw it first: often the PC does and ends the
   match, and the log has `failed 6` (the opponent gone) instead. The PC's replay then has both checksums.
 - **A crash** is written before Brawl's own crash screen: where, who called it, registers, and where the modules were
-  (the screen comes up to 6 seconds later than it did). The app then says so on its first screen. Not written: a crash
-  with interrupts off, and a game on USB (its driver drops writes).
-- **What it costs**, measured on a Wii: 0.3 microseconds a frame, and 31 KB of the StockResource heap, which has 85 KB free on a
+  (the screen comes up to 6 seconds later than it did). The app then says so on its first screen. One with interrupts off too, in
+  an interrupt's handler or rollback's own trap, where nobody may sleep: the thread that was running then goes on with the crash
+  on a stack of its own (`goOn`). Not written: a game on USB (its driver drops writes), and a console that stops altogether.
+- **What it costs**, measured on a Wii: 0.3 microseconds a frame, and 39 KB of the StockResource heap, which has 85 KB free on a
   console (129 in Dolphin) and which a match doesn't touch.
 - **A game that stands still** for 15 seconds is written with where its thread stands, and when it went on, if it does.
 - An address in `PPOnlineMain.elf` is the log's minus where that module's code starts; `tick` in the log is
@@ -494,15 +521,64 @@ Project+ started from its own launcher has neither.
 
 ## Project+ on a USB drive
 
-Brawl may be on USB, Project+ may not: its own loader reads it from the SD card only. The app knows Seimy's USB build of
-that loader and the USB reader's codes, but no download of ours has that loader, and the port's notes have no start from
-USB alone that worked on a real Wii. Everything unpacked onto a USB drive (bug report #1224) gets "Copy apps and Project+
-from the USB drive to an SD card." on the home screen.
+**Experimental: everything on one FAT32 USB drive, no SD card** (app 4): `apps`, `Project+` and Brawl. Project+'s own loader
+reads Project+ from the SD card only. Seimy's USB build of it is the same file but for 256 bytes, so the app makes it from the
+drive's `apps/project+/loader.dol` as `apps/brawl-wii-check/loader.dol` (`usb_only.h`), and then puts the USB reader's codes
+in place as `Project+/RSBE01.GCT` (`game.h`). Both are checked by hash, and are made again when they are missing or damaged. Any
+of the downloads works, and Make SD card onto the drive.
+
+- With Project+ on an SD card too, the SD card's is played, unless Options > Sources says USB.
+- The same files copied to an SD card: the app puts Project+'s own loader and codes back.
+- The game can't write to the drive: no replays, no `bo-log.txt`, and a sign-in in the game lasts until a restart (one in the app
+  is kept). There is no room for the lag codes. Options leaves out Less input lag, and Preferences Save Replays.
+- Seen on a real Wii: one start with these two files, put there by hand (Seimy, bug reports #1252 and #1254, 2027-01-01, app 3
+  and game 3, Wii Lite, split .wbfs). No online match yet. Before that, builds up to December 19 stopped at a black screen:
+  a read of the drive never came back while Brawl was read from it too. Dolphin can't show that.
+
+Test: `tools/wii/test_usb_only.py`.
 
 Brawl on a USB drive is looked for in the drive's first folder, `wbfs` and `games` (`media.h`): .wbfs or .iso, whole or
 split, on FAT32. What is named after another game's disc ID, as USB loaders name them, is passed over unopened; with no
 Brawl among the rest, that is opened too. Until app 4 the search ended after 512 entries of the drive, and a game's
 folder takes about 5: with some 125 games before it, Brawl was not found and the app asked for the disc.
+
+**Brawl's file has to have the disc ID in its name**, on USB as on SD. Project+'s loader gets "RSBE01" and looks in `wbfs` only:
+`wbfs/RSBE01/RSBE01.wbfs`, `wbfs/<title> [RSBE01]/RSBE01.wbfs`, `wbfs/RSBE01_<title>/RSBE01.wbfs`, `wbfs/RSBE01.wbfs` or
+`wbfs/<title> [RSBE01].wbfs` (.iso too), a second part beside it as `.wbf1`. Anything else, `wbfs/RSBE01/brawl.wbfs` say, it
+doesn't find, and it ends without a word on a black screen (its log stops after `Disc_Init`, with no `Boot Game:`). Up to app 4
+only the SD card's name was checked (bug #1287); now Play is grey and the app says "Rename Brawl to
+wbfs/RSBE01/RSBE01.wbfs on the USB drive." Test: `tools/wii/test_brawl_names.py`.
+
+**A drive formatted as WBFS** (Wii Backup Manager, older USB loaders), the whole drive or one partition of it, has a table of games
+in place of folders and files. Project+'s loader plays from one by itself, and up to app 4 only the app refused it ("The USB
+drive is WBFS. It has to be FAT32."). Now it finds Brawl there (`wbfs_drive.h`): the game with the disc ID RSBE01, no name to get
+right. Project+ stays on the SD card. The loader takes the drive's first WBFS partition (MBR, extended or GPT, after FAT32 and NTFS
+ones too) and then looks nowhere else, so the app does the same: with Brawl as a file on a FAT32 partition beside it, it says
+"Brawl has to be on the USB drive's WBFS partition." Test: `tools/wii/test_wbfs_drive.py`.
+
+With USB or SD picked in Options > Sources and no Brawl to play there, the home screen says which it is: none in `wbfs`, a
+Brawl of another region, or a file named as Brawl that can't be read (a compressed image, say). Up to app 4 each was "No Brawl
+on the USB drive.", and so was a drive that wasn't mounted (bug #1284). card.txt has the lines "Brawl on SD:" and "Brawl on
+USB:": copies, entries read, games passed over for their name, where the first Brawl is, and the first file that can't be read.
+
+The drive is mounted at the app's start, and looked for again while the home screen is open and it isn't there
+(`usb_drive.h`): each new set of USB devices gets five looks, two seconds apart. IOS lists its USB devices a moment after it
+is asked and libogc doesn't wait for that, and a hard disk may still be spinning up; up to app 4 a drive missed at the start
+stayed missing (bug #1269). libfat takes FAT behind an MBR only. What else is on the drive is read from its first
+sectors (`usb_format.h`), and the app says it: "The USB drive is NTFS. It has to be FAT32." Windows formats a 1 TB disk
+as NTFS or exFAT. card.txt in a report has a line "USB drive:" with the state, the format and the devices' IDs, and "USB ports:" what is in which.
+
+**"Waiting for USB devices: 20 sec left"** is Project+'s loader (USB Loader GX), after Play. It starts on IOS 58, as the app,
+which sees a drive in either USB port. Then it goes on with cIOS 249, or 250, 222, 223, 245 to 248, whichever is there first,
+and opens port 0 only (`USBPort = 0` in Project+'s `launcher/loader.cfg`). So a drive in the other port is "USB US" in the app
+and not there for the loader, and the game doesn't start: try the other port (bug report #1281). `-usbport=2` would open both,
+but then the loader waits the whole 20 seconds unless there is a drive in each.
+
+**Brawl on USB or SD needs a cIOS**, d2x in slot 249 as a rule: the loader gives it the drive in the disc's place, which no IOS of
+Nintendo's can do. Without one it says nothing, the screen goes black and the game doesn't start. The app says so on the home screen
+(`usb_ios.h`: "Brawl on USB needs cIOS 249 (d2x) on this Wii.") and leaves Play on. card.txt has a line "cIOS:" for
+each of slots 200 to 255; v65280 is an empty one of Nintendo's. A cIOS that is there can still be too old,
+or on the wrong base, for the drive: that looks the same.
 
 ## Brawl's Wi-Fi code without a login
 
@@ -586,7 +662,35 @@ Pictures without a server: a build with `WII_CHAT_DEMO=1` has a made-up player "
 that line over the picture, which a console can't. A new number every second: the round trip the console measures
 all through the match, plus one frame, for the PC's number has a frame of polling in it. With 3 or 4 players it is the slowest connection's.
 It starts 56 of 640 units from the side: a tube TV that hides more than that cuts the word, not the number.
-Off: the app's Options, Show ping (`plugins/bo-noping.bin` on the card).
+Off: the app's Preferences, Show Ping (`plugins/bo-noping.bin` on the card).
+
+## Preferences
+
+Options > Preferences in the app (`wii/app/preferences.h`) is one scrolling list of what the PC's launcher has in Settings and
+a console can have too. They are kept on the card and read by the game once, at its main menu: a change counts from the next Play.
+
+| Row | The launcher's | Kept in | In the game |
+| --- | --- | --- | --- |
+| Pause Behavior | the same | `bo-prefs.bin` hold | `LOCAL.codes` bit 2; below |
+| Results Screen | the same | results | `LOCAL.codes` bit 3 (docs/game-code.md, Results screen) |
+| Waiting Room, CPU Character | the same | cpu, cpuKind | `SKINS.roomCpu`, `roomCpuKind` (`training_room.cpp`) |
+| Chat | Disable Chat | noChat | the chat's block is not loaded, and the server is told: nobody's lines come |
+| Ranked Opponent's Name | Ranked Opponent: Blind | blind | "????" in the lines and on the stage select, "[Hidden]" under the damage. The replay has the name |
+| Show Ping | - | `bo-noping.bin` | `match_hud.cpp` |
+| Save Replays | the same | `bo-noreplay.bin` | `replay.cpp` |
+| Potato Mode | the same | potato | `LOCAL.potato` (`potato.cpp`) |
+| Screen Shake, Red Flash on Missed L-Cancel | the same | noShake, redFlash | `LOCAL.codes` bits 0 and 1 |
+
+- `plugins/bo-prefs.bin` is 32 bytes, `include/wii/prefs.h`, the same header for the app and the plugin. 0 is the default of every
+  byte; a new setting takes the next spare one. Dolphin writes `LOCAL` and `SKINS` on a PC, `source/wii/prefs.cpp` here.
+- Hold is Project+'s own "Hold Start to Pause" for a GameCube controller. That code is in the GameCube pads' read only, so a
+  Classic Controller's or Wii Remote's START is held back by `prefs::holdStart`: 50 frames, and a tap goes on from a pause.
+- The results screen can last half a minute, and no inputs come during it: once a match is decided the other players' pongs count
+  as a sign of life (`Lobby::over`, `MeshRoom::over`), or the console took them for gone after 7.2 s. A room has its next game
+  at once. The others are not told that this player is on the results screen, as a PC tells them.
+- Less input lag is a row of Options itself (`lag.bin` in the app's folder): it is for offline play too.
+- Left out: the input delay (the console picks it), and music on or off, which Brawl has itself (Options > Sound).
+- Tests: `harness/tests/test_wii_preferences.py`.
 
 ## The room's tags
 
@@ -630,10 +734,14 @@ Options > Add to Wii Menu puts a Brawl Online channel in the Wii's own memory. I
 it goes back to the Wii Menu. So the app's updates need nothing from it. The row is there while the Wii has no channel or an
 older one; a channel that the player deleted is offered again, never added by itself.
 
-`wii/channel/channel.wad` is built into the app (871 KB) and committed, because it hardly ever changes. After a change in
+`wii/channel/channel.wad` is built into the app (1.3 MB) and committed, because it hardly ever changes. After a change in
 `wii/channel`, or to the opening's pictures (`wii/art/opening.bin`, the channel's too): raise `VERSION` in `build.py`, run
 `build.sh`, copy its `channel.wad` there (`tools/wii/test_channel.py` fails without that). The title is Seimy's, `BOWI`, whose app adds theirs
 (version 2) by itself: ours replaces it and there is only ever one.
+
+Its music is the start of Project M's title theme in Project+'s version, 8 bars that go round: `sound.bns`, 429 KB for 15.6 seconds (stereo,
+24 kHz), made by `sound.py`, which says where the cut is. The app is 3.2 MB with it, and no app over 4 MB can be downloaded
+(`wire::Max`): the whole piece, 57 seconds, would not fit.
 
 - **It is added before the Wii Remote and the network are up.** The app restarts for it (`-add-channel`). Seimy's Wii
   stopped twice in the Wii Remote's code after it was added with that running.
@@ -782,7 +890,7 @@ which a game on USB needs with the USB reader's codes added. The zips on the sit
 and the one for less input lag alone has Project+'s `RSBE01.GCT` with our codes added. The app checks the files of Project+ it depends on
 by hash (`RSBE01.GCT`, `gc.txt`, the loader and four menu files); costumes, music and stages may be anyone's.
 The Wii Menu channel's certificates, ticket and headers are from the Open Shop Channel's forwarder (`wii/channel/base.bin`). Its
-sound is silence: Seimy's has the one of Brawl's own channel.
+music is a track of Project+'s (`sound.bns`), in place of the sound of Brawl's own channel that Seimy's has.
 
 ## Tests
 

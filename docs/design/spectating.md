@@ -88,7 +88,7 @@ The alternative, streaming state, has two problems. A playable state is the roll
 
 - The **launcher** holds the WebSocket and appends the chunks to `<playback user folder>/Spectate/<stream>/<game>.brep`. The playback Dolphin stays as `replays.md` §6.2 has it, with no login and no sockets. It follows the growing file in `mirror` mode, as Slippi's mirror mode follows a growing `.slp`.
 - The file **is** the client cache. Seeking back reads it, and so does the keyframe store (`ReplayKeyframes`, every 5 s, 768 MB cap). The server is never asked again.
-- A game watched to its end is kept as a replay (§6.1, "Save Spectated Games"). The files have no `FTRM`, so their stats page says stats aren't available, as it already does for a `.brep`.
+- A game watched to its end is kept as a replay (§6.1, "Save Spectated Games"). The stream has no `FTRM`, so the spectator's own game makes it: it runs every frame of the match (a joiner's catch-up starts at the first frame too), reads the fighter memory the players' games read, and writes it to `<game>.brep.fighters` (`ReplayRecorder.h` `WatchFighters`, both engines; `.part` until the game's last frame ran; a frame run again after a seek counts once; a game that desynced leaves none). The launcher puts it into the copy it keeps (`replays/src/highlights/fighter_memory.rs`), which then has the chunks a player's own file has (only addresses, object ids and bytes the game never wrote differ), so stats and highlights work as for any replay. A game left before its end, or watched before 2027-01-02, has none, and its stats page says so.
 
 ## 4. Players come first
 
@@ -265,6 +265,7 @@ The ballpark: CPU, RAM and disk allow **thousands** of concurrent games, far bey
     - It catches up to live as any switch does.
     - The launcher fetches `/v1/live` once at that moment, so this works even when the Spectate tab isn't showing.
     - A set's next game is not the end of the stream: Auto play stays for game 2, as without it.
+    - **Clip mode holds a set's game at its end too**, with or without Auto play (2027-01-02, bug report #1288: a clip of a game's last seconds was lost as the next game started). Clip mode left there, "Next game in 5 s." counts down first, with the same X (this game stays until Play); left before the end, the game plays on and the next one follows with no countdown. The Close setting's countdown waits for clip mode as well. Play at the game's end in clip mode plays the clip again. (`HeldForClip` in `ReplayPlayback.cpp`.)
     - Auto play **overrides** "Close Dolphin after a spectated game ends" (the user, 2026-10-13): with Auto play on, Dolphin never closes at a stream's end. With no other live game, it holds the last frame with "Waiting for the next live game…" and the launcher polls `/v1/live` every 3 s until one starts.
     - Turning Auto play off while watching takes effect at the next end.
   - **Why not close at once:** that cuts off the last KO and the result. **Why not black:** an empty window looks broken and gives the spectator nothing to do. Clicking another game from the end screen switches to it, as always.

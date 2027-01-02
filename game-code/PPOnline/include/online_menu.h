@@ -80,6 +80,7 @@ namespace OnlineMenu {
     // just written); 0x78 none or no empty record left. Given back by releaseBorrowedTags.
     void tagRecords(const u16* const* names, u8* out, u8* renamed);
     void releaseBorrowedTags();          // empties the records tagRecords named
+    const u16* tagName(u8 index);        // a save tag record's name (5 UTF-16 characters), NULL for none (0x78)
     bool playsReplay();                  // the online match is a replay (also a spectated game)
     bool padHeldFromBefore(int pad);     // online CSS: this controller still holds a button from the menu before
     bool randomFilterBlocked();          // online CSS is locked, in a popup, keypad, or replay
@@ -87,7 +88,8 @@ namespace OnlineMenu {
 
 namespace RoomCss {
     // The other players' panels on a room's CSS (room_css.cpp).
-    enum PanelKind { PV_CLOSED = 0, PV_SEARCHING = 1, PV_CHOOSING = 2, PV_READY = 3, PV_IN_GAME = 4 };
+    enum PanelKind { PV_CLOSED = 0, PV_SEARCHING = 1, PV_CHOOSING = 2, PV_READY = 3, PV_IN_GAME = 4,
+                     PV_RESULTS = 5 };   // on the last game's results screen: "Results..."
     const int NAME_CHARS = 15;
     const int NAME_SIZE = NAME_CHARS * 3 + 1;   // a name as UTF-8 (BMP: at most 3 bytes a character)
     struct PanelView {
@@ -115,6 +117,10 @@ namespace RoomCss {
     // meSittingOut: the local player sits out (their own card grey, "SIT OUT" on its plate).
     void tick(const PanelView views[3], bool teams, int myTeam, int myStars, const char* myName, bool meReady,
               int boxKind, int lockedStocks, bool meSittingOut);
+    // Direct, Unranked and Ranked (no panels of the others): the first "Seeking.." box says "Results..."
+    // while the opponent is on the results screen. Every frame of that CSS.
+    void opponentResults(bool on);
+    u8 resultsBadges();                  // the areas whose badge says it (bits)
     enum BoxKind { BOX_NONE = 0, BOX_STOCKS = 1, BOX_HP = 2 };
     u8 myStocks();                       // the count picked on the local panel's STOCKS box, 0 none
     u16 myHp();                          // stamina: the HP picked on the local panel's box, 0 none (150)
@@ -129,8 +135,9 @@ namespace RoomCss {
     bool teamsShown();                   // the panels are in the team battle look
     // The local panel's costume set by the plugin, its picture drawn again: the room's TEAMS in the
     // teams' costumes gives the player their team's (OnlineMenu's tickRoom). Nothing without a
-    // character on the panel (none, Random).
-    void setMyCostume(int costume);
+    // character on the panel (none, Random). `css`: the character drawn, its form's where the panel
+    // is on one (an L-load).
+    void setMyCostume(int css, int costume);
     // The local panel's character set by the plugin, its picture and name with it; the coin stays
     // where it is (OnlineMenu's showDraw).
     void showMyDraw(int css, int costume);
@@ -150,6 +157,8 @@ namespace OnlineMatch {
     void install(CoreApi* api);
     void tickMatch();                 // every frame in scMelee
     void offMatch();                  // every frame outside scMelee
+    void tickResults();               // every frame: the results screen after an online match
+    bool resultsShown();              // it is on (or loading)
     void onFrameDrawn();              // every drawn frame (MatchHud's hook)
     bool disconnectShown();
     bool quitHintShown();             // Unranked: this player's START shows the quit hint
@@ -206,6 +215,7 @@ namespace NetMenu {
     void onlineMenuEntered(int mode);
     void setReturnButton(int b);         // WITH FRIENDS' button to highlight when it opens again
     void ensureWifiTask();               // muWifiInterfaceTask, which the Wi-Fi CSS needs
+    void dropWifiTask();              // ... and its end, as Brawl's disconnect ends it
     void dropWifiTaskOffline();          // and gone again outside the Wi-Fi sequence and the menus
 }
 

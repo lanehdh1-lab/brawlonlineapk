@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -208,7 +209,7 @@ constexpr s64 CLIP_LOCKOUT = 5 * 60;
 struct ClipWatch
 {
   u16 buttons = 0;  // 0: off (no hotkey, or a game not saved)
-  int port = -1;    // the recording player's, 0-3
+  u32 ports = 0;    // the recording player's; of an offline game every player's (not a CPU's)
   s64 last = -1;    // the newest frame looked at
   u32 run = 0;
   s64 locked_until = -1;
@@ -237,6 +238,8 @@ std::string s_last_path;
 
 const char* ModeName(const MatchMeta& m)
 {
+  if (m.offline)
+    return "offline";
   if (m.room)
     return "room";
   switch (m.mode)
@@ -258,6 +261,8 @@ const char* ModeName(const MatchMeta& m)
 
 const char* ModeLabel(const MatchMeta& m)
 {
+  if (m.offline)
+    return "Offline";
   if (m.room)
     return "Room";
   switch (m.mode)
@@ -304,7 +309,7 @@ std::string PlayerLabel(const BeginInfo& info, int port)
 {
   std::string name = FileNamePart(info.meta.players[port].name, 16);
   if (name.empty())
-    name = fmt::format("P{}", port + 1);
+    name = info.meta.cpu[port] >= 0 ? "CPU" : fmt::format("P{}", port + 1);
   return fmt::format("{} ({})", name, Online::GameSetup::CharacterName(info.char_kind[port]));
 }
 
@@ -345,6 +350,8 @@ std::string FileStem(const BeginInfo& info)
   std::string who;
   for (const auto& s : sides)
     who += (who.empty() ? "" : " vs ") + s;
+  if (info.meta.offline)
+    return fmt::format("{} {} - {}", when, ModeLabel(info.meta), who);
   return fmt::format("{} {} G{} - {}", when, ModeLabel(info.meta), std::max<u32>(info.game, 1), who);
 }
 
@@ -411,16 +418,22 @@ std::string InfoJson(const BeginInfo& info)
     p["characterId"] = picojson::value(static_cast<double>(info.char_kind[port]));
     p["character"] = picojson::value(Online::GameSetup::CharacterName(info.char_kind[port]));
     p["costume"] = picojson::value(static_cast<double>(info.costume[port]));
+    if (info.meta.cpu[port] >= 0)
+      p["cpu"] = picojson::value(static_cast<double>(info.meta.cpu[port]));
     p["teamId"] = info.teams ? picojson::value(static_cast<double>(info.team[port])) : picojson::value();
     players.emplace_back(p);
   }
   o["players"] = picojson::value(players);
   if (!info.meta.rules.empty())
     o["rules"] = picojson::value(info.meta.rules);
-  picojson::object recorder;
-  recorder["port"] = picojson::value(static_cast<double>(info.local_port + 1));
-  recorder["role"] = picojson::value(info.host ? "host" : "joiner");
-  o["recorder"] = picojson::value(recorder);
+  // (Nobody's of an offline game's players is the account's: none of them is "mine" in the launcher.)
+  if (!info.meta.offline)
+  {
+    picojson::object recorder;
+    recorder["port"] = picojson::value(static_cast<double>(info.local_port + 1));
+    recorder["role"] = picojson::value(info.host ? "host" : "joiner");
+    o["recorder"] = picojson::value(recorder);
+  }
   picojson::object build;
   build["dolphin"] = picojson::value(Common::GetScmDescStr());
   build["sim"] = picojson::value(static_cast<double>(info.sim_version));
@@ -682,6 +695,159 @@ void ReadFighterMemory(Core::System& system, int port, u8* out)
   }
 }
 
+// ---- A spectated game's fighter memory (ReplayRecorder.h WatchFighters) ----
+
+namespace
+{
+struct WatchedFighters
+{
+  std::string path;  // empty: nothing is kept
+  std::array<u8, 16> uid{};
+  std::shared_ptr<Writer> out;  // the writer thread's, once the first frame came
+  s64 next = -1;
+  FighterChunk chunk;
+};
+// Armed by the playback's thread, filled by the CPU thread.
+std::mutex s_watched_mutex;
+WatchedFighters s_watched;
+
+std::string PartPath(const std::string& path)
+{
+  return path + ".part";
+}
+
+// The functions below run under s_watched_mutex.
+
+void GiveUpWatched()
+{
+  if (s_watched.out)
+  {
+    Writers().Push({[out = s_watched.out, part = PartPath(s_watched.path)] {
+                      out->Close();
+                      ::File::Delete(part, ::File::IfAbsentBehavior::NoConsoleWarning);
+                    },
+                    0});
+  }
+  s_watched = {};
+}
+
+void QueueWatchedChunk()
+{
+  if (s_watched.chunk.count == 0)
+    return;
+  FighterChunk chunk = std::move(s_watched.chunk);
+  s_watched.chunk = {};
+  const size_t bytes = chunk.data.size() * chunk.data[0].size();
+  const bool queued = Writers().Push({[out = s_watched.out, chunk = std::move(chunk)] {
+                                        // (A write that fails closes the file: it is never done.)
+                                        if (out->IsOpen() && !out->Append(CHUNK_FTRM, FLAG_DEFLATE, EncodeFighters(chunk)))
+                                          out->Close();
+                                      },
+                                      bytes});
+  if (!queued)
+  {
+    WARN_LOG_FMT(BRAWLBACK, "replay: the disk is not keeping up; no fighter memory of this spectated game");
+    GiveUpWatched();
+  }
+}
+}  // namespace
+
+void WatchFighters(const std::string& path, const std::array<u8, 16>& uid)
+{
+  std::lock_guard lk(s_watched_mutex);
+  GiveUpWatched();
+  s_watched.path = path;
+  s_watched.uid = uid;
+}
+
+void OnWatchedFrame(Core::System& system, s64 frame, s64 first, u32 ports)
+{
+  std::lock_guard lk(s_watched_mutex);
+  WatchedFighters& w = s_watched;
+  ports &= 0xF;
+  if (w.path.empty() || ports == 0)
+    return;
+  if (!w.out)
+  {
+    if (frame != first)
+      return;
+    w.out = std::make_shared<Writer>();
+    w.next = first;
+    Writers().Push({[out = w.out, path = w.path, uid = w.uid, spec = FighterSpecJson()] {
+                      const std::string part = PartPath(path);
+                      ::File::Delete(path, ::File::IfAbsentBehavior::NoConsoleWarning);
+                      ::File::Delete(part, ::File::IfAbsentBehavior::NoConsoleWarning);
+                      std::string error;
+                      if (!out->Open(part, uid, &error) || !out->Append(CHUNK_FTSP, 0, Bytes(spec)))
+                      {
+                        WARN_LOG_FMT(BRAWLBACK, "replay: no fighter memory of this spectated game ({}: {})", part,
+                                     error);
+                        out->Close();
+                      }
+                    },
+                    0});
+  }
+  if (frame != w.next)
+    return;
+  const u32 block = FighterBlockBytes();
+  FighterChunk& c = w.chunk;
+  if (c.count == 0)
+  {
+    c.first_frame = static_cast<u32>(frame);
+    c.ports = static_cast<u8>(ports);
+    c.block = block;
+    c.data.assign(static_cast<size_t>(std::popcount(ports)), {});
+  }
+  size_t i = 0;
+  for (int port = 0; port < PORTS; ++port)
+  {
+    if (!((ports >> port) & 1))
+      continue;
+    auto& d = c.data[i++];
+    d.resize(d.size() + block);
+    ReadFighterMemory(system, port, d.data() + d.size() - block);
+  }
+  ++c.count;
+  ++w.next;
+  if (c.count == FRAMES_PER_CHUNK)
+    QueueWatchedChunk();
+}
+
+void RestartWatchedFighters()
+{
+  std::lock_guard lk(s_watched_mutex);
+  const std::string path = s_watched.path;
+  const std::array<u8, 16> uid = s_watched.uid;
+  GiveUpWatched();
+  s_watched.path = path;
+  s_watched.uid = uid;
+}
+
+void EndWatchedFighters(s64 last)
+{
+  std::lock_guard lk(s_watched_mutex);
+  if (s_watched.path.empty())
+    return;
+  if (last < 0 || !s_watched.out || s_watched.next != last + 1)
+  {
+    GiveUpWatched();
+    return;
+  }
+  QueueWatchedChunk();
+  if (!s_watched.out)
+    return;
+  Writers().Push({[out = s_watched.out, path = s_watched.path] {
+                    const bool whole = out->IsOpen();
+                    out->Close();
+                    if (whole && ::File::Rename(PartPath(path), path))
+                      INFO_LOG_FMT(BRAWLBACK, "replay: the spectated game's fighter memory is in {}", path);
+                    else
+                      ::File::Delete(PartPath(path), ::File::IfAbsentBehavior::NoConsoleWarning);
+                  },
+                  0});
+  s_watched = {};
+}
+
 // ---- Recording ----
 
 bool Saving()
@@ -710,7 +876,8 @@ bool Begin(Core::System& system, const BeginInfo& info)
     Abort();
   const std::string info_json = InfoJson(info);
   // The launcher's Discord activity shows this game (game-status.json `game`), recorded or not.
-  Online::Rooms::SetGame(info_json);
+  if (!info.meta.offline)
+    Online::Rooms::SetGame(info_json);
   const bool save = Saving();
   const bool stream = Streamed(info.meta);
   if (!save && !stream)
@@ -741,7 +908,12 @@ bool Begin(Core::System& system, const BeginInfo& info)
   if (save && info.local_port >= 0 && info.local_port < PORTS && ((s_rec.ports >> info.local_port) & 1))
   {
     s_clip.buttons = static_cast<u16>(Config::Get(Config::ONLINE_CLIP_HOTKEY) & 0xFFFF);
-    s_clip.port = info.local_port;
+    s_clip.ports = 1u << info.local_port;
+    for (int p = 0; p < PORTS && info.meta.offline; ++p)
+    {
+      if (((s_rec.ports >> p) & 1) && info.meta.cpu[p] < 0)
+        s_clip.ports |= 1u << p;
+    }
   }
   s_rec.out = std::make_shared<Output>();
   s_rec.out->path = path;
@@ -825,11 +997,18 @@ void OnPass(s64 frame, const Slots& slots)
   }
   r.pads = slots;
   r.input = true;
-  if (s_clip.port >= 0)
+  if (s_clip.ports)
   {
     // gfPadStatus +0x0, a big-endian u32: the buttons are its low two bytes.
-    const size_t at = static_cast<size_t>(s_clip.port) * PAD_SIZE;
-    WatchClip(frame, static_cast<u16>((slots[at + 2] << 8) | slots[at + 3]));
+    u16 down = 0;
+    for (int p = 0; p < PORTS; ++p)
+    {
+      const size_t at = static_cast<size_t>(p) * PAD_SIZE;
+      const u16 b = static_cast<u16>((slots[at + 2] << 8) | slots[at + 3]);
+      if (((s_clip.ports >> p) & 1) && (b & s_clip.buttons) == s_clip.buttons)
+        down = b;
+    }
+    WatchClip(frame, down);
   }
   if (s_rec.next_emit < 0)
   {

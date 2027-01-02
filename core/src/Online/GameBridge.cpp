@@ -180,12 +180,17 @@ constexpr u32 SK_OFFLINE_SLOT = 0x14;
 // A replay's song (ppom.h songWanted, songPicked; reserved before 2026-12-29, a plugin from before
 // ignores the one and leaves the other 0).
 constexpr u32 SK_SONG_WANTED = 0x10, SK_SONG_PICKED = 0x18;
+// The CPU of this player's waiting room (ppom.h Skins.roomCpu / roomCpuKind): 1 + its level, 0 the
+// Sandbag; its gmCharacterKind, 0xFF random, 0xFE the player's own. They were reserved.
+constexpr u32 SK_ROOM_CPU = 0x1C;
 constexpr u32 SK_SEQ = 0x00, SK_COUNT = 0x16, SK_MAP = 0x20, SK_ENTRY = 8, SK_MAP_SIZE = 64;
 constexpr u32 SKINS_SIZE = SK_MAP + SK_ENTRY * SK_MAP_SIZE;  // 0x220
 // SKINS' pictures (a plugin with them has the larger section): picsBase (the plugin's: where its
 // four 64 KB buffers are, 0 none this boot), picsWant[4] (the plugin's: each port's skin key,
 // Online::Skins::PicturesFor), picsHave[4] (ours: the key whose pictures are in that port's buffer).
 constexpr u32 SK_PICS_BASE = 0x220, SK_PICS_WANT = 0x224, SK_PICS_HAVE = 0x234, SKINS_SIZE_PICS = 0x244;
+// The stage's clock (ppom.h stageTimeWanted, stageTime; a plugin with them plays offline replays).
+constexpr u32 SK_STAGE_TIME_WANTED = 0x244, SK_STAGE_TIME = 0x24C, SKINS_SIZE_OFFLINE = 0x254;
 constexpr u32 PICS_SIZE = 0x10000;
 constexpr u32 LAYOUT_SEQ = 0x00, LAYOUT_SET = 0x04, LAYOUT_VALUES = 0x08;
 constexpr u32 LAYOUT_MIN_SIZE = LAYOUT_VALUES + 4 * static_cast<u32>(GameBuild::Layout::SSS_CARDS_AT);
@@ -197,7 +202,8 @@ constexpr u32 L_READY_SECONDS = 0xF1, L_READY_PORTS = 0xF2;
 // Still v13 (it was padding): the launcher's Gecko Codes that are on, one bit each (ppom.h
 // Local.codes, CODE_*). A plugin without it ignores the byte.
 constexpr u32 L_CODES = 0xF3;
-constexpr u8 CODE_NO_SCREEN_SHAKE = 1 << 0, CODE_RED_FLASH_L_CANCEL = 1 << 1, CODE_HOLD_TO_PAUSE = 1 << 2;
+constexpr u8 CODE_NO_SCREEN_SHAKE = 1 << 0, CODE_RED_FLASH_L_CANCEL = 1 << 1, CODE_HOLD_TO_PAUSE = 1 << 2,
+             CODE_RESULTS_SCREEN = 1 << 3;
 // v12: the shape this machine shows the picture at, width / height (f32, big-endian): 0 = as the
 // game draws it (ppom.h Local.aspect).
 constexpr u32 L_ASPECT = 0xF4;
@@ -211,6 +217,9 @@ constexpr u32 L_LOCK_ASL_HIGH = 0x1A0;
 // (still v15) 1: L_ASPECT is Options > Screen > Standard's picture, so a match is drawn as Brawl's
 // own 4:3 looks (ppom.h Local.standard).
 constexpr u32 L_STANDARD = 0x1A1;
+// (still v15) The results screen after an online match (ppom.h Local.results / resultsPorts): game,
+// 1 while this player is on it; Dolphin, the other players on theirs (bits).
+constexpr u32 L_RESULTS = 0x1A2, L_RESULTS_PORTS = 0x1A3;
 using CssPick = std::array<u8, 4>;  // present, CSS id, costume (including alt), slot colour
 constexpr u32 PX_V9 = static_cast<u32>(Gprb::Session::PORT_EXTRA_V9_SIZE);
 constexpr u32 PX_MORE = static_cast<u32>(Gprb::Session::PORT_EXTRA_SIZE) - PX_V9;
@@ -288,6 +297,8 @@ constexpr u32 SPX_LEDGE_GRAB_LIMIT = 0x29;
 // The next: Lucario's 999% taunt is off (MatchInfo::no_max_aura; ppom.h Special.noMaxAura).
 constexpr u32 SPX_NO_MAX_AURA = 0x2A;
 static_assert(0x2C0 + SPX_NO_MAX_AURA == SESSION_NO_MAX_AURA);
+// The next: an offline replay's match was framed for a 4:3 screen (ppom.h Special.standardCamera).
+constexpr u32 SPX_STANDARD_CAMERA = 0x2B;
 static_assert(SPX_BRAWL_RULES + BRAWL_RULES_SIZE <= SPX_LEDGE_GRAB_LIMIT &&
               0x2C0 + SPX_LEDGE_GRAB_LIMIT == SESSION_LEDGE_GRAB_LIMIT);
 // v9: ppom.h PortExtra per in-game port (Gprb::Session::PortExtra's first PX_V9 bytes).
@@ -367,6 +378,8 @@ constexpr u8 MODE_TWOS = 5;
 // MODE_PAIR, docs/design/2v2.md "The pair room"): its match is the two partners in the waiting
 // room.
 constexpr u8 MODE_PAIR = 6;
+// An offline match's replay (ppom.h MODE_OFFLINE): the plugin sets its match up and leaves it alone.
+constexpr u8 MODE_OFFLINE = 7;
 // S_TEAMS: 0 a free-for-all; a team battle: 1 as recorded before 2026-10-21 (the players' own
 // costumes, no glow), 2 P+'s rainbow team battle (the players' own costumes and the team glow),
 // 3 its plain one (every player in their team's costume).
@@ -2335,6 +2348,8 @@ void PutCodes(std::vector<u8>& local, bool playing)
       codes |= CODE_RED_FLASH_L_CANCEL;
     if (playing && Config::Get(Config::ONLINE_HOLD_TO_PAUSE))
       codes |= CODE_HOLD_TO_PAUSE;
+    if (playing && Config::Get(Config::ONLINE_RESULTS_SCREEN))
+      codes |= CODE_RESULTS_SCREEN;
   }
   local[L_CODES] = codes;
 }
@@ -2506,7 +2521,9 @@ std::vector<u8> PlaybackSession(const std::vector<u8>& rec, u16 version)
   // (2v2 kept: its match differs from Unranked's, as L+R+A+START takes only the quitter out; a 2v2
   // replay with a quit played back as Unranked ended the game there for everyone and desynced,
   // the user's, 2026-11-03.)
-  out[S_MODE] = rec[S_MODE] <= MODE_TEAMS || rec[S_MODE] == MODE_TWOS ? rec[S_MODE] : 1;
+  out[S_MODE] = rec[S_MODE] <= MODE_TEAMS || rec[S_MODE] == MODE_TWOS || rec[S_MODE] == MODE_OFFLINE ?
+                    rec[S_MODE] :
+                    1;
   out[S_GAME] = rec[S_GAME] ? rec[S_GAME] : 1;
   out[S_LAST_WINNER] = rec[S_LAST_WINNER] < SESSION_PLAYERS || rec[S_LAST_WINNER] >= 0xFE ?
                            rec[S_LAST_WINNER] :
@@ -2610,6 +2627,8 @@ std::vector<u8> PlaybackSession(const std::vector<u8>& rec, u16 version)
       out[S_SPECIAL + SPX_BRAWL_RULES + k] = rec[S_SPECIAL + SPX_BRAWL_RULES + k] == 1 ? 1 : 0;
     out[S_SPECIAL + SPX_LEDGE_GRAB_LIMIT] = rec[S_SPECIAL + SPX_LEDGE_GRAB_LIMIT];
     out[S_SPECIAL + SPX_NO_MAX_AURA] = rec[S_SPECIAL + SPX_NO_MAX_AURA] == 1 ? 1 : 0;
+    out[S_SPECIAL + SPX_STANDARD_CAMERA] =
+        rec[S_MODE] == MODE_OFFLINE && rec[S_SPECIAL + SPX_STANDARD_CAMERA] == 1 ? 1 : 0;
     for (int i = 0; i < SESSION_PLAYERS; ++i)
     {
       if (!out[S_PLAYERS + i * SP_SIZE + SP_PRESENT])
@@ -2748,6 +2767,19 @@ void PutSongWanted(const Core::CPUThreadGuard& guard, const Located& loc, u32 so
     W32(guard, song, loc.skins + SK_SONG_WANTED);
 }
 
+// The time the stage of an offline game's replay is told, the recording's (0: the game's own clock).
+void PutStageClock(const Core::CPUThreadGuard& guard, const Located& loc, u64 clock)
+{
+  if (loc.skins == 0 || loc.skins_size < SKINS_SIZE_OFFLINE)
+    return;
+  const u32 at = loc.skins + SK_STAGE_TIME_WANTED;
+  if (R32(guard, at) != static_cast<u32>(clock >> 32) || R32(guard, at + 4) != static_cast<u32>(clock))
+  {
+    W32(guard, static_cast<u32>(clock >> 32), at);
+    W32(guard, static_cast<u32>(clock), at + 4);
+  }
+}
+
 void SyncPlayback(const Core::CPUThreadGuard& guard, const Located& loc,
                   const Gprb::Session::PlaybackView& pv)
 {
@@ -2763,6 +2795,17 @@ void SyncPlayback(const Core::CPUThreadGuard& guard, const Located& loc,
       ERROR_LOG_FMT(NETPLAY, "GameBridge: the game plugin (PPOM v{}) cannot play replays (v{} can)",
                     loc.version, PLAYBACK_MIN_VERSION);
       OSD::AddMessage("This game plugin cannot play replays. Update Brawl Online.",
+                      OSD::Duration::VERY_LONG, OSD::Color::RED);
+    }
+    return;
+  }
+  if (pv.offline && loc.skins_size < SKINS_SIZE_OFFLINE)
+  {
+    if (!s_playback_warned)
+    {
+      s_playback_warned = true;
+      ERROR_LOG_FMT(NETPLAY, "GameBridge: the game plugin cannot play an offline game's replay");
+      OSD::AddMessage("This game plugin cannot play replays of offline games. Update Brawl Online.",
                       OSD::Duration::VERY_LONG, OSD::Color::RED);
     }
     return;
@@ -2803,6 +2846,7 @@ void SyncPlayback(const Core::CPUThreadGuard& guard, const Located& loc,
   const std::vector<u8> session = PlaybackSession(pv.session, loc.version);
   PutPortSkins(guard, loc, {}, PlaybackSkins(pv, session));
   PutSongWanted(guard, loc, pv.song);
+  PutStageClock(guard, loc, pv.stage_clock);
   WriteBlock(guard, loc.session, session, &s_session_written, &s_session_seq);
 }
 
@@ -2885,6 +2929,20 @@ void PutSkinMap(const Core::CPUThreadGuard& guard, const Located& loc)
   }
   PowerPC::MMU::HostWrite<u8>(guard, static_cast<u8>(n), loc.skins + SK_COUNT);
   W32(guard, R32(guard, loc.skins + SK_SEQ) + 1, loc.skins + SK_SEQ);
+}
+
+// Settings > Game > Waiting Room, on the menus of the games this machine plays.
+void PutRoomCpu(const Core::CPUThreadGuard& guard, const Located& loc)
+{
+  if (loc.skins == 0)
+    return;
+  const int level = Config::Get(Config::ONLINE_ROOM_CPU_LEVEL);
+  const int character = Config::Get(Config::ONLINE_ROOM_CPU_CHARACTER);
+  const u32 cpu = level >= 0 && level <= 9 ? static_cast<u32>(level + 1) : 0;
+  const u32 kind = character == -2 ? 0xFE : character >= 0 && character < 0xFE ? static_cast<u32>(character) : 0xFF;
+  const u32 word = cpu << 24 | kind << 16;
+  if (R32(guard, loc.skins + SK_ROOM_CPU) != word)
+    W32(guard, word, loc.skins + SK_ROOM_CPU);
 }
 
 // A skin's pictures (docs/design/skins-library.md §8): when the plugin asks for a port's (picsWant,
@@ -3266,7 +3324,10 @@ void SyncSession(const Core::CPUThreadGuard& guard, const Located& loc)
   PutLayout(guard, loc);
   PutBannedKinds(guard, loc);
   if (!lobby.in_match)
+  {
     PutSkinMap(guard, loc);
+    PutRoomCpu(guard, loc);
+  }
   if (local.size() >= L_READY_PORTS + 1)
   {
     local[L_READY_SECONDS] = lobby.twos ? lobby.ready_seconds : 0;
@@ -3331,6 +3392,22 @@ void SyncSession(const Core::CPUThreadGuard& guard, const Located& loc)
       out[CUR_Y] = static_cast<u8>(static_cast<u16>(c.y) >> 8);
       out[CUR_Y + 1] = static_cast<u8>(c.y);
     }
+  }
+  // The results screen: this player on it, told to the others (the session's players; a room's
+  // members through mm, whose session is over by then), and theirs.
+  if (local.size() >= L_RESULTS_PORTS + 1)
+  {
+    const bool results = local[L_RESULTS] == 1;
+    Gprb::Session::SetLocalResults(results);
+    Rooms::SetResults(results);
+    u8 ports = lobby.results_ports;
+    for (int i = 0; in_room && i < SESSION_PLAYERS; ++i)
+    {
+      const auto& pl = room.view->slots[i].player;
+      if (pl && pl->results && i != room.view->you - 1)
+        ports |= static_cast<u8>(1u << i);
+    }
+    local[L_RESULTS_PORTS] = ports;
   }
   if (v5)
   {
@@ -3949,6 +4026,84 @@ u32 SongPickedAddress()
   return s_located && s_located->skins ? s_located->skins + SK_SONG_PICKED : 0;
 }
 
+u32 StageTimeAddress()
+{
+  std::lock_guard lk(s_mutex);
+  return s_located && s_located->skins && s_located->skins_size >= SKINS_SIZE_OFFLINE ?
+             s_located->skins + SK_STAGE_TIME :
+             0;
+}
+
+std::vector<u8> OfflineSession(const Gprb::OfflineMatch::Setup& setup, bool special)
+{
+  namespace OM = Gprb::OfflineMatch;
+  u16 version = 0;
+  {
+    std::lock_guard lk(s_mutex);
+    if (!s_located)
+      return {};
+    version = s_located->version;
+  }
+  std::vector<u8> out(SessionSize(version), 0);
+  const auto& mm = setup.mode_melee;
+  const auto& rule = setup.set_rule;
+  if (mm.size() < OM::MODE_MELEE_SIZE || rule.size() < OM::SET_RULE_SIZE || version < 9)
+    return out;
+  const bool teams = mm[0x13] != 0;
+  out[S_STATE] = 2;  // SS_MATCH_READY
+  out[S_MODE] = MODE_OFFLINE;
+  out[S_GAME] = 1;
+  out[S_LAST_WINNER] = 0xFF;
+  out[S_STAGE] = mm[0x1A];
+  out[S_STAGE + 1] = mm[0x1B];
+  out[S_NUM_PLAYERS] = SESSION_PLAYERS;
+  out[S_TEAMS] = teams ? TEAMS_LEGACY : 0;
+  out[S_ROOM_HOST] = 0xFF;
+  for (int i = 0; i < SESSION_PLAYERS; ++i)
+  {
+    const u8* pl = mm.data() + OM::MM_PLAYERS + i * OM::MM_PLAYER_SIZE;
+    const u32 p = S_PLAYERS + i * SP_SIZE;
+    const bool present = pl[OM::PI_STATE] <= OM::STATE_CPU;
+    out[p + SP_PRESENT] = present ? 1 : 0;
+    out[p + SP_KIND] = present ? pl[OM::PI_KIND] : 0xFF;
+    out[p + SP_COSTUME] =
+        present ? static_cast<u8>((pl[OM::PI_COLOR_NO] <= Gprb::PeerData::MAX_COSTUME ? pl[OM::PI_COLOR_NO] : 0) |
+                                  (setup.alts[i] == 1 ? 0x40 : setup.alts[i] == 2 ? 0x80 : 0)) :
+                  0;
+    // (A team byte the game has no colour for is the first's: the plugin takes the three there are.)
+    out[p + SP_TEAM] = !teams || !present ? GameSetup::NO_TEAM : pl[OM::PI_TEAM] < Rooms::NUM_TEAMS ? pl[OM::PI_TEAM] : 0;
+    out[p + SP_ROOM_TEAM] = GameSetup::NO_TEAM;
+    out[p + SP_ROOM_CHAR] = 0xFF;
+    if (present && !setup.rosters[i].empty())
+    {
+      Gprb::Session::PortExtra px{};
+      const size_t n = std::min(setup.rosters[i].size(), Gprb::PeerData::ROSTER_MAX);
+      px[Gprb::PeerData::PX_ROSTER_COUNT] = static_cast<u8>(n);
+      for (size_t k = 0; k < n; ++k)
+        std::copy_n(setup.rosters[i][k].begin(), 4, px.begin() + Gprb::PeerData::PX_ROSTER + 4 * k);
+      PutPortExtra(out, i, px, version);
+    }
+  }
+  MatchRules rules{};
+  rules.style = std::min<u8>(rule[2] & 7, MatchRules::STYLE_COIN);
+  rules.stocks = std::clamp<u8>(rule[4], 1, 99);
+  rules.time_minutes = std::min<u8>(rule[8], 99);
+  if (rules.style == MatchRules::STYLE_COIN)
+    rules.time_minutes = std::max<u8>(rules.time_minutes, 1);
+  rules.damage_ratio = std::clamp<u8>(rule[6], 5, 20);
+  rules.team_attack = rule[9] != 0;
+  rules.pause_normal = true;
+  rules.item_frequency = std::min<u8>(mm[0x16], 3);
+  rules.hazards = (mm[0x29] & 0x20) == 0;
+  const auto bytes = SessionBytes(rules);
+  std::copy(bytes.begin(), bytes.end(), out.begin() + S_RULES);
+  for (u32 k = 0; k < 8 && special; ++k)
+    out[S_SPECIAL + SPX_ROWS + k] = rule[0x18 + k] <= 2 ? rule[0x18 + k] : 0;
+  out[S_SPECIAL + SPX_ROWS + 8] = rule[7] < STAMINA_TYPES ? static_cast<u8>(rule[7] + 1) : 1;
+  out[S_SPECIAL + SPX_STANDARD_CAMERA] = setup.standard_camera ? 1 : 0;
+  return out;
+}
+
 void SetHandOff(bool hand_off)
 {
   s_hand_off = hand_off;
@@ -3958,6 +4113,37 @@ u8 LastLockKind()
 {
   std::lock_guard lk(s_mutex);
   return s_last_lock_kind;
+}
+
+void PollLauncherFile(const std::string& online_dir)
+{
+  const std::string path = online_dir + "waiting-room.json";
+  if (!File::Exists(path))
+    return;
+  std::string text;
+  const bool read = File::GetSize(path) <= 4096 && File::ReadFileToString(path, text);
+  File::Delete(path, File::IfAbsentBehavior::NoConsoleWarning);
+  picojson::value v;
+  if (!read || !picojson::parse(v, text).empty() || !v.is<picojson::object>())
+  {
+    WARN_LOG_FMT(BRAWLBACK, "waiting-room.json unreadable or not a JSON object: ignored");
+    return;
+  }
+  const auto& o = v.get<picojson::object>();
+  const auto number = [&](const char* key) -> std::optional<double> {
+    const auto it = o.find(key);
+    return it != o.end() && it->second.is<double>() ? std::optional(it->second.get<double>()) : std::nullopt;
+  };
+  const auto level = number("cpuLevel"), character = number("cpuCharacter");
+  if (number("version") != 1.0 || !level || *level < -1 || *level > 9 || !character || *character < -2 ||
+      *character > 0xFD)
+  {
+    WARN_LOG_FMT(BRAWLBACK, "waiting-room.json: not version 1 with cpuLevel and cpuCharacter: ignored");
+    return;
+  }
+  INFO_LOG_FMT(BRAWLBACK, "launcher: waiting room cpu level {} character {}", *level, *character);
+  Config::SetBaseOrCurrent(Config::ONLINE_ROOM_CPU_LEVEL, static_cast<int>(*level));
+  Config::SetBaseOrCurrent(Config::ONLINE_ROOM_CPU_CHARACTER, static_cast<int>(*character));
 }
 
 picojson::object Status()

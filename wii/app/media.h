@@ -5,6 +5,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include "wbfs_drive.h"
 
 // Local hints only. Never choose a write destination or start a title here.
 namespace media {
@@ -47,7 +48,9 @@ static bool otherGame(const char *name) {
     if(n>=8 && name[n-8]=='[' && name[n-1]==']') return id(name+n-7);
     return (n==6 || (n>6 && name[6]=='_')) && id(name);
 }
+static char imageId[7]={};      // the disc ID of the last image() that is a Wii game
 static Result image(const char *path, bool wbfs) {
+    imageId[0]=0;
     FILE *fp=fopen(path,"rb");
     if(!fp) return Unknown;
     unsigned char h[32]={};
@@ -70,6 +73,7 @@ static Result image(const char *path, bool wbfs) {
         if(!wbfs && !memcmp(h+28,"\xc2\x33\x9f\x3d",4)) return Missing;
         return Unknown;
     }
+    memcpy(imageId,h,6);
     return !memcmp(h,"RSBE01",6)?US:Other;
 }
 static bool complete(const char *file) {
@@ -130,8 +134,11 @@ static bool rawComplete(const char* file) {
     }
     return total==8511160320ull;
 }
+// Whether Project+'s loader finds the image by itself: it is told "RSBE01" and looks in wbfs alone, for a file or a folder
+// with the disc ID in its name. Of anything else it says nothing: the screen goes black and it ends (bug #1287).
 static bool layout(const char *path,bool wbfs=true) {
     if(!strncasecmp(path,"card:/wbfs/",11)) path+=11;
+    else if(!strncasecmp(path,"usb:/wbfs/",10)) path+=10;
     else if(!strncasecmp(path,"sd:/wbfs/",9)) path+=9;
     else return false;
     const char *name=path,*slash=strchr(name,'/');
@@ -145,6 +152,17 @@ static bool layout(const char *path,bool wbfs=true) {
            (n>=8 && !strncasecmp(name,"RSBE01_",7)) ||
            (n>=8 && !strncasecmp(slash-8,"[RSBE01]",8));
 }
+// What to call it instead. `path`: the whole image.
+static const char *rename(const char *path,bool wbfs,bool sd) {
+    static char text[96];
+    char part[512];
+    struct stat st;
+    snprintf(part,sizeof part,"%s",path);
+    if(part[0]) part[strlen(part)-1]='1';
+    const char *second=stat(part,&st)?"":wbfs?" + .wbf1":" + .is1";
+    snprintf(text,sizeof text,"Rename Brawl to wbfs/RSBE01/RSBE01.%s%s on the %s.",wbfs?"wbfs":"iso",second,sd?"SD card":"USB drive");
+    return text;
+}
 enum SdState { None, WrongPath, Iso, Incomplete, Ready, Multiple };
 static SdState sdState=None;
 struct Scan {
@@ -156,13 +174,39 @@ struct Scan {
                (selectedWbfs?complete(selected):rawComplete(selected));
     }
     bool partial=false, limited=false, unavailable=false;
+    bool table=false;            // from a WBFS partition's table of games, no file
+    bool beside=false;           // and Brawl is a file beside that partition, where the loader doesn't look
     bool every=false;            // also what is named after another game
     unsigned others=0,read=0;    // entries passed over for their name; all entries, against a broken folder without an end
     // The launcher selects USB on any name match. Track the relation to a
     // valid US image separately so an unrelated entry never verifies a game.
     bool anyName=false, autoName=false;
+    bool region=false;           // a Brawl of another region is there
+    bool badBrawl=false;         // a file named as Brawl that is no Wii disc image, or doesn't open
+    char found[160]={};          // the first US Brawl, whole or not
+    char unread[160]={};         // the first such file of any name, a Brawl before others
+    void cannotRead(const char *path) {
+        const bool brawl=autoEntry(path);
+        if(!unread[0] || (brawl && !badBrawl)) snprintf(unread,sizeof unread,"%s",path);
+        badBrawl|=brawl;
+    }
+    // Why there is none to play, for a drive that was read.
+    const char *none(bool sd) const {
+        if(badBrawl) return sd?"Brawl on the SD card can't be read. Copy it again.":
+                               "Brawl on the USB drive can't be read. Copy it again.";
+        if(region) return sd?"Brawl on the SD card is not the US version.":
+                             "Brawl on the USB drive is not the US version.";
+        if(table) return beside?"Brawl has to be on the USB drive's WBFS partition.":"No Brawl on the USB drive (WBFS).";
+        return sd?"No Brawl in the SD card's wbfs folder.":"No Brawl in the USB drive's wbfs folder.";
+    }
+    // For a problem report.
+    void about(char *out,unsigned size,Result result) const {
+        snprintf(out,size,"%s; %u copies, %u complete, %u entries, %u passed over%s%s%s%s%s",summary(result),copies,sizesOk,
+                 read,others,region?", other region":"",found[0]?", at ":"",found,unread[0]?", can't read ":"",unread);
+    }
     const char *summary(Result result) const {
         if(unavailable) return "Not connected or unreadable";
+        if(table) return copies?"Brawl on a WBFS partition":none(false);
         if(limited) return "Scan limit reached";
         if(partial) return copies?"Partial scan. Check drive.":"Read error or invalid header";
         if(copies>1) return "Multiple US images. Check selection.";
@@ -207,12 +251,19 @@ static Result scan(const char *base,int &budget,Scan &info,int depth=0,bool name
             if(named) info.anyName=true;
         }
         if(folder && S_ISDIR(st.st_mode)) next=scan(path,budget,info,depth+1,named);
-        else if(candidate && S_ISREG(st.st_mode)) next=image(path,wbfs);
+        else if(candidate && S_ISREG(st.st_mode)) {
+            next=image(path,wbfs);
+            // A Mac leaves a small "._" file beside each it copies.
+            if(next==Unknown && !strncmp(name,"._",2)) next=Missing;
+            if(next==Unknown) info.cannotRead(path);
+            if(next==Other && autoEntry(imageId)) info.region=true;
+        }
         if(next==US) {
             result=US;
             if(S_ISREG(st.st_mode)) {
                 bool sized=wbfs?complete(path):rawComplete(path);
                 ++info.copies;
+                if(!info.found[0]) snprintf(info.found,sizeof info.found,"%.159s",path);
                 if(sized) {
                     ++info.sizesOk;
                     memcpy(info.selected,path,n+1);
@@ -241,5 +292,16 @@ static Result find(const char *base,Scan &info) {
     info.every=true;
     budget=512;
     return scan(base,budget,info);
+}
+// A USB drive with a WBFS partition: whatever the files say, the loader plays from that alone.
+static Result fromTable(const wbfsdrive::Found &f,Scan &info) {
+    const bool files=info.copies;
+    info=Scan{};
+    info.table=true;
+    info.beside=files && !f.us;
+    info.copies=info.sizesOk=f.us;
+    info.region=f.region;
+    info.badBrawl=f.broken;
+    return f.us?US:f.broken?Unknown:f.region?Other:Missing;
 }
 }

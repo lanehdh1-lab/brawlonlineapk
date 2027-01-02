@@ -133,7 +133,7 @@ std::string CurrentSceneName(const Guest& g)
 // or more.
 constexpr u16 STAGE_ONLINE_TRAINING = 0x37;
 constexpr u32 MM_PLAYERS = 0x98, MM_PLAYER_SIZE = 0x5C, MM_PLAYER_STATE = 0x01;
-constexpr u8 PLAYER_STATE_CPU = 1;  // 0 human, 1 CPU; above: no player
+constexpr u8 PLAYER_STATE_HUMAN = 0;  // 1 CPU; above: no player
 
 bool IsWaitingRoom(const Guest& g)
 {
@@ -146,13 +146,14 @@ bool IsWaitingRoom(const Guest& g)
   const u8* p = g.Ptr(*mm, MM_PLAYERS + 4 * MM_PLAYER_SIZE);
   if (!p || static_cast<u16>(p[0x1A] << 8 | p[0x1B]) != STAGE_ONLINE_TRAINING)
     return false;
-  int players = 0;
+  // (The room may have a CPU to fight; a match never has one.)
+  int humans = 0;
   for (u32 i = 0; i < 4; ++i)
   {
-    if (p[MM_PLAYERS + i * MM_PLAYER_SIZE + MM_PLAYER_STATE] <= PLAYER_STATE_CPU)
-      ++players;
+    if (p[MM_PLAYERS + i * MM_PLAYER_SIZE + MM_PLAYER_STATE] == PLAYER_STATE_HUMAN)
+      ++humans;
   }
-  return players < 2;
+  return humans < 2;
 }
 
 bool IsSceneMelee(const Guest& g)
@@ -160,17 +161,27 @@ bool IsSceneMelee(const Guest& g)
   return CurrentSceneName(g) == "scMelee" && !IsWaitingRoom(g);
 }
 
-bool IsNextSceneMelee(const Guest& g)
+// The scene a pending change switches to (gfSceneManager: +0x4 the current scene, +0x8 this one).
+static std::string NextSceneName(const Guest& g)
 {
-  // gfSceneManager: +0x4 the current scene, +0x8 the scene a pending change switches to.
   const auto manager = g.Ptr32(Addr::SCENE_MANAGER_PTR);
   if (!manager)
-    return false;
+    return {};
   const auto next = g.Ptr32(*manager + 8);
   if (!next)
-    return false;
+    return {};
   const auto name_ptr = g.Ptr32(*next);
-  return name_ptr && g.CStr(*name_ptr, 32).value_or("") == "scMelee" && !IsWaitingRoom(g);
+  return name_ptr ? g.CStr(*name_ptr, 32).value_or("") : std::string{};
+}
+
+bool IsNextSceneMelee(const Guest& g)
+{
+  return NextSceneName(g) == "scMelee" && !IsWaitingRoom(g);
+}
+
+bool IsSceneResults(const Guest& g)
+{
+  return CurrentSceneName(g) == "scVsResult" || NextSceneName(g) == "scVsResult";
 }
 
 std::vector<HeapInfo> ReadHeapTable(const Guest& g)

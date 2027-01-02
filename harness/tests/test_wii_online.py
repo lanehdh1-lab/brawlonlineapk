@@ -217,14 +217,19 @@ def link() -> tuple[NetSim | None, dict[str, dict[str, Any]]]:
 
 def boot_wii(dolphin: Callable[..., DolphinInstance], name: str, user: OnlineUser, video: str, test: str,
              low_lag: bool = True, signed_in: bool = True, env: dict[str, str] | None = None,
-             wide: bool = True, files: dict[str, bytes] | None = None) -> WiiGame:
-    cfg = InstanceConfig(cpu_thread=False, video_backend=video, standard_controllers=(0,),
+             wide: bool = True, files: dict[str, bytes] | None = None, extension: str = "",
+             ports: tuple[int, ...] = (0,), clock: float = 1) -> WiiGame:
+    """`extension`: a Wii Remote with that plugged in beside the GameCube controller (wiimote_input). `ports`: the GameCube
+    controllers. `clock`: the CPU's speed, below 1 for a console that is late."""
+    cfg = InstanceConfig(cpu_thread=False, video_backend=video, standard_controllers=ports,
+                         wiimote_ini={"Wiimote1": {"Source": 1, "Extension": extension}} if extension else {},
                          # Debugging turns the JIT's call/return shortcut off: a protection fault inside a function
                          # leaves its stack uneven, and Dolphin then crashed in the console's self-test.
                          config_args=["Dolphin.Interface.UsePanicHandlers=False",
                                       "Dolphin.Interface.DebugModeEnabled=True",
                                       *([] if wide else ["SYSCONF.IPL.AR=0"])],
-                         dolphin_ini={"Online": {"UseDevServer": True, "MatchmakingPort": 1, "LoadFastForward": False}})
+                         dolphin_ini={"Online": {"UseDevServer": True, "MatchmakingPort": 1, "LoadFastForward": False},
+                                      **({"Core": {"OverclockEnable": True, "Overclock": clock}} if clock != 1 else {})})
     inst = dolphin(name, config=cfg, boot="offline", client_timeout=60.0,
                    env={"PPR_PLAIN_WII": "1", **(env or {})})
     d = inst.create()
@@ -633,8 +638,9 @@ def test_wii_replay(backend: OnlineBackend, dolphin: Callable[..., DolphinInstan
         print(r.path.name, r.path.stat().st_size, "bytes,", len(r.slots), "frames", json.dumps(r.endg), json.dumps(r.info))
     print("the PC's:", Path(path).name, len(theirs.slots), "frames", json.dumps(theirs.endg), json.dumps(theirs.info))
     assert ours.uid == theirs.uid
-    # Their own: which slot is this machine's, and what a console says about its checksums.
-    mine = {"local_slot", "sums_every"}
+    # Their own: which slot is this machine's, and what a console says about its checksums. Only the PC's file has the song
+    # its player heard and the item marks the match before left (since 2026-12-29 and 12-31; Project+ never reads the marks).
+    mine = {"local_slot", "sums_every", "song", "item_marks"}
     a, b = ({k: v for k, v in r.setup.items() if k not in mine | {"match_setup", "session"}} for r in (ours, theirs))
     assert a == b, [(k, a.get(k), b.get(k)) for k in a.keys() | b.keys() if a.get(k) != b.get(k)]
     sa, sb = (bytes.fromhex(r.setup["session"]) for r in (ours, theirs))
