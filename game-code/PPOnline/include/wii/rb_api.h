@@ -4,8 +4,15 @@
 #include "wii/rb_stats.h"
 // The rollback module (PPOnlineRollback) as the plugin sees it.
 namespace wii { namespace rb {
+// The states behind the last checksums, one each eighth frame, at the end of the match's store: what ours was, when
+// the opponent's differs (Match::desynced). As many frames as the checksums are kept.
+struct States {
+    enum : unsigned { Kept=8 };
+    Fields of[Kept];
+    Fields* at(unsigned frame) { return frame&7?nullptr:&of[frame/8%Kept]; }
+};
 struct Api {
-    enum : unsigned { Version=10 }; enum : unsigned { MeshStoreBytes=16384 };
+    enum : unsigned { Version=11 }; enum : unsigned { MeshStoreBytes=16384 };
     unsigned version;
     Stats* stats; volatile bool* rerun; void (**atRender)();
     bool (*start)(); void (*stop)(); bool (*begin)(unsigned); bool (*has)(unsigned); void (*confirm)(unsigned);
@@ -20,6 +27,8 @@ struct Api {
     bool (*lessLag)();                        // version 8: rb_replay.h
     const Speed* speed;                       // version 9
     unsigned (*base)(unsigned);               // version 10
+    bool (*same)(const unsigned char*,const unsigned char*,unsigned); // version 11: rb_same.h samePads
+    States& states() const { return *(States*)((char*)store()+MeshStoreBytes-sizeof(States)); }
 };
 #ifdef WII_ROLLBACK_MODULE
 void report(const Match&,bool on);

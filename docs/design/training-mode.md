@@ -96,6 +96,43 @@ character select runs; the Vault waits until Brawl's own Vault has been idle for
 fields are reset as it opens and the launch does nothing), opens the replay list, finds the replay and plays it with
 Takeover as the player set it. The Vault empties the file as it takes the request.
 
+## Play from here
+
+The replay viewer's seek bar has **Play from here**, left of Clip, for Project+ replays. Under the mouse it opens into
+one part per player, their character ("Fox P1" when two play the same one; only "P1" when the window is too narrow). A click pauses the viewer and
+starts Training Mode, which plays that replay, skims to the frame shown and stops there, paused, with that player
+armed: A plays on as them, D-Left comes back to the same moment. The controls can be changed there as always (Start,
+Takeover Controls).
+
+- **Viewer and launcher** (`core/ui/src/ReplayOverlayUI.cpp`, `ReplayPlayback.h`, `use_playback_overlay.ts`). The
+  viewer's status names the replay playing and its build (`armedReplay`); the launcher answers with `training` in the
+  overlay file when Training Mode plays it (the same rule as Practice in Training). No `training`, no button: never
+  live, in clip videos or in room watch. A click is `trainingRequest` `{seq, path, frame, port}` in the status, and the
+  launcher does what Practice in Training does, with `start: { frame, port }`. Until the game is up the viewer says
+  "Training Mode  Starting...". With nothing to play yet (not downloaded, an update, an error) the launcher comes to
+  the front with its popup or message; the viewer allows that with AllowSetForegroundWindow, as the click was its own.
+- **One game open, not two**: 3 seconds after Training Mode was started, as its window comes up, the launcher closes the
+  viewer (`setup.rs` `VIEWER_KEPT`). Two would share the PC, and a controller that is no GameCube adapter's reaches
+  both. It stays when nothing was started, or when the game closed again within those seconds. The viewer's process
+  isn't used for Training Mode itself: that is another SD card and another boot.
+- **On the card**: `/Project+/replays/autoplay-at.txt` beside `autoplay.txt`, "<frame> <port>" (the frame counted from
+  the replay's first, as the bar's "Frame N"; the port 1-4), empty for Practice in Training. A pack that doesn't know
+  the file plays the replay from its start.
+- **In the pack** (fork `replay_takeover.cpp` `stepStartAt`): the burst its seeks use, up to 20 frames short of the
+  takeover's pre-roll, then normal play to the frame, then its pause. Never in a replay's last second.
+- **The skim runs unthrottled**: meanwhile the pack keeps 0x544D534B ("TMSK") at 0x80003EC0, and the emulator runs as
+  fast as the PC can until it is gone (180 emulated seconds at most): LoadFastForward.cpp in Dolphin,
+  `brawl_online_core_side.cpp` in EmissaryRecomp.
+- **Ports**: a takeover saves its moment (D-Left) in the memory of the ports nobody plays on. Until then that was
+  always port 4's, so a replay with a player on port 4, and one with three players, said "Save failed: out of memory"
+  and had no moment to come back to (fork `bank_plan_core.h` `bankSparePort`).
+- **The opponent after a takeover** ("Original Inputs", the default): they play the replay's inputs for 5 seconds at
+  most. A hit or a blocked one ends that earlier, as their inputs no longer fit; then the game's own CPU (Match AI)
+  plays them, and D-Left brings their inputs back. It was Training CPU, which stands still until its options are set.
+  The replay's own hits don't count: the one they were in when taken over, and one in the first 20 frames, from a move
+  already out (fork `replay_takeover_core.h` `kReplayOppAfterSlice`, `replayHitEndsInputs`). Without a limit they
+  would stand still wherever the replay had them KO'd, or walk off the stage.
+
 ## The replay list
 
 Training Mode's Replays opened Brawl's own Vault, whose replays are the Wii save's, shared by every game on it
@@ -119,7 +156,20 @@ With the launcher's card, that is one list instead:
 
 A card without the marker (a player's own SD card) keeps upstream's Vault and SD Replays.
 
-The menu module's budget went from 140 to 148 KiB (auto-play, then the list), then 152 KiB (takeover controls).
+The menu module's budget went from 140 to 148 KiB (auto-play, then the list), then 152 KiB (takeover controls). The replay module's
+went from 80 to 82 KiB (Play from here).
+
+## The replay menu's memory (bug report #1240)
+
+The menu a replay's Start opens (and the characters' names on its HUD) needs its texts unpacked: 12.5 KB, and 51 KB of
+descriptions once it is open. They go in StockResource, beside the stock icons, or in Network. Many added skins fill
+StockResource (the report's icon file was 455,808 of its 475,136 bytes; Project+'s is 346,240), and a `.brep` replay
+leaves Network under 6 KiB over the 0x110000 it keeps for costumes: Start did nothing, watching or playing ("replay
+menu: open blocked (not installed)" in the log). Since fork commit 18ecda89 they go in FighterTechqniq then, whose only
+other user is the recordings (909,064 of 1,153,632 bytes), and which savestates leave out.
+
+A replay now starts on the player who recorded it (INFO `recorder.port`), not on the lowest port, often the opponent.
+D-Pad Up and Down change the player, as does the menu's Take Over row.
 
 ## Takeover controls
 

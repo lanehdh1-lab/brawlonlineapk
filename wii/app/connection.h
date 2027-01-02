@@ -72,13 +72,13 @@ static uint32_t lookup(const char* name) {
 }
 #endif
 // A connection to the server that never blocks, or -1. `giveUp`: asked every 20 ms.
-template<class F> static int connect(uint32_t address,unsigned ms,F giveUp) {
+template<class F> static int connect(uint32_t address,unsigned ms,F giveUp,unsigned short port=Port) {
     const int fd=net_socket(AF_INET,SOCK_STREAM,0);
     if(fd<0) return -1;
     unsigned nonBlocking=1;
     if(net_ioctl(fd,FIONBIO,&nonBlocking)>=0) for(unsigned t=0;t<ms && !giveUp();t+=20) {
         sockaddr_in dst{};
-        dst.sin_len=sizeof dst; dst.sin_family=AF_INET; dst.sin_port=htons(Port);
+        dst.sin_len=sizeof dst; dst.sin_family=AF_INET; dst.sin_port=htons(port);
         dst.sin_addr.s_addr=address;
         const int rc=net_connect(fd,(sockaddr*)&dst,sizeof dst);
         if(!rc || rc==-EISCONN) return fd;
@@ -139,7 +139,7 @@ static uint32_t address() {
     }
     return 0;
 }
-static int open(uint32_t address) { return connect(address,8000,skipped); }
+static int open(uint32_t address,unsigned short port=Port) { return connect(address,8000,skipped,port); }
 // A read or write on a connection from `open`: at most `ms` without a byte. The console's sockets have no time limit of
 // their own.
 template<class F> static int patient(unsigned ms,F some) {
@@ -149,5 +149,23 @@ template<class F> static int patient(unsigned ms,F some) {
         if(k!=-EAGAIN || skipped() || ticks_to_millisecs(gettime()-from)>ms) return -1;
         usleep(5*1000);
     }
+}
+// Sends some of `n` bytes on a connection from `open`, the rest is for the next call. Not net_write on a connection that
+// never blocks: it goes on until all of it is out, and when there is no room for the rest it says -EAGAIN without a word of
+// the part that went, which would then go twice (bug reports 1225-1227: every log bigger than the console's buffer was lost).
+// So: wait until there is room, then a small piece that may block, which always goes whole.
+static int give(int fd,const void* p,unsigned n,unsigned ms) {
+    return patient(ms,[=]{
+        pollsd room{fd,8,0};                     // 8: POLLWRNORM, which libogc has no name for
+        const int ready=net_poll(&room,1,0);
+        if(ready<=0) return ready?ready:-EAGAIN;
+        unsigned nonBlocking=0;
+        const int rc=net_ioctl(fd,FIONBIO,&nonBlocking);
+        if(rc<0) return rc;
+        const int sent=net_write(fd,p,n<1024?n:1024);
+        nonBlocking=1;
+        const int back=net_ioctl(fd,FIONBIO,&nonBlocking);
+        return back<0?back:sent;
+    });
 }
 }

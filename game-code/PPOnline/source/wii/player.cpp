@@ -8,6 +8,7 @@
 #include "wii/replay.h"
 #include "wii/game_log.h"
 #include "online.h"
+#include "skins.h"
 #include <gf/gf_file_io_handle.h>
 #include <gf/gf_heap_manager.h>
 #include <gf/gf_memory_pool.h>
@@ -105,6 +106,12 @@ static const char* networkNotice() {
     static char text[64];
     const int e=networkError();
     if(!e) return "Check Wii internet. Retrying.";
+    // A USB LAN adapter is there (link 3) and IOS refuses to start on it: two players had that in one port, not in the other.
+    if(e==-33 && netNoted("link",0)==3) {
+        static char port[64];                 // its own: the page prints a line again only when it is another one
+        put(decimal(put(port,"Try the LAN adapter in the other USB port (error "),e),").");
+        return port;
+    }
     put(decimal(put(text,"Check Wii internet (error "),e),"). Retrying.");
     return text;
 }
@@ -128,6 +135,7 @@ void playerTick(unsigned ms) {
         rb::readSwitch();
 #endif
         suggest::readSwitch();
+        Skins::readCard();
         if(!readProfile()) {
             localLog("missing profile\n");
             liveAuth=1;

@@ -33,7 +33,14 @@ static bool capture() { StartData& s=lobby[turn].startData; s.flags=15; s.haveHo
 static unsigned serial[4];
 static bool apply() { const StartData& s=lobby[turn].startData; serial[turn]=s.serial; return s.flags==15; }
 static unsigned held() { return 0x100u<<turn|(turn==2?0x1000u:0); }
-static void sample(Link::Pad& p,bool live) { if(!live) { if(turn==2) p.data[63]=1; return; } for(unsigned i=0;i<48;++i) p.data[i]=(unsigned char)rnd(97); p.data[0x38]=0; p.data[63]=turn==2?1:0; p.data[40]=me().frames>=plan.when && turn==plan.quitter?0xAA:0; }
+// Three frames in four only the trigger's light press moves, which this game reads as nothing (seen): a late one is no
+// mistake (rb_same.h). fSame says so to the rollback as the module does, and every state below has to stay equal.
+static Link::Pad last[4];
+static unsigned char seen(const unsigned char* d,unsigned i) { return i==0x34 && d[i]<45?0:d[i]; }
+static void sample(Link::Pad& p) {
+    p=last[turn];
+    if(!rnd(4)) for(unsigned i=0;i<48;++i) p.data[i]=(unsigned char)rnd(97);
+    p.data[0x34]=(unsigned char)(rnd(20)?rnd(45):45+rnd(99)); last[turn]=p; p.data[0x38]=0; p.data[63]=turn==2?1:0; p.data[40]=me().frames>=plan.when && turn==plan.quitter?0xAA:0; }
 static void hold(unsigned char* pad,unsigned port,unsigned frame) { const StartData& s=lobby[turn].startData; const unsigned type=s.holds[port]>>12&3; if(type && pad[63]!=type) { pad[60]=pad[61]=pad[62]=0; pad[63]=(unsigned char)type; } if(frame<120 || frame<s.holdsUntil) pad[2]|=(unsigned char)(s.holds[port]>>8&15); }
 static unsigned char countdown_[4];
 static void countdown(Link::Pad* four) { countdown_[turn]=1; for(unsigned p=0;p<4;++p) { const bool in=plan.ports>>p&1; if(!in && four[p].data[0x38]!=255) { me().why="absent port"; me().ok=false; } if(in && !lobby[turn].startData.holds[p] && g[turn].s.here()>>p&1) { me().why="no held buttons"; me().ok=false; } } }
@@ -42,7 +49,7 @@ static bool play(Link::Pad* four) {                                   // the gam
     Console& c=me(); const unsigned match=g[turn].ports();
     for(unsigned p=0;p<4;++p) {
         if(!(match>>p&1)) { if(four[p].data[0x38]!=255) { c.why="absent port plays"; c.ok=false; } continue; }
-        for(unsigned i=0;i<64;++i) mix(c.state,four[p].data[i]);
+        for(unsigned i=0;i<64;++i) mix(c.state,seen(four[p].data,i));
         if(c.gone[p]) { if(c.goneAt[p]<0) c.goneAt[p]=int(c.frames); c.alive&=~(1u<<p); }
         if(four[p].data[40]==0xAA && !c.quitPorts && (c.alive>>p&1)) { c.quitPorts|=1u<<p; c.alive&=~(1u<<p); if(!(c.alive&(c.alive-1))) c.quitStays|=1u<<p; }
     }
@@ -59,13 +66,14 @@ static bool setSeen() { return me().set>=0; }
 static MatchPort ports[4];
 struct Toy { unsigned state,alive,frames; int set; unsigned char gone[4],quitPorts,quitStays; };
 static Toy saved[4][64]; static unsigned savedFrame[4][64]; static rb::Stats rstats[4]; static volatile bool rerun[4]; static void (*render[4])(); alignas(32) static unsigned char tables[4][rb::Api::MeshStoreBytes];
-static rb::Match rmatch[4]; static RbPort::Held heldR[4]; static MeshRb rbs[4]; static bool useRb; static unsigned rbFrames[4],restores[4];
+static rb::Match rmatch[4]; static RbPort::Held heldR[4]; static MeshRb rbs[4]; static bool useRb; static unsigned slow; static unsigned rbFrames[4],restores[4];
 static Toy toyNow() { Console& c=me(); Toy x={c.state,c.alive,c.frames,c.set,{c.gone[0],c.gone[1],c.gone[2],c.gone[3]},c.quitPorts,c.quitStays}; return x; }
 struct Held8 { unsigned at[8],n; void drop() { for(unsigned i=1;i<n;++i) at[i-1]=at[i]; --n; } }; static Held8 kept[4];     // oldest first, as rb_mem.cpp has them
 static bool fBegin(unsigned f) { auto& k=kept[turn]; if(k.n && k.at[k.n-1]>=f) __builtin_trap(); if(k.n==rb::Span) k.drop(); k.at[k.n++]=f; saved[turn][f%64]=toyNow(); savedFrame[turn][f%64]=f; return true; }
 static bool fRestore(unsigned f) { auto& k=kept[turn]; unsigned i=0; while(i<k.n && k.at[i]!=f) ++i; if(i==k.n || savedFrame[turn][f%64]!=f) return false; k.n=i; const Toy& x=saved[turn][f%64]; Console& c=me(); c.state=x.state; c.alive=x.alive; c.frames=x.frames; c.set=x.set; for(int i=0;i<4;++i) c.gone[i]=x.gone[i]; c.quitPorts=x.quitPorts; c.quitStays=x.quitStays; ++restores[turn]; rstats[turn].restoreTicks=100; return true; }
 static bool fTrue() { return true; } static bool fStart() { kept[turn].n=0; return true; } static bool fFalse() { return false; } static void fNone() {} static bool fHas(unsigned) { return true; } static void fConfirm(unsigned f) { auto& k=kept[turn]; while(k.n && k.at[0]<=f) k.drop(); }
 static unsigned fBase(unsigned f) { unsigned b=~0u; for(unsigned i=0;i<kept[turn].n;++i) if(kept[turn].at[i]<=f) b=kept[turn].at[i]; return b; }
+ static bool fSame(const unsigned char* a,const unsigned char* b,unsigned) { bool differs=false; for(unsigned i=0;i<64;++i) { if(seen(a,i)!=seen(b,i)) return false; differs|=a[i]!=b[i]; } rstats[turn].spared+=differs; return true; }
  static unsigned fRoom() { return plan.ports==15?512:100000; }
 static unsigned fIdle(unsigned) {
     // Any return of nonzero would previously starve the network worker.
@@ -83,6 +91,8 @@ static void audit(unsigned f,unsigned sum) {
     ++auditTotal[turn];
 }
 namespace wii { unsigned hostTicks() { return unsigned(ms()*60750ull); } }
+// A frame played again takes its time, and the match reads what comes meanwhile (menu.cpp tick, once a pass).
+static void replayed(MeshGame& m) { if(slow) { for(unsigned j=0;j<slow;++j) sleep_(); m.step(ms()); } }
 static void refresh(unsigned n) { const int p=turn; for(unsigned i=0;i<n;++i) { g[p].step(ms()); for(unsigned j=0;j<16;++j) sleep_(); } }
 static bool kill(unsigned at) { return turn==plan.killer && me().games==0 && me().frames>=at; }
 static End run() {
@@ -113,13 +123,13 @@ static End run() {
             if(kill(plan.when)) { if(m.rollback && c.games<4) for(unsigned x=m.rbs->confirmed;x<900;++x) c.trace[c.games][x]=0; return Killed; }
             if(p==plan.late && c.set>=0 && int(f)==c.set+5) { m.leave(); return Killed; }        // the game set is seen, its last frames are not played
             if(p==plan.teller && f==plan.when) m.s.tellDesync(f);
-            if(m.rollback && m.rbs->on && m.rbs->top(m,119+m.rbs->played())) { --f; continue; }      // the loop top: a frame played again
+            if(m.rollback && m.rbs->on && m.rbs->top(m,119+m.rbs->played())) { --f; replayed(m); continue; }      // the loop top: a frame played again
             if(c.set>=0 && int(f)>=c.set+19 && (!m.rollback || !m.rbs->on || m.rbs->confirmed>unsigned(c.set+19))) {     // boLoopTick: matchEnded, reportEnd (with rollback: held until the game set's frames are final)
                 if(c.games<4) for(unsigned x=c.set+20;x<900;++x) c.trace[c.games][x]=0;      // later frames may still be guesses
                 break;
             }
             const unsigned at=now_; const int got=m.frame(f); const bool ok=got>0;
-            if(got==2) { --f; continue; }
+            if(got==2) { --f; replayed(m); continue; }
             if(m.rollback) ++rbFrames[p];
             if(now_-at>c.waited) c.waited=now_-at;
             if(c.finished) { m.step(ms()); if(m.rollback && c.games<4) for(unsigned x=m.rbs->confirmed;x<900;++x) c.trace[c.games][x]=0; return m.out==MeshGame::Quit?QuitOut:DesyncOut; }
@@ -146,10 +156,11 @@ EXPORT unsigned dropped() { return overflow; }
 EXPORT void more(int late,int teller,int a,int b) { plan.late=late; plan.teller=teller; cutA=a; cutB=b; }
 static int keepLate=-1,keepTeller=-1;
 EXPORT int size() { return sizeof(MeshGame); }
-EXPORT void rollback(int on) { useRb=on!=0; }
+EXPORT void rollback(int on,unsigned again) { useRb=on!=0; slow=again; }
 EXPORT unsigned audited(unsigned p) { return auditTotal[p]; }
 EXPORT unsigned rolled(unsigned p) { return rmatch[p].rollbacks; }
 EXPORT unsigned rbPlayed(unsigned p) { return rbFrames[p]; }
+EXPORT unsigned spared(unsigned p) { return rstats[p].spared; }
 EXPORT unsigned deepest(unsigned p) { return rmatch[p].deepest; }
 EXPORT unsigned traceAt(unsigned p,unsigned n,unsigned f) { return k[p].trace[n][f]; }
 EXPORT unsigned padsAt(unsigned p,unsigned n,unsigned f) { return k[p].pads[n][f]; }
@@ -168,7 +179,7 @@ EXPORT int session(unsigned seed,unsigned mask,unsigned host,unsigned games,unsi
     for(unsigned p=0;p<4;++p) if(mask>>p&1) {
         turn=int(p); Console& c=k[p]; t[p]=Transport{}; t[p].phase=Playing; q.localPort=(unsigned char)p; Endpoint to[3]; unsigned n=0; for(unsigned o=0;o<4;++o) if(o!=p && (mask>>o&1)) to[n++]=q.player[o].address;
         t[p].peer=to[0]; t[p].otherCount=n-1; for(unsigned o=1;o<n;++o) t[p].others[o-1]=to[o];
-        fake[p]=rb::Api{rb::Api::Version,&rstats[p],&rerun[p],&render[p],fStart,fNone,fBegin,fHas,fConfirm,fRestore,fRoom,fStore,fSounds,fNone,fHide,fLoads,fSum,fReport,fZero,nullptr,fPlayers,fIdle,p&1?fTrue:fFalse,nullptr,fBase}; kept[p].n=0;   // every other console has the less-lag codes
+        fake[p]=rb::Api{rb::Api::Version,&rstats[p],&rerun[p],&render[p],fStart,fNone,fBegin,fHas,fConfirm,fRestore,fRoom,fStore,fSounds,fNone,fHide,fLoads,fSum,fReport,fZero,nullptr,fPlayers,fIdle,p&1?fTrue:fFalse,nullptr,fBase,fSame}; kept[p].n=0;   // every other console has the less-lag codes
         rstats[p]=rb::Stats{}; rstats[p].images=100000; fakeApi[p]=&fake[p]; rmatch[p]=rb::Match{}; rstats[p].packed=0; rmatch[p].force=mask==15?2:8; heldR[p]=RbPort::Held{}; auditTotal[p]=rbFrames[p]=restores[p]=0;
         rbport[p]=RbPort{&fakeApi[p],rbLoad,rbUnload,rbBack,play,&heldR[p],rbDeliver,&rmatch[p],audit};
         ports[p]={ms,sleep_,capture,apply,held,sample,hold,countdown,play,checksum,lead,setSeen,&c.finished,c.counts,c.gone,&c.quitLeft,&c.desynced,&c.quitPorts,&c.quitStays,&rbport[p]};
@@ -251,8 +262,9 @@ for mask,cut in ((7,(0,1)),(7,(1,2)),(15,(1,3)),(15,(0,2))):
     ends,a=go(mask,0,cut=cut); n+=1
     assert set(ends.values())=={LostIt},(a,ends,L.say())
 print("PASS",n,"sessions where two could not reach each other: nobody plays (not two against nobody)")
-L.rollback(1); n=0; rolls=0; deep=0
-for mask,host in ((15,0),(15,2),(7,0),(7,2),(0b1101,2),(0b1011,3),(0b0101,0),(0b1010,3)):
+n=0; rolls=0; deep=0; spared=0
+for i,(mask,host) in enumerate(((15,0),(15,2),(7,0),(7,2),(0b1101,2),(0b1011,3),(0b0101,0),(0b1010,3))):
+    L.rollback(1,(0,4)[i&1])        # every other one: a frame played again takes 4 ms, and inputs come in the middle of a correction
     for rtt,jitter,loss in ((16,2,0),(60,8,1),(150,20,3)):
         ends,a=go(mask,host,2,rtt=rtt,jitter=jitter,loss=loss); n+=1
         assert set(ends.values())=={Played},(a,ends,L.say())
@@ -262,9 +274,10 @@ for mask,host in ((15,0),(15,2),(7,0),(7,2),(0b1101,2),(0b1011,3),(0b0101,0),(0b
         assert all(L.audited(p)>=490 for p in ends),[L.audited(p) for p in ends]
         assert all(L.rbPlayed(p)>=500 for p in ends),[L.rbPlayed(p) for p in ends]
         print('   ',bin(mask),rtt,loss,'guessed',[L.guessed(p) for p in ends],'rollbacks',[L.rolled(p) for p in ends],'deepest',[L.deepest(p) for p in ends],'limit',[L.limitOf(p) for p in ends],'waits',[L.waitsOf(p) for p in ends],flush=True)
-        rolls+=sum(L.rolled(p) for p in ends); deep=max([deep]+[L.deepest(p) for p in ends])
+        spared+=sum(L.spared(p) for p in ends); rolls+=sum(L.rolled(p) for p in ends); deep=max([deep]+[L.deepest(p) for p in ends])
 assert rolls>0,"no rollback happened"
-print("PASS",n,"sessions of 2 to 4 consoles WITH ROLLBACK: the same final state on every frame,",rolls,"rollbacks, deepest",deep)
+assert spared>rolls,("wrong guesses that change nothing were corrected",spared,rolls)
+print("PASS",n,"sessions of 2 to 4 consoles WITH ROLLBACK: the same final state on every frame,",rolls,"rollbacks, deepest",deep,"and",spared,"wrong guesses left as they were")
 n=0
 for mask in (7,0b1101,15):
     for q in [p for p in range(4) if mask>>p&1]:
@@ -277,5 +290,5 @@ for mask in (7,0b1101,15):
 for d in range(3):
     ends,a=go(7,0,desyncer=d,when=120); assert set(ends.values())=={DesyncOut},(a,ends,L.say())
 print("PASS with rollback:",n,"sessions with a leaver or a quit, gone from the same frame; 3 desyncs found")
-L.rollback(0)
+L.rollback(0,0)
 print("frames played:",total,"state of the session",L.size(),"bytes (with 8-byte pointers)")

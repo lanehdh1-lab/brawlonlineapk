@@ -41,6 +41,7 @@ extern "C" {
 #ifdef WII_PLAYER
 #include "wii/chat_api.h"
 #include "wii/replay.h"
+#include "wii/rb_api.h"
 #include "wii/rooms_api.h"
 #endif
 namespace MatchHud {
@@ -248,9 +249,6 @@ namespace MatchHud {
     // the bottom. Right under the damage digits (which end at line 442) they end at line 456.
     static const float NAME_TOP = 437.0f;
     static const float NAME_SIDE = 44.0f;   // a long name of the outer players of four: as wii/chat_ui.cpp
-    // HUD_UNIT is a 16:9 picture's, which a PC's match always is. On a Wii set to 4:3 the game draws the panels
-    // this much further from the middle (measured on the panels of 2 and of 4 players, all the same).
-    static const float HUD_4_3 = 1.364f;
 #else
     static const float NAME_TOP = 449.0f;
 #endif
@@ -296,8 +294,7 @@ namespace MatchHud {
             if (!panelX(i, &x)) x = SCREEN_W * 0.5f + ((float)k - (float)(count - 1) * 0.5f) * PANEL_GAP;
             x += (x - HUD_CENTRE) * (spacing - 1.0f);
 #ifdef WII_PLAYER
-            if (s_aspectX == 1.0f) x = SCREEN_W * 0.5f + (x - SCREEN_W * 0.5f) * HUD_4_3;
-            const float room = 2.0f * ((x < SCREEN_W * 0.5f ? x : SCREEN_W - x) - NAME_SIDE);
+            const float room = 2.0f * ((x < SCREEN_W * 0.5f ? x : SCREEN_W - x) - LocalAspect::across(NAME_SIDE));
             if (room < maxW && room > 60.0f) maxW = room;
 #endif
             // the width at NAME_SCALE (textWidth reads the CharWriter's scale: set it first)
@@ -351,7 +348,7 @@ namespace MatchHud {
         for (; line[n]; n++) text[n] = (u8)line[n];
         text[n] = 0;
         setF32(0x24, NAME_SCALE * s_aspectX);
-        printCentred(text, PING_LEFT + textWidth(text) * 0.5f, PING_TOP, NAME_SCALE, 0x00FFFFFF);
+        printCentred(text, LocalAspect::across(PING_LEFT) + textWidth(text) * 0.5f, PING_TOP, NAME_SCALE, 0x00FFFFFF);
     }
 #endif
 
@@ -914,8 +911,15 @@ namespace MatchHud {
     }
 
 #ifdef WII_PLAYER
-    // For wii/chat_ui.cpp: this file's text writer, 2D space and flat quads.
-    u8* chatBegin() { begin2D(); s_aspectX = aspectX(); return s_cw; }
+    // For wii/chat_ui.cpp: this file's text writer, 2D space and flat quads. In Standard's match the space is the
+    // whole 4:3 screen, as on the menus, so the chat stands in the same places.
+    u8* chatBegin()
+    {
+        const bool standard = LocalAspect::standard();
+        begin2D(standard);
+        s_aspectX = standard ? 1.0f : aspectX();
+        return s_cw;
+    }
     float chatAspect() { return s_aspectX; }
     void chatFlat() { quadSetup(); }
     void chatQuad(float x0, float y0, float x1, float y1, u32 rgba) { quad(x0, y0, x1, y1, rgba); }
@@ -925,11 +929,20 @@ namespace MatchHud {
     static void onFrameDrawn()
     {
         OnlineMatch::onFrameDrawn();
-        draw();
-        drawPingPopup();
-#ifdef WII_PLAYER
-        wii::chat::draw();
+#if defined(WII_PLAYER) && defined(WII_ROLLBACK)
+        // A frame played again shows no picture at all with the less-lag codes, so no text either: 1.6 to 3 % of such a
+        // frame on a console. Without those codes the last one's picture is shown, and it needs them.
+        const bool unseen = wii::rb::api && *wii::rb::api->rerun && wii::rb::api->lessLag();
+#else
+        const bool unseen = false;
 #endif
+        if (!unseen) {
+            draw();
+            drawPingPopup();
+#ifdef WII_PLAYER
+            wii::chat::draw();
+#endif
+        }
         drawFade();
         LocalAspect::frame();
     }

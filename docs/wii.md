@@ -7,6 +7,7 @@ taken in from `d6d8672` and kept up to date with the plugin here.
 | Part | Where |
 | --- | --- |
 | The app (Homebrew Channel): sign in, updates, starts the game | `wii/app` |
+| The Wii Menu channel that the app can add | `wii/channel`, `wii/app/channel.h` |
 | The game plugin, built with `WII_NATIVE=1` | `game-code/PPOnline/source/wii`, `PPOnlineRollback`, `PPOnlineChat`, `PPOnlineRooms` |
 | Less input lag, alone and for online play | `tools/wii/low_lag_card.py`, `tools/wii/lag_codes.py` |
 | Builds, signs and lays out what a Wii downloads | `tools/wii/release.py`, `.github/workflows/wii.yml` |
@@ -30,14 +31,40 @@ A PC runs the game several times faster than the screen and saves its whole stat
   (`Gap`). A wrong guess goes back to the last snapshot before it, which plays up to two frames more and saves the others'
   cost. After a correction the first guess always has one: the next correction goes there most.
 - **Frames played again are cheap.** Their scene is not drawn, no sound starts twice, no picture is made and nothing
-  waits for the screen (`rb_replay.cpp`). What is left is the game's logic.
+  waits for the screen (`rb_replay.cpp`). Also left out: the matrices a fighter's, item's or weapon's skin is drawn with,
+  and the plugin's own text (names, ping, chat). What is left is the game's logic, and three things that look like
+  drawing but aren't only that:
+  - The pass over all of a model's bones at the end of its turn, 8.6 % of such a frame. The logic asks for its bones one by
+    one, so the pass looks spare, and without it every bone asked for was the same, except when a fighter comes back into
+    play after a KO. It gets a new pose outside its own turn, and its hurtboxes have to find the old one until then. Tried
+    2027-01-01: a few values differed each time, and one run desynced.
+  - The walk through the scene, 2.5 %: effects are freed while they are drawn (`docs/gameplay-rollback-status.md`,
+    Phase 28, the same on the PC).
+  - The colour blends of renderPre, 1.3 %: they count time.
+- **A new frame is drawn with less work** (`rb_draw.cpp`). The chip gets the same commands; left out is what nothing
+  reads. The scene is drawn in some seven passes, and each worked out the matrices of 32 cameras and 32 fogs and went
+  through 128 lights, where one or two cameras, a fog and a few lights are in use: now a camera or fog is worked out when
+  something asks for it. A material asked for each of eight textures, mostly empty ones. And parts that always missed the
+  caches are fetched ahead.
 - **The depth follows the console.** Each match measures what a frame, a frame played again, a save and a restore cost,
   and allows only as many guessed frames as can be made up for within about two refreshes: at most seven with two
   players, one with four. Past that the game waits for the input.
 - **The module is loaded at the first main menu.** The file needs 0.9 MB for a moment, and once four fighters are there
   no heap has that: a session that began with doubles had no rollback at all.
-- **It isn't free.** A rollback deeper than the time left in a refresh shows the last picture once more. Input delay
-  makes them rarer, below.
+- **A wrong guess the game reads the same is no mistake.** A stick that moved inside its dead zone or past its full tilt,
+  a resting C-stick, a trigger that isn't Shield: the frame stays as it was played (`rb_same.cpp`, in 1v1, rooms and
+  doubles). Who has it doesn't matter to the other side. It counts for GameCube controllers only, the other player's
+  as they reach the game, and only while Project+'s own input code is the one that was checked; any other input code
+  rolls back as before. The rules and their limits are the PC's (`docs/gameplay-rollback-status.md`, "Corrections the
+  game cannot see") and `tests/test_wii_same_pads.py` compares the two: change them together.
+- **It isn't free, but one picture is in hand.** A correction and the new frame after it seldom fit in one refresh.
+  A finished picture is always waiting for the screen, though, so a frame that is done up to a refresh late is still
+  shown in time, and the frames after it make up for it. Only when that is used up does the screen show the last picture
+  once more. Input delay makes corrections rarer, below.
+- **What comes during a correction counts at once.** Before each frame that is played again, every input that arrived
+  meanwhile is taken: it is used for the frames still to come, and if it makes one just played wrong, the console goes
+  back right away (`rollbackTop`; rooms: `MeshRb::top`). Until 2027-01-01 it waited for the next new frame, which then
+  began a second correction, and with a stick in motion that was the usual reason for a repeated picture.
 - **Memory decides the cost.** The CPU reads the second memory (MEM2) at some 140 MB/s, and saving a frame copies
   about 220 pages. So `l2Features` switches on what the game leaves off in the L2 cache (64-byte fetches, a second
   castout buffer, a second miss under way), as libogc's `L2Enhance` does. That happens once, when the module is loaded
@@ -45,13 +72,45 @@ A PC runs the game several times faster than the screen and saves its whole stat
   `measure` checks and times both at the session's first match and takes the faster one that is right. The caches' work
   for all pages comes first and the copies after it: between two copies the same work waits for the bus and takes four
   times as long.
+  The copies lie in what is free of both memories, and MEM1, which has room for some 300 pages (about one frame), is
+  read three times as fast. `gather` hands those out first: 9 of 10 pages a rollback puts back come from there, and it
+  takes a quarter less time on the cost-model stand-in (3.8 ms to 2.8; not yet measured on a console). That share goes up
+  and down with how many snapshots are held: of two, one lies mostly there and the next hardly.
+- **What only the picture needs is not saved.** A fighter's bones as the camera sees them fill six to nine pages. The game
+  works them out again for every picture, writes them whole through the locked cache, and only the graphics chip reads
+  them. `boRbViews` keeps what was there before the first ones, and from then on no snapshot copies these pages and a
+  rollback leaves them as they are, until anything else writes to them: a model goes away, or Zelda changes into Sheik and
+  the memory is another's. The PC saves them still, which changes nothing: the checksum is over other things. 12 to 16
+  pages fewer a save with two fighters. On the cost-model stand-in 0.2 ms less a save, and as much less going back (not
+  yet measured on a console). Test builds fill these pages with junk after every rollback: nothing came out differently.
+- **Of a page that is only partly the game's state, only that part is saved.** About 37 of some 240 pages a frame are
+  partly something else's, and the state is a third of them (`spanOf`). 0.3 ms less a save on the stand-in (not yet
+  measured on a console).
+- **The pages that are copied are nearly all written.** A third of them end a frame as they began, which looks like waste,
+  but the game does write to them, with the same values. Only some 7 of 215 copies a frame are of a page that had gone
+  quiet, and no other rule for when to look again saved 0.02 ms (two matches written down, 3,400 frames).
 - **It checks itself.** A self-test looks at every kind of store once a session. If one doesn't trap as it should, or
   memory is short, the match is played without rollback, waiting for both inputs. The checksum of every eighth
   confirmed frame is compared with the other side's.
 - **The echo is ours.** The sound interrupt runs the game's reverb and delay five or six times a frame, new or played
   again, and AX's own code took about 1 ms of every frame. `rb_reverb.cpp` does the same arithmetic two samples at a
-  time, reading ahead, and leaves out the third channel while it is silent. Every sample and every word it leaves in
-  memory is the one the game's code gives, so that code can go on at any call.
+  time, reading ahead, and leaves out a channel while it is silent. Every sample and every word it leaves in memory is
+  the one the game's code gives, so that code can go on at any call. One exception: an echo that has died out goes round
+  with samples of -1 for good, and is left out too.
+- **The game's own logic waits less for memory.** Some 60 % of a replayed frame's time is waiting, not arithmetic, and it
+  is spread over the whole game (simulated). `rb_speed.cpp` changes six places in the game's code while a match can go
+  back; no arithmetic is touched, so every result stays the same to the bit. Skeletons are worked out in their own place
+  instead of in the locked cache (the game has both ways): with it the game wrote the matrices out, fetched them by DMA
+  and called OSYieldThread until they were there, some 700 times a frame. The next bone's matrices are asked for ahead of
+  time, blocks of zeros are made in the cache without fetching them first, and process__6gfTask finds its function
+  without the jump tables. On the cost-model stand-in 0.18 to 0.39 ms less for each frame, new or played again, of 4.4 to
+  6.2 ms played again (three matchups); not yet measured on a console. What differs in memory afterwards is the same as
+  between two runs of the old code, the sound system and threads' stacks, and up to 24 bytes behind a few arrays of
+  camera matrices, which the DMA filled up with leftovers. Test builds switch the places in turns (`turns.want`).
+- **Project+'s code handler is missing from every refresh.** It goes through some 1,900 codes in the retrace's
+  interrupt, before a frame can start. `rb_quiet.cpp` writes only what differs, compares long codes word by word and has
+  the next codes' places fetched while one is looked at. It knows nothing of the list: any card's codes do the same, in
+  the same order.
 
 ## Input delay
 
@@ -59,14 +118,18 @@ A player's own delay only smooths their own screen, so a Wii may use more than t
 nothing. Smooth (the default) on a console takes the least delay with which 99 of 100 frames need no more played again
 than the console can do (`include/wii/delay_tuner.h`). A player's own number stays what they chose.
 
-Two things decide it, and both are measured in the match:
+Three things decide it, all measured in the match:
 
 - **What the connection asks for**: with how many frames of delay 99 of 100 inputs would have been there. The longest hole
   in the connection, up to half a second, is left out: no delay covers that, and a single bad moment changes nothing.
   How far the two games' clocks still are apart, at a match's start or after a stall, is taken off: that passes by itself.
 - **How many frames this console can play again within a refresh** (`fits`): the correction, the frames again, the new
-  frame and its snapshot have to fit in 16.7 ms. The cost is that of these fighters on this stage, so nothing has to be
-  known about either: two Foxes on Final Destination leave time for one, four fighters for none.
+  frame and its snapshot have to fit in 16.7 ms, with a twentieth to spare. For one frame it may be a twentieth more
+  than 16.7 ms instead: the picture that is always waiting covers it, also when inputs are wrong several times in a row.
+  For two frames it doesn't. The cost is that of these fighters on this stage, so nothing has to be known about either:
+  two Foxes on Final Destination leave time for one, four fighters for none.
+- **Pictures that came late because of an input**, which ask for a frame more. They are counted by the screen's own
+  refreshes (`latePicture`), not by the time between two frames: a frame that begins late is usually shown in time.
 
 The delay is the first less the second. **It settles once and then stays**: players feel a delay that changes while they
 play, and until 2026-12-31 it followed the connection all match long (one went from 2 to 6 frames). A game starts from the
@@ -106,6 +169,10 @@ matches had 58.2 and 58.5 over all, with 4 and 1 late after that.
 Six is the most. A match without rollback waits for every input, so its delay covers the whole way with a frame to spare
 (`include/wii/delay.h`).
 
+The player's input is sent from the match's first frame on, the game's frame 120, as on the PC. The game reads it from GO on,
+its frame 214. Until 2027-01-01 the console sent nothing pressed up to its frame 240, and the first 26 frames of every fight
+(0.43 s) took no input.
+
 **A console that can't keep up says so.** The PCs slow down for a player whose game falls behind, to bring the clocks
 together. They took a Wii for one at every match, and two of them and a Wii could then hold each other at half speed.
 The state message now has `behind`, which is true only while a new frame alone takes the console longer than a refresh.
@@ -128,20 +195,40 @@ either can be unzipped over the other.
 
 **From the launcher** (the Wii page) any of the four is made in a folder or on a card, signed in already, with the player's
 skins, stages and music unless Include customization is off. Project+'s files come from the PC card, which has all of the Wii
-release's but 14: those (2.6 MB) are read out of Project+'s own zip on GitHub. A Wii has no extra costume slots, so a
-skin takes the place of the costume it is made for; one too large for that place is left out and named. With Brawl Online
-that includes a Zelda or Sheik over 1.05 MiB packed: they load a costume during a match, and the rollback leaves no more
-room than that (`WII_MATCH_STORED`; keep it with `Costume` in `rb_mem.cpp`). A card that is not FAT32 gets a warning before
+release's but 14: those (2.6 MB) are read out of Project+'s own zip on GitHub. Each
+skin is a costume slot of its own after Project+'s, as on the PC, or has the place of the costume the player put it in
+(below). A Zelda or Sheik over 1.05 MiB packed plays offline only on a card with Brawl Online (in a costume's place it is left
+out and named): they load a costume during a match, and the rollback leaves no more room than that (`WII_MATCH_STORED`; keep
+it with `Costume` in `rb_mem.cpp`). A card that is not FAT32 gets a warning before
 anything is written (`wrong_format`): cards over 32 GB are sold as exFAT, which a Wii can't read. Making the card
 again changes only the files that differ, so switching between the four takes a second or two. Subspace saves and the
 settings of Project+'s launcher that are on the card stay (`KEPT` in `card.rs`), and so does everything that isn't
 Project+'s; its other files are put back to the release's.
+
+**Skins in slots of their own** (`library_setup.rs console_files`). Until 2027-01-01 every skin took the place of a costume on a
+Wii, whatever it was on the PC. The slots themselves are files of Project+'s (its costume lists, the portraits, the stock
+icons: skins-library.md §3), so a card without Brawl Online needs nothing else. Online no other player may get the number
+of a slot they don't have. A PC's Dolphin tells the plugin of the slots; here the launcher writes them on the card:
+
+- `pf/plugins/bo-skins.bin`: "BOSK", how many, and the plugin's own map entries (`ppom.h SkinSlot`): which of Project+'s
+  costumes each slot stands for, and whether it may show online. Read once, on the menu (`skins.cpp readCard`).
+- `Fit<Name>$E001E0<slot>.pac`: the skin again, under the name the match loads it by. So a skin takes its size twice.
+- `pf/plugins/skins/<kind><slot>.brres`: its battle portrait and stock icon, at most 6 KB, read at the match's setup.
+
+The launcher looks into the plugin it is about to write (`card.rs knows_slots`): one from before this has no
+`bo-skins.bin` in it, would lock in with the slot's own number, and gets the skins in costumes' places as before. The
+map goes when the card is made without skins. Two players with the same skin still see it only on PCs (§8.1).
+Test: `test_wii_online.py::test_wii_own_skin`.
 
 **A plugin needs its archive flag.** Project+ finds `pf/plugins/*.rel` with a search that passes over files without FAT's
 archive flag, and then starts as plain Project+ without a word (PLAY ONLINE, "Discontinued"). Windows' own unpacking and
 7-Zip leave the flag off unless the zip was made on DOS and has it, so `release.py` writes the zips that way. For cards
 that were made before, the launcher writes such a file anew and the app sets the flag when it has verified the plugin.
 By hand: `attrib +A "E:\Project+\pf\plugins\PPOnline.rel"`.
+
+**Other mods' plugins move out of the way.** Project+ loads every plugin in that folder, and some crash the game beside
+ours (Training Mode's does). Make SD card moves each one that is neither Project+ 3.2.1's nor ours to `pf/plugins/Old`, which the
+game doesn't search, with a `README.txt` that says why. Cards without Brawl Online keep theirs where they are.
 
 ## The app's start
 
@@ -187,6 +274,12 @@ another ioctl 6 answered -33 after 27 seconds (IOS stopped waiting) and the next
 (`waitForNetwork`): with a limit of 10 seconds they failed, paused (the match's socket for 30 seconds) and came back
 long after the network did. Time limits for the server count from when the network is there. `PPR_PLAIN_WII_TIMEOUTS=n`
 makes the stand-in's first n starts end like that (`test_wii_wifi_slow_to_join`).
+
+**A LAN adapter in the wrong USB port.** On some consoles the app is Online through a USB LAN adapter and the game says
+error -33. There the link is up (`link 3` in `bo-net.txt`), and IOS refuses ioctl 6 within the first second. The adapter
+in the other USB port worked for both who said they tried it (bug report #1249, @samate), and Wi-Fi did too. Project+'s
+own launcher gives the same error, so it is not what the app changes in the loader. Why the port matters is not known.
+With a wired link the line says `Try the LAN adapter in the other USB port (error -33).`
 
 A search always leaves from the same port (43323; the permanent connection 43324). A server that heard a request goes on
 answering it for up to 30 seconds, also when whoever asked has given up, and ENet takes an answer to another request for
@@ -323,8 +416,8 @@ console's side; both are in the plugin (the heap of the two blocks has 4 KB to s
 
 ## Bug reports
 
-**From the app**: Options, Report a problem (`wii/app/report.h`): what kind of problem, a few words if the player wants,
-and it is sent to the same place as the launcher's reports, with the console's logs and the last replay. Signed in, it
+**From the app**: Report a problem, below Options on the home screen and in Options (`wii/app/report.h`): what kind of
+problem, a few words if the player wants, and it is sent to the same place as the launcher's reports, with the console's logs and the last replay. Signed in, it
 comes with the player's account: a console has no session, so it sends the account's play key (`uid` and `playKey` of
 `POST /v1/bug-reports`; a server that doesn't know them keeps the report without an account). The key is in no file of the
 zip. By hand: the same files on the card.
@@ -335,6 +428,7 @@ zip. By hand: the same files on the card.
 | `game.txt` | `Project+/pf/plugins/bo-log.txt` | the run since the app started, if there is one |
 | `bo-net.txt` | `Project+/pf/plugins/bo-net.txt` | the steps to the server and the last two matches (above) |
 | `start.txt` | the app's folder | the app's own start |
+| `channel.txt` | - | how adding the Wii Menu channel went |
 | `card.txt` | - | console, IOS, versions, options, free space, the plugin folder |
 | `last-game.brep` | `Brawl Online Replays` | the newest replay, up to 1 MB |
 
@@ -344,6 +438,14 @@ ONLINE page says is wrong. A match has no card access from it: a line is put in 
 newest 6), and a thread of its own writes the file from the menus and once as a fight starts, never during one. At most
 about 10 KB a file, one file, at least four seconds apart.
 
+- **How a match ran** is written as it ends, in every mode: frames, rollbacks, waits, desyncs and how it ended; what a new
+  frame, a frame played again, a save and a restore cost (microseconds), with the input delay, the ping, the frames played
+  again that fit in one refresh (`fits`) and the delay the match asked for (`asks`); late pictures, hitches, why there was no
+  rollback (0 with it) and the rollbacks by depth, 0 first. About 350 bytes a match.
+- **A desync** has more: the frame, both checksums, and the console's own state of that frame (random numbers; each fighter's
+  damage, position and action, in hex as they are in memory). The same match's replay played back on a PC gives the PC's state
+  of the frame: the value that differs is where to look. Only when the console saw it first: often the PC does and ends the
+  match, and the log has `failed 6` (the opponent gone) instead. The PC's replay then has both checksums.
 - **A crash** is written before Brawl's own crash screen: where, who called it, registers, and where the modules were
   (the screen comes up to 6 seconds later than it did). The app then says so on its first screen. Not written: a crash
   with interrupts off, and a game on USB (its driver drops writes).
@@ -390,6 +492,18 @@ an address in the loader's code, where the game has its own data by then: the ex
 
 Project+ started from its own launcher has neither.
 
+## Project+ on a USB drive
+
+Brawl may be on USB, Project+ may not: its own loader reads it from the SD card only. The app knows Seimy's USB build of
+that loader and the USB reader's codes, but no download of ours has that loader, and the port's notes have no start from
+USB alone that worked on a real Wii. Everything unpacked onto a USB drive (bug report #1224) gets "Copy apps and Project+
+from the USB drive to an SD card." on the home screen.
+
+Brawl on a USB drive is looked for in the drive's first folder, `wbfs` and `games` (`media.h`): .wbfs or .iso, whole or
+split, on FAT32. What is named after another game's disc ID, as USB loaders name them, is passed over unopened; with no
+Brawl among the rest, that is opened too. Until app 4 the search ended after 512 entries of the drive, and a game's
+folder takes about 5: with some 125 games before it, Brawl was not found and the app asked for the disc.
+
 ## Brawl's Wi-Fi code without a login
 
 Nobody logs in to Nintendo's servers, so two objects of Brawl's Wi-Fi code are never made: the player data
@@ -415,6 +529,11 @@ A card made by the launcher is signed in already, and so is a zip from brawlonli
 Else a player signs in once, in the app or in the game, and the play key is kept in
 `Project+/pf/plugins/bo-player.bin` on the card. Whoever has the card can play as that account until its play key
 changes, as with a PC's `user.json`.
+
+**A wrong date on the console** is no obstacle (since 2027-01-01). The server's certificate is valid for three months, and
+until then a Wii with another date got no updates, no sign-in in the app and no bug report out, while the game itself
+played online (it has no HTTPS). When a connection fails on the certificate's dates, the app asks the server for the time
+over plain HTTP and tries once more (`wii/app/clock.h`). The console's own date is not changed.
 
 The app does it over HTTPS (BearSSL, certificates pinned to public roots in `roots.c`), in one of two ways:
 
@@ -481,8 +600,17 @@ stay 7% of the picture's width from its sides at 4:3 and 5% at 16:9 (`safe()` in
 the edge), and the chat 44 of 640 units (`chat_ui.cpp`). For comparison, Brawl's own LEAVE and player cards start 6% in at 4:3.
 The players' names in a match are 12 lines higher than on the PC, right under the damage digits (`match_hud.cpp`): there
 the bottom 5% hid them. With four players a long name at either end is narrowed to stay 44 units from the side too.
-At 4:3 their places across are the Wii's own as well (`HUD_4_3`): a PC's match is always 16:9, and the game draws the damage
-panels further apart at 4:3.
+
+## 4:3
+
+A Wii set to 4:3 (or Brawl's Options > Screen > Standard) has Brawl's own 4:3 menus. An online match is played with the 16:9
+camera and screen setting on every machine, or a screen KO desyncs, and is then drawn for 4:3: "Standard's match looks like
+Brawl's 4:3" in [game-code.md](game-code.md). On a PC, Dolphin says that the player is on Standard. On the Wii the match's setup
+does (`drawForTv` in `online_match.cpp`), and after the match it takes that back with the camera and the setting. Until 2027-01-01
+nobody did, and fighters and stage were the 16:9 picture squeezed into the 4:3 one.
+
+Our own text in a match is placed in the 16:9 picture's space, whose sides are then past the screen's: `LocalAspect::across`
+turns a place on the screen into one in it. The chat is drawn in the whole screen's space instead, as on the menus.
 
 ## The connection badge
 
@@ -494,6 +622,31 @@ Only that thread starts the network and looks up the server's address. libogc's 
 address from the router, one start takes 10 seconds and `if_config` makes 32 of them, and a socket's time limit
 (`SO_RCVTIMEO`) can't be relied on. So everything else asks `online::address` (at most 15 seconds) and uses connections that never block
 (`online::open`, `online::patient`).
+
+## The Wii Menu channel
+
+Options > Add to Wii Menu puts a Brawl Online channel in the Wii's own memory. It is a shortcut: it starts
+`apps/brawl-wii-check/boot.dol` from the SD card, else from the USB drive, the way the Homebrew Channel does, and without one
+it goes back to the Wii Menu. So the app's updates need nothing from it. The row is there while the Wii has no channel or an
+older one; a channel that the player deleted is offered again, never added by itself.
+
+`wii/channel/channel.wad` is built into the app (871 KB) and committed, because it hardly ever changes. After a change in
+`wii/channel`, or to the opening's pictures (`wii/art/opening.bin`, the channel's too): raise `VERSION` in `build.py`, run
+`build.sh`, copy its `channel.wad` there (`tools/wii/test_channel.py` fails without that). The title is Seimy's, `BOWI`, whose app adds theirs
+(version 2) by itself: ours replaces it and there is only ever one.
+
+- **It is added before the Wii Remote and the network are up.** The app restarts for it (`-add-channel`). Seimy's Wii
+  stopped twice in the Wii Remote's code after it was added with that running.
+- **Its signature isn't Nintendo's.** IOS's check is switched off in memory, until IOS starts anew (`ios_access.h`). That needs
+  the hardware access the Homebrew Channel gives. Should a restart lose it, `channel.add` on the card has the next start do it.
+- **It needs IOS 58**, which came with Wii Menu 4.3: without it the Wii Menu would show a channel it can't start.
+- **A broken banner would stop the Wii Menu**, on every start. The test reads each part back as the Wii Menu does. After a
+  change, look at it in the real one: Dolphin runs it from a NAND with the Wii Menu and IOS 58 in it. Dolphin also checks signatures
+  and can't have that switched off, so there adding it ends with `ticket -2011`.
+- `channel.txt` in the app's folder says how the last try went, and is in a problem report.
+
+Tried on 2027-01-01 in Dolphin with Wii Menu 4.3, its signature check off: adding it, over Seimy's too, the channel's page, Start, Play up
+to Project+, and leaving. Not yet on a console.
 
 ## Updates
 
@@ -628,6 +781,8 @@ No file of Brawl's is published. Of Project+'s, the app has the code list built 
 which a game on USB needs with the USB reader's codes added. The zips on the site are unpacked over Project+'s official Wii SD card,
 and the one for less input lag alone has Project+'s `RSBE01.GCT` with our codes added. The app checks the files of Project+ it depends on
 by hash (`RSBE01.GCT`, `gc.txt`, the loader and four menu files); costumes, music and stages may be anyone's.
+The Wii Menu channel's certificates, ticket and headers are from the Open Shop Channel's forwarder (`wii/channel/base.bin`). Its
+sound is silence: Seimy's has the one of Brawl's own channel.
 
 ## Tests
 
@@ -636,7 +791,7 @@ by hash (`RSBE01.GCT`, `gc.txt`, the loader and four menu files); costumes, musi
 - `harness/tests/test_wii_online.py`: needs a Dolphin started with `PPR_PLAIN_WII=1` for the console's side: our own
   hooks into Brawl off, and page protection on (`HLE.cpp`, `MMU.cpp`, `Jit_LoadStore.cpp`). `PPHARNESS_WII_WAITING=1` plays a console
   without rollback, `PPHARNESS_WII_BURN_MS` a slower one, `PPHARNESS_WII_LINK=bad_wifi` over a bad connection (netsim).
-- `python -m pytest tools/wii`: releases, and the app's updates on a card in every state (g++, on Windows WSL's).
+- `python -m pytest tools/wii`: releases, the server's time, and the app's updates on a card in every state (g++, on Windows WSL's).
 - `python tools/wii/lag_codes.py`: the codes in the app, the tool and the website are the same.
 
 Dolphin's CPU and GPU aren't timed like a Wii's: how deep a rollback a console really affords, and the lag on a CRT, can

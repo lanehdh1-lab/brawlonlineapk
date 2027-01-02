@@ -84,6 +84,7 @@ static bool writeExact(const char* path,const Byte* data,unsigned n) {
 static const char *spaceIssue(unsigned bytes,unsigned files);
 #include "homebrew.h"
 #include "install.h"
+#include "channel.h"
 static const char *updateIssue=nullptr;          // why the app's update is not on the card; never a reason not to play
 // The package in `reply` as the card's boot.dol.
 static bool apply(unsigned n,const Byte* key,unsigned floor=Build) {
@@ -235,12 +236,12 @@ static const char *checkSelection(bool usb) {
     const char *mount=start::mountFor(usb,usbAsSd,cardMoved);
     if(!mount || !start::plan.loader[0]) return start::plan.issue;
     if(!same(start::plan.loader,usb?start::usbLoaderSha:sdlaunch::loaderHash))
-        return usb?"USB needs the USB Project+ loader.":"SD needs the SD Project+ loader.";
+        return usb?start::needsCard:"SD needs the SD Project+ loader.";
     if(usingActive) {
         if(activeVerified) return nullptr;
         if(menuIssue) {
             static char reason[96];
-            snprintf(reason,sizeof reason,"%s file missing or changed.",menuIssue);
+            snprintf(reason,sizeof reason,"Project+ is missing or not v3.2.1 (%s).",menuIssue);
             return reason;
         }
         return "Check Project+ files on the app drive.";
@@ -303,13 +304,12 @@ static void findMedia() {
     ui::savedMethod=modeLine;
     sdHint=nullptr;
     media::sdState=media::None;
-    int sdBudget=512,usbBudget=512;
     sdInfo=media::Scan{};
     usbInfo=media::Scan{};
     sdInfo.unavailable=usbAsSd && !cardMoved;
-    auto card=sdInfo.unavailable?media::Missing:media::scan(cardMoved?"card:/":"sd:/",sdBudget,sdInfo);
+    auto card=sdInfo.unavailable?media::Missing:media::find(cardMoved?"card:/":"sd:/",sdInfo);
     ui::draw("Reading USB headers and part sizes...");
-    auto drive=media::scan(usbAsSd?"sd:/":"usb:/",usbBudget,usbInfo);
+    auto drive=media::find(usbAsSd?"sd:/":"usb:/",usbInfo);
     ui::usbAutoMiss=false;
     ui::sdInfo=sdInfo.summary(card);
     ui::usbInfo=usbInfo.summary(drive);
@@ -337,15 +337,23 @@ static void findMedia() {
         findable(plugin);
     }
     readAccount(packDrive);
-    if(problem) start::plan.issue=problem;
-    else if(game!=sources::Disc && scan.copies>1) start::plan.issue="Multiple copies on selected Brawl drive.";
+    if(problem) {
+        start::plan.issue=problem;
+        if(problem==start::needsCard && !ui::game[0])
+            snprintf(ui::game,sizeof ui::game,"Project+ can't start from USB. Brawl can stay there.");
+    } else if(game!=sources::Disc && scan.copies>1) start::plan.issue="Multiple copies on selected Brawl drive.";
     else if(game==sources::SD && ok && !media::layout(scan.selected,scan.selectedWbfs))
         start::plan.issue="Use SD wbfs/RSBE01/RSBE01.iso or .wbfs";
+    if(!scan.copies) {
+        if(start::plan.issue==start::badSd) start::plan.issue="No Brawl on the SD card.";
+        if(start::plan.issue==start::badUsb) start::plan.issue="No Brawl on the USB drive.";
+    }
+    if(start::plan.issue==start::noPack) ui::game[0]=0;   // which of its files are missing says nothing more
     play=usingActive && !usbAsSd && !bundled()?playcheck::inspect():playcheck::Result{};
     ui::boot=usb?"Project+ on USB":"Project+ on SD";
     ui::loader=ui::verified?"Loader and plugin verified":"Check Project+ installation";
     ui::guardHint=usbAppsHint();
-    ui::autoInfo=start::plan.issue?start::plan.issue:"Choose Sources to change either drive.";
+    ui::autoInfo=start::plan.issue?start::plan.issue:"Options > Sources changes either drive.";
     if(start::plan.issue) snprintf(ui::startInfo,sizeof ui::startInfo,"%s",start::plan.issue);
     else snprintf(ui::startInfo,sizeof ui::startInfo,"Brawl on %s   /   P+ on %s",sources::name(game),usb?"USB":"SD");
 }
@@ -405,7 +413,7 @@ static void inspect(bool sd,bool first) {
     // A network status string is not evidence of a working installation.
     // Recheck the signed receipt against the live SD file after all transfers.
     if(sd && !ui::restart && menuIssue) {
-        snprintf(ui::game,sizeof ui::game,"%s file missing or changed. Kept.",menuIssue);
+        snprintf(ui::game,sizeof ui::game,"Project+ is missing or not v3.2.1 (%s).",menuIssue);
     } else if(sd && !ui::restart && compatible()) {
         unsigned installed=haveGame=gameVersion();
         if(installed && installed!=~0u) {
@@ -487,7 +495,8 @@ static bool checkScreen(bool sd,bool first) {
         ui::nav.enabled[ui::SignIn]=canReport && signin::drive && !signin::linked && !ui::restart && !attemptedWrite;
         ui::nav.enabled[ui::Account]=canReport && signin::drive && !ui::restart && !attemptedWrite;
         ui::nav.enabled[ui::Retry]=ui::refresh;
-        ui::nav.enabled[ui::LessLag]=ui::nav.enabled[ui::Report]=canReport;
+        ui::nav.enabled[ui::LessLag]=ui::nav.enabled[ui::Report]=ui::nav.enabled[ui::Bug]=canReport;
+        ui::nav.enabled[ui::Channel]=canReport && wiichannel::offered;
         ui::nav.enabled[ui::SaveReplays]=ui::nav.enabled[ui::ShowPing]=canReport && access("sd:/Project+/pf/plugins",F_OK)==0;
         ui::nav.visible=!attemptedWrite && !ui::restart && canReport;
         // Not signed in: the home screen opens on Sign in (owner 2026-12-20), once per screen.
@@ -496,6 +505,7 @@ static bool checkScreen(bool sd,bool first) {
         if(ui::nav.visible && !ui::nav.selectable(ui::nav.focus)) ui::nav.move(1);
         ui::draw(ui::restart?"Exit and open Brawl Online for Wii again.":
             playFinished?"Reopen Brawl Online for Wii before Play.":
+            (play.issue || start::plan.issue==start::noPack) && play.action==playcheck::None?start::noPack:
             play.issue && ui::allowDetails?"Check Project+ before Play. Open Game info.":
             ui::verified && sdHint && !offerSd?sdHint:
             launcherMissing && usingActive && !start::plan.loader[0]?"Check Project+ in Game info.":
@@ -616,7 +626,7 @@ static bool checkScreen(bool sd,bool first) {
                 else {
                     ui::choosing=false;
                     findMedia();
-                    ui::nav.focus=ui::verified && !start::plan.issue?ui::Play:ui::Sources;
+                    if(ui::verified && !start::plan.issue) { ui::nav.advanced=false; ui::nav.focus=ui::Play; }
                     finish();
                 }
             }
@@ -739,12 +749,26 @@ static bool checkScreen(bool sd,bool first) {
                     VIDEO_WaitVSync();
                     continue;
                 }
-                if(ui::nav.focus==ui::Report) {
+                if(ui::nav.focus==ui::Report || ui::nav.focus==ui::Bug) {
                     ui::nav.visible=false;
                     const bool interrupted=updates::cancel();
                     report::run();
                     if(!report::crashed) ui::report[0]=0;
                     if(interrupted) updates::begin();
+                    finish();
+                    VIDEO_WaitVSync();
+                    continue;
+                }
+                if(ui::nav.focus==ui::Channel) {
+                    ui::nav.visible=false;
+                    if(wiichannel::confirm()) {
+                        const bool interrupted=updates::cancel();
+                        ui::draw("Restarting Brawl Online for Wii...");
+                        start::boot("sd:/apps/brawl-wii-check/boot.dol",wiichannel::Ask);
+                        // Only returns if boot.dol could not be read.
+                        snprintf(ui::report,sizeof ui::report,"Could not restart. Check the SD card.");
+                        if(interrupted) updates::begin();
+                    }
                     finish();
                     VIDEO_WaitVSync();
                     continue;
@@ -811,7 +835,7 @@ static bool checkScreen(bool sd,bool first) {
             ui::details=true;
             ui::draw(play.action==playcheck::RestoreLoader?"A: Review loader restore":
                 play.action==playcheck::RestoreOriginal?"A: Review original launcher restore":
-                play.issue?"Check Project+ on the active drive.":ui::autoInfo,true);
+                play.issue?start::noPack:ui::autoInfo,true);
             VIDEO_WaitVSync();
             continue;
         }
@@ -837,6 +861,7 @@ static bool checkScreen(bool sd,bool first) {
 struct Startup {
     int argc=0;
     char **argv=nullptr;
+    bool addChannel=false;
     bool mounted=false,sd=false;
     volatile bool over=false;
     void drives();
@@ -869,6 +894,9 @@ void Startup::drives() {
 }
 void Startup::run() {
     drives();
+    // Before the Wii Remote and, in a start for it, the network (channel.h).
+    if(sd) { wiichannel::run(addChannel); wiichannel::look(); }
+    if(addChannel) online::begin(direct::host);
     WPAD_Init();
     bo_gca_start();   // GameCube controllers on a Wii U adapter (after the drives and the Wii Remote: libogc has USB up)
     trace::mark("controllers");
@@ -897,13 +925,15 @@ void Startup::run() {
         trace::mark("settings");
     }
     inspect(sd,true);
-    if(report::crashed && !ui::report[0]) snprintf(ui::report,sizeof ui::report,"The game crashed last time. Options > Report a problem.");
+    if(report::crashed && !ui::report[0]) snprintf(ui::report,sizeof ui::report,"The game crashed last time. Please use Report a problem.");
+    if(wiichannel::said[0]) snprintf(ui::report,sizeof ui::report,"%s",wiichannel::said);
     over=true;
 }
 int main(int argc,char **argv) {
     trace::began=gettime();
     // First of all: on Wi-Fi a console takes seconds to get an address, and nothing here waits for it.
-    online::begin(direct::host);
+    const bool addChannel=argc>1 && argv && argv[1] && !strcmp(argv[1],wiichannel::Ask);
+    if(!addChannel) online::begin(direct::host);
     VIDEO_Init();
     GXRModeObj* mode=VIDEO_GetPreferredMode(nullptr);
     void* fb=SYS_AllocateFramebuffer(mode);
@@ -920,10 +950,11 @@ int main(int argc,char **argv) {
     if(mode->viTVMode&VI_NON_INTERLACE) VIDEO_WaitVSync();
     PAD_Init();
     static Startup startup;
-    startup.argc=argc; startup.argv=argv;
+    startup.argc=argc; startup.argv=argv; startup.addChannel=addChannel;
     lwp_t worker=LWP_THREAD_NULL;
     ui::muted=true;
-    if(LWP_CreateThread(&worker,Startup::entry,&startup,nullptr,128*1024,60)>=0) {
+    // (Without the opening in a start for the channel: it says what it does.)
+    if(!addChannel && LWP_CreateThread(&worker,Startup::entry,&startup,nullptr,128*1024,60)>=0) {
         // Drawing the opening takes all the time it can get, so it only gets what the work and the network leave.
         LWP_SetThreadPriority(LWP_GetSelf(),30);
         opening::play(mode,fb,[]{ return bool(startup.over); });

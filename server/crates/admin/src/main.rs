@@ -5,6 +5,7 @@
 mod badges;
 mod changelog;
 mod filter;
+mod tournament;
 
 use std::time::Duration as StdDuration;
 
@@ -72,6 +73,11 @@ enum Cmd {
     /// The icon shown in place of a player's primary main.
     #[command(subcommand)]
     MainIcon(badges::MainIconCmd),
+    /// Tournaments: who sees them (testers or everyone), who creates them (admins or everyone),
+    /// the testers, and tournaments on other sites to promote (docs/design/tournaments.md 12.1,
+    /// 12.3). No restart needed.
+    #[command(subcommand, alias = "tournaments")]
+    Tournament(tournament::TournamentCmd),
     /// Bug reports from the launcher's bug button, with their logs zips.
     #[command(subcommand)]
     Bug(BugCmd),
@@ -272,10 +278,11 @@ enum ChatCmd {
 
 #[derive(Subcommand)]
 enum NotifyCmd {
-    /// Send TEXT to every launcher open now, and to the ones opened in the next 12 hours. A
-    /// ruleset link in it (brawlonline.net/r/CODE) shows as the ruleset's name and opens it in the
-    /// launcher, a link to an image as the image. With --to only that player's launcher gets it (also
-    /// when opened in the next 7 days). Without --yes it only prints what would be sent.
+    /// Send TEXT to every launcher open now, and to the ones opened in the next 24 hours by accounts
+    /// that exist now; then it disappears from all of them. A ruleset link in it
+    /// (brawlonline.net/r/CODE) shows as the ruleset's name and opens it in the launcher, a link to
+    /// an image as the image. With --to only that player's launcher gets it, for 7 days. Without
+    /// --yes it only prints what would be sent.
     Send {
         text: String,
         /// Play the invite sound in the launchers that are open.
@@ -1083,6 +1090,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Cmd::Filter(cmd) => filter::run(&pool, &actor, cmd).await?,
         Cmd::Icon(cmd) => badges::icon(&pool, &actor, cmd).await?,
+        Cmd::Tournament(cmd) => tournament::tournament(&pool, &actor, cmd).await?,
         Cmd::Changelog(cmd) => changelog::run(&pool, &actor, cmd).await?,
         Cmd::Games(cmd) => admin::games::run(&pool, &actor, cmd).await?,
         Cmd::Badge(cmd) => badges::badge(&pool, &actor, cmd).await?,

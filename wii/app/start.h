@@ -82,6 +82,13 @@ static const char* argument(const Plan& p,unsigned n) {
 // Seimy's integrated USB-only loader (loader_usb.dol from usb-only/scripts/patch_loader.py).
 static const Byte usbLoaderSha[]={0x3f,0x14,0xeb,0x50,0x7e,0x0b,0x23,0x65,0x47,0xa4,0xd2,0x61,0xce,0x63,0x3c,0x7d,
     0x61,0xac,0x35,0x8b,0xec,0x48,0x6c,0x5b,0x4c,0x20,0x3d,0x37,0x16,0xfa,0x3c,0xc4};
+// Project+ on a USB drive needs that loader, which no download of ours has: the files have to go on an SD card.
+static constexpr const char *needsCard="Copy apps and Project+ from the USB drive to an SD card.";
+// A card with this app alone: without Project+, or with it in a folder of its own ("Project+ Wii SD").
+static constexpr const char *noPack="Copy apps and Project+ to the SD card.";
+// Picked in Sources, and its Brawl has parts missing (main.cpp says so when there is none at all).
+static constexpr const char *badSd="Brawl on the SD card is incomplete. Copy it again.";
+static constexpr const char *badUsb="Brawl on the USB drive is incomplete. Copy it again.";
 // This app mounts the physical SD as "sd:" (or "card:" when USB holds the app), and the
 // physical USB as "usb:" (or "sd:" on a USB-only setup).
 static const char *mountFor(bool usb,bool usbAsSd,bool cardMoved) {
@@ -199,7 +206,7 @@ static void resolve(bool usbAsSd,bool cardMoved,bool imageOk,bool disc,Method me
             if(!isFile(loader)) continue;
         }
         if(usb && !own && usbAsSd && !same(loader,usbLoaderSha)) {
-            plan.issue="Use the USB Project+ loader.dol, not stock SD.";
+            plan.issue=needsCard;
             return;
         }
         char codes[112],local[128],gct[160];
@@ -240,10 +247,10 @@ static void resolve(bool usbAsSd,bool cardMoved,bool imageOk,bool disc,Method me
         snprintf(plan.codes,sizeof plan.codes,"-codespath=%s",codes);
         snprintf(plan.where,sizeof plan.where,"%s",usb?"Project+ on USB":"Project+ on SD");
         plan.imageSD=method==SdImage;
-        if(plan.imageSD && !imageOk) {plan.issue="SD selected. Check WBFS or ISO parts.";return;}
-        if(method==Usb && !imageOk) {plan.issue="USB selected. Check WBFS and split files.";return;}
+        if(plan.imageSD && !imageOk) {plan.issue=badSd;return;}
+        if(method==Usb && !imageOk) {plan.issue=badUsb;return;}
         if(!fromImage && !disc) {
-            plan.issue=method==Disc?"Disc selected. Insert the Brawl disc.":"Connect the USB drive with Brawl or insert the disc.";
+            plan.issue=method==Disc?"Disc selected. Insert the Brawl disc.":"Put in your Brawl disc or USB drive.";
             return;
         }
         snprintf(plan.game,sizeof plan.game,"%s",fromImage?region:"-sdmode=1");
@@ -255,7 +262,7 @@ static void resolve(bool usbAsSd,bool cardMoved,bool imageOk,bool disc,Method me
     }
     if(failedRead) {plan.issue=failedRead;return;}
     if(packUsb>=0) {
-        if(!strcmp(plan.issue,"Not checked")) plan.issue=packUsb?"USB Project+ loader.dol missing":"SD Project+ loader.dol missing";
+        if(!strcmp(plan.issue,"Not checked")) plan.issue=packUsb?"USB Project+ loader.dol missing":noPack;
         return;
     }
     if(!plan.loader[0] && !strcmp(plan.issue,"Not checked")) plan.issue="Project+ loader.dol not found on SD or USB";
@@ -275,8 +282,8 @@ static void resolve(bool usbAsSd,bool cardMoved,bool imageOk,bool disc,Method me
 #endif
 // Libogc's __argv layout (gctypes/ogc/system.h): magic, commandLine, length, argc, argv, endARGV.
 // boot(): run Project+'s loader.dol for Start. boot(self): restart this app's own boot.dol after
-// a self-update (argv[0] only), so the player never has to exit and reopen it.
-static void boot(const char *self=nullptr) {
+// a self-update, so the player never has to exit and reopen it; `ask`: for what (channel.h).
+static void boot(const char *self=nullptr,const char *ask=nullptr) {
     // Media can change while Start is on screen. Fail before touching IOS.
     if(!self && plan.issue) return;
     if(!self) plan.issue=readIssue(plan.loader,plan.gct,plan.pac);
@@ -345,7 +352,7 @@ static void boot(const char *self=nullptr) {
     int length=0,argc=0;
     for(unsigned arg=0;arg<5;arg++) {
         const char *s=argument(plan,arg);
-        if(self) s=argc?nullptr:(usbAsSd?"usb:/apps/brawl-wii-check/boot.dol":self);
+        if(self) s=!argc?(usbAsSd?"usb:/apps/brawl-wii-check/boot.dol":self):argc==1?ask:nullptr;
         if(!s) break;
         size_t n=strlen(s);
         memcpy(cmd+length,s,n+1);

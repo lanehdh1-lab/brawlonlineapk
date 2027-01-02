@@ -12,7 +12,7 @@ struct MatchPort {
     bool (*capture)();                        // the host's start state into the lobby's startData
     bool (*apply)();                          // a joiner: the host's, from there into the game
     unsigned (*held)();                       // what this player holds as the match starts
-    void (*sample)(Link::Pad& pad,bool live); // this player's newest input; not live: nothing pressed yet
+    void (*sample)(Link::Pad& pad);          // this player's newest input
     void (*hold)(unsigned char* pad,unsigned port,unsigned frame);   // the buttons held since the loading, the port's type
     void (*countdown)(Link::Pad* four);       // the countdown's pads; the game paces itself from here on
     bool (*play)(Link::Pad* four);            // the next frame's pads. False: not the pad system it should be
@@ -82,6 +82,7 @@ struct MeshRb {
     unsigned char (*plugin)[64];
     unsigned early;                            // one more than the new frame whose snapshot was taken while it waited
     unsigned entered,before;       // the frame that began last
+    unsigned woke,lag; bool cause,late;       // rb_match.inc latePicture
     unsigned checked;                                        // every how many frames a checksum: 1 with an audit, else 8
     unsigned begun,rendered,cpu,again,snap,back,newAt,audited;     // rendered: the new frame's render began (time base)
     bool open(MeshGame& g,unsigned players);   // at the first frame

@@ -371,7 +371,10 @@ void stagingResult(unsigned frame,unsigned stage,int a,int b,unsigned da,unsigne
              frame,stage,a,b,da,db);
 }
 extern "C" unsigned boDriveGame;
-static unsigned clockMs;
+static unsigned clockMs,clockAt;              // the last tick's milliseconds, and the time base then
+// The milliseconds now. They never go back, also where a pass had no tick of its own (frames played again): what was heard
+// later than `now` counts as silent for 49 days (Lobby::step).
+static unsigned clockNow() { unsigned t; asm volatile("mftb %0":"=r"(t)); return clockMs+(t-clockAt)/60750; }
 // Private fixture barrier. Exchange the desktop sync fields over a reserved
 // test frame before consuming gameplay pads. No host pointers cross the wire.
 static bool validRange(unsigned addr,unsigned n) {
@@ -1118,7 +1121,7 @@ static bool desktopStart() {
         if(b.observe(room.peerStatus,room.match.host,clockMs+elapsed,room.rtt,link1v1.ready())) {
             // The first pad poll is still in this callback. Its clock must
             // include the time already spent at the start barrier.
-            clockMs+=elapsed;
+            clockMs+=elapsed; clockAt=now;
             SAY("[BO-Wii] desktop started ms=%u syncs=%u\n",elapsed,link1v1.syncs);
             return true;
         }
@@ -1346,9 +1349,9 @@ void stagingMatch(unsigned game,const unsigned char* mm,const unsigned char* rul
             // A GameCube controller's looks go to the peer when it takes them (its "sg"); a Wii controller's
             // input goes early itself (EarlyPass), as on the PC.
 #ifdef WII_PLAYER
-            suggest::arm(udp,classic?-1:int(padIndex),room.inputs.peerAccepts,first+120);
+            suggest::arm(udp,classic?-1:int(padIndex),room.inputs.peerAccepts,first);
 #else
-            suggest::arm(udp,classic?-1:0,room.inputs.peerAccepts,first+120);
+            suggest::arm(udp,classic?-1:0,room.inputs.peerAccepts,first);
 #endif
         }
         Sample fresh;
@@ -1366,13 +1369,13 @@ void stagingMatch(unsigned game,const unsigned char* mm,const unsigned char* rul
     while(stream.submitted<=submission) {
         Link::Pad p={};
         unsigned f=stream.submitted-first;
-        // A and jump pulses with press and release edges. Keep the pads
-        // neutral during the countdown. Stick direction alternates.
         if(usingClassic()) p.data[63]=1;
-        if(live && f>=120) {
+        // The player's own from the first frame, as on the PC. Frame 0 is the game's 120 and it reads input from GO
+        // on, its 214: pads kept neutral for 120 frames more took the first 26 of every fight.
+        if(live) {
             p=taken?earlyPad:latest.pad;
             p.data[0x39]=p.data[0x3a]=p.data[0x3b]=0;
-        } else if(f>=120) {
+        } else if(f>=120) {     // a script: A and jump, pressed and let go, and the stick to either side
             unsigned cycle=(f-120+port*17)%60;
             unsigned button=cycle<4?1:cycle>=30 && cycle<33?4:0;
             p.data[2]=p.data[6]=button;
@@ -1403,7 +1406,7 @@ void stagingMatch(unsigned game,const unsigned char* mm,const unsigned char* rul
                      tick,stream.submitted,stream.acked,stream.next,stream.received,stream.stopped,stream.conflict);
             return;
         }
-        if(live && f>=120 && !classic) suggest::noteLocalInput(at,latest.at,p.data);
+        if(live && !classic) suggest::noteLocalInput(at,latest.at,p.data);
 #ifdef WII_GC_AGE_TEST
         if(!classic && live && !resuming && tick>=120) {
             unsigned sent;
@@ -1430,7 +1433,7 @@ void stagingMatch(unsigned game,const unsigned char* mm,const unsigned char* rul
     if(!resuming && profile!=tuner.now && !(classic && early.carry)) {
         SAY("[BO-Wii] delay frames=%u at %u\n",tuner.now,tick);
         lead+=tuner.now-profile; profile=tuner.now;
-    } else if(!resuming && classic && submission>=119) early.arm(submission+1,due-fieldTicks/2,profile);
+    } else if(!resuming && classic) early.arm(submission+1,due-fieldTicks/2,profile);
     unsigned start;
     asm volatile("mftb %0":"=r"(start));
     if(ackMs) start=due;
@@ -1769,12 +1772,9 @@ extern "C" void boLoopTick() {
 }
 #ifdef WII_PLAYER
 // ---- what a session of 3 or 4 players borrows (mesh_game.h)
-static unsigned clockAt;                      // the time base when clockMs was set
-static unsigned meshMs() { unsigned t; asm volatile("mftb %0":"=r"(t)); return clockMs+(t-clockAt)/60750; }
 static void meshSleep() { OSSleepTicks(60750); }
-static void meshSample(Link::Pad& pad,bool live) {
+static void meshSample(Link::Pad& pad) {
     static Sample latest;
-    if(!live) { latest=Sample{}; if(usingClassic()) pad.data[63]=1; return; }
     sampleLatest(latest);
     pad=latest.pad;
     pad.data[0x39]=pad.data[0x3a]=pad.data[0x3b]=0;
@@ -1828,7 +1828,7 @@ static const RbPort meshRbPort={&rb::api,meshLoad,meshUnload,OnlineMatch::rolled
 };
 static bool meshSetSeen() { return matchEnd.set>=0; }
 static unsigned matchPlayed() { return drive.on?drive.sim+(drive.passing?1:0):playedTicks; }
-extern const MatchPort matchPort={meshMs,meshSleep,captureStart,writeStart,sampleHold,meshSample,holdPad,meshCountdown,meshPlay,meshSum,meshLead,
+extern const MatchPort matchPort={clockNow,meshSleep,captureStart,writeStart,sampleHold,meshSample,holdPad,meshCountdown,meshPlay,meshSum,meshLead,
     meshSetSeen,&desktopFinished,boMeshCounts,PPOM::g_block.session.gone,&PPOM::g_block.local.quitLeft,&PPOM::g_block.local.desynced,
     &PPOM::g_block.session.quitPorts,&PPOM::g_block.session.quitStays,&meshRbPort,matchPlayed};
 extern HintSink lobbyHints;
@@ -1951,6 +1951,7 @@ void gameTick(unsigned ms) {
 #else
 void stagingTick(unsigned ms) {
     clockMs=ms;
+    asm volatile("mftb %0":"=r"(clockAt));
     if(pendingEnd && menu.inRoom && room.state==BothLocked && link1v1.ready()) {
         Link::Pad neutral={};
         if(link1v1.submit(link1v1.submitted,neutral)) --pendingEnd;

@@ -1,5 +1,5 @@
 #pragma once
-// tools/wii/ui_art.py: the logo (96x96 RGBA), then the letters 32-126 at 15 px and at 21 px.
+// tools/wii/ui_art.py: the logo (96x96 RGBA), then the letters 32-126 at 15 px and at 21 px, then the bug icon.
 asm(".pushsection .rodata\n.balign 32\nboUi:\n.incbin \"../art/ui.bin\"\n.popsection");
 extern "C" const unsigned char boUi[];
 #include "navigation.h"
@@ -129,6 +129,14 @@ static void rounded(int x,int y,int w,int h,int color) {
         if(w>pad*2) box(x+pad,y+j,w-2*pad,1,color);
     }
 }
+// The launcher's bug icon, 24x24.
+static void bugIcon(int x,int y,int fg) {
+    const unsigned char* alpha=boUi+96*96*4+190*751;
+    for(int j=0;j<24;++j) for(int i=0;i<24;++i,++alpha) {
+        auto& p=gray[y+j][x+i];
+        p=p+((p&192)+fg/4-p)**alpha/255;
+    }
+}
 static void centre(int y,const char *s,int fg=240,bool big=false) {
     if(big && widthOf(s,true)>550) big=false;
     int x=(640-widthOf(s,big))/2;
@@ -180,6 +188,8 @@ static void refreshBadge() {
     badge();
     present(BadgeY,BadgeY+BadgeH);
 }
+// Started from Homebrew Channel, which leaves a way back to itself; libogc takes the Wii Menu without it.
+static bool homebrewChannel() { const volatile u32 *at=(volatile u32*)0x80001804; return at[0]==0x53545542 && at[1]==0x48415858; }
 static void show(const char* action,bool done=false) {
     initPalette();
     memset(gray,Page,sizeof gray);
@@ -249,32 +259,37 @@ static void show(const char* action,bool done=false) {
         rounded(54,121,532,94,focus?Mint:Panel);
         centre(134,ready && !linked[0]?"Play offline":"Play",ready?252:156,true);
         centre(175,ready?(linked[0]?linked:nav.enabled[SignIn]?"Sign in to play online":"Multiplayer needs a linked PC account"):action,236);
-        // Not signed in: Sign in first (signin.h), above Sources and Options.
+        // Not signed in: Sign in first (signin.h), above Options.
         const bool signRow=nav.enabled[SignIn];
-        int y=signRow?229:241;
-        if(signRow) { row(y,"Sign in","On this Wii, a phone or a PC",nav.focus==SignIn,true); y+=48; }
-        if(nav.enabled[Sources]) { row(y,"Sources",savedMethod,nav.focus==Sources,true); y+=signRow?48:52; }
-        row(y,"Options","Game info, updates and more",nav.focus==More,true);
-        const int note=signRow?382:370;
+        const int step=signRow?44:48;
+        int y=signRow?223:229;
+        if(signRow) { row(y,"Sign in","On this Wii, a phone or a PC",nav.focus==SignIn,true); y+=step; }
+        row(y,"Options","Game info, updates and more",nav.focus==More,true); y+=step;
+        if(nav.enabled[Bug]) {
+            row(y,"Report a problem","Tell us about a bug",nav.focus==Bug,true);
+            bugIcon(201,y+8,nav.focus==Bug?252:214);
+        }
+        const int note=signRow?400:382;
         if(ready && !linked[0] && !report[0] && signRow) {
             centre(note,"Use this Wii, your phone or a PC.",228);
         } else if(ready && !linked[0] && !report[0]) {
-            centre(353,"Sign in to Brawl Online on PC first.",248);
-            centre(381,"In the launcher: Skins, then Wii SD card.",228);
+            centre(371,"Sign in to Brawl Online on PC first.",248);
+            centre(398,"In the launcher: Wii, then Make SD card.",228);
         } else if(report[0]) centre(note,report,240);
-        else if(homebrewWarning) centre(370,"Check free space for the Homebrew label.",232);
-        else if(!ready && game[0]) centre(370,game,205);
-        else if(ready && startInfo[0]) centre(370,startInfo,205);
-        else if(pc[0]) centre(370,pc,205);
+        else if(homebrewWarning) centre(note,"Check free space for the Homebrew label.",232);
+        else if(!ready && game[0]) centre(note,game,205);
+        else if(ready && startInfo[0]) centre(note,startInfo,205);
+        else if(pc[0]) centre(note,pc,205);
         footer="Up / Down   Move       A   Select       HOME / START   Exit";
     } else if(nav.visible) {
-        const char *const titles[]={"Game info","Updates","SD test","USB Play",lessLag?"Less input lag: On":"Less input lag: Off",saveReplays?"Save replays: On":"Save replays: Off",
-            showPing?"Show ping: On":"Show ping: Off","Report a problem","Account","Exit"};
+        const char *const titles[]={"Game info","Updates","SD test","USB Play","Sources",lessLag?"Less input lag: On":"Less input lag: Off",saveReplays?"Save replays: On":"Save replays: Off",
+            showPing?"Show ping: On":"Show ping: Off","Add to Wii Menu","Report a problem","Account","Exit"};
         static_assert(sizeof titles/sizeof *titles==PageCount-Summary,"one title per option");
-        centre(98,"Options",248,true);
-        int y=134,shownRows=0;
+        int shownRows=0;
         for(int i=Summary;i<PageCount;++i) shownRows+=nav.enabled[i];
-        const int step=shownRows>7?29:shownRows>6?32:shownRows>5?36:39;   // eight leave room for the hint; ten still end above the footer
+        centre(shownRows>9?92:98,"Options",248,true);
+        int y=shownRows>9?126:134;
+        const int step=shownRows>9?27:shownRows>7?29:shownRows>6?32:shownRows>5?36:39;   // ten leave room for the hint
         for(int i=Summary;i<PageCount;++i) if(nav.enabled[i]) {
             bool focus=nav.focus==i;
             rounded(58,y,524,step-4,focus?Mint:Panel);
@@ -284,13 +299,15 @@ static void show(const char* action,bool done=false) {
         }
         const char *hint=nav.focus==Summary?"View drives and launcher details":
             nav.focus==Retry?"Check for updates":
+            nav.focus==Sources?savedMethod:
             nav.focus==LessLag?"Project+ on SD only. Turn it off if the picture misbehaves.":
             nav.focus==SaveReplays?"Online games go to Brawl Online Replays on the SD card":
             nav.focus==ShowPing?"At the top left during an online match":
+            nav.focus==Channel?"Start Brawl Online without opening Homebrew Channel":
             nav.focus==Report?"Tell us about a bug. Your logs are sent with it.":
             nav.focus==Account?(linked[0]?"Sign out of Brawl Online on this Wii":"Sign in to Brawl Online on this Wii"):
-            nav.focus==Exit?"Return to Homebrew Channel":"Review test setup";
-        if(y<=366) centre(375,report[0]?report:hint,222);
+            nav.focus==Exit?(homebrewChannel()?"Return to Homebrew Channel":"Return to the Wii Menu"):"Review test setup";
+        if(y<=396) centre(y<=366?375:y<=395?402:405,report[0]?report:hint,222);
         footer="Up / Down   Move       A   Select       B   Back";
     } else if(details) {
         centre(101,savedMethod,242,true);

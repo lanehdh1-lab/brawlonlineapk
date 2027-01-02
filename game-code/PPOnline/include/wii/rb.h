@@ -18,6 +18,11 @@ struct Stats {
     // Four fighters, packed images (rb_mem.cpp): 1 when on; raw copies and ring pages; raw copies packed in the trap
     // because all were taken; records; the last and the most bytes one frame's records took; ticks spent in idle().
     unsigned packed,rawCap,checkpoints,records,lastBytes,mostBytes,packTicks;
+    unsigned spared;          // wrong guesses the game read as it would have the real input (rb_same.h)
+    unsigned quick;           // of restorePages: those read from the first memory (rb_mem.cpp gather)
+#ifdef WII_RB_TEST
+    unsigned wrong,wrongAt,proven,junked,wrongIs,wrongWas,wrongNow,viewTraps,viewPc[4],viewAt; // rb_mem.cpp checkRestored
+#endif
 };
 extern Stats stats;
 // What this machine's memory does (rb_mem.cpp), once a session; for the card's notes (docs/wii.md).

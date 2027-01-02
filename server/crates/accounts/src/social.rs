@@ -113,6 +113,9 @@ pub struct Member {
     /// This launcher session's X25519 key (hex), signed by `id_key` under [`session_group`].
     pub kx: String,
     pub kx_sig: String,
+    /// When the account was made (not told to launchers): it gets no notification sent before.
+    #[serde(skip)]
+    pub created: chrono::DateTime<chrono::Utc>,
     /// Their flag and primary main, when they show them beside their name (`profile::NameTag`).
     #[serde(flatten)]
     pub tag: crate::profile::NameTag,
@@ -307,6 +310,9 @@ struct Client {
     rooms_feed: Feed,
     /// The live games feed.
     live_feed: Feed,
+    /// The tournament whose page it has open, and whether it has their list open (`crate::tournaments::changes`).
+    tournament: Option<String>,
+    tournaments: bool,
     /// The `check` sent for another launcher's resume: its id and when.
     check: Option<(u64, Instant)>,
     /// When it last answered a `check`.
@@ -513,7 +519,7 @@ impl SocialHub {
         let mut online: Vec<&Member> = hub.clients.values().map(|c| &c.member).collect();
         online.extend(fakes.iter().filter(|m| m.uid != member.uid && !hub.clients.contains_key(&m.uid)));
         online.sort_by(|a, b| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()));
-        let notices: Vec<&Notice> = hub.notices.iter().filter(|n| n.is_for(&member.uid)).collect();
+        let notices: Vec<&Notice> = hub.notices.iter().filter(|n| n.is_for(&member.uid, member.created)).collect();
         let welcome = json!({
             "type": "welcome", "you": member.uid, "online": online, "room": room, "modsRoom": mods_room,
             "queue": queue, "wii": wii, "chat": hub.chat, "notices": notices,
@@ -539,6 +545,8 @@ impl SocialHub {
                 wii,
                 rooms_feed: Feed::default(),
                 live_feed: Feed::default(),
+                tournament: None,
+                tournaments: false,
                 check: None,
                 alive_at: None,
             },
@@ -683,8 +691,8 @@ impl SocialHub {
     }
 
     /// The notifications as the database has them now (`crate::notices::watcher`): the new ones go to the launchers
-    /// they are for as `notice`, one gone before its `until` was withdrawn (`notice-gone`), one past it only leaves the `welcome`.
-    pub fn update_notices(&self, now_current: Vec<Notice>, now: chrono::DateTime<chrono::Utc>) {
+    /// they are for as `notice`, those withdrawn or past their `until` go from them (`notice-gone`).
+    pub fn update_notices(&self, now_current: Vec<Notice>) {
         let mut hub = self.hub.lock().unwrap();
         if hub.notices == now_current {
             return;
@@ -694,20 +702,18 @@ impl SocialHub {
             Self::send_notice(&mut hub, n, json!({"type": "notice", "notice": n}).to_string());
         }
         for b in before.iter().filter(|b| !now_current.iter().any(|n| n.id == b.id)) {
-            let over = chrono::DateTime::parse_from_rfc3339(&b.until).is_ok_and(|until| until <= now);
-            if !over {
-                Self::send_notice(&mut hub, b, json!({"type": "notice-gone", "id": b.id}).to_string());
-            }
+            Self::send_notice(&mut hub, b, json!({"type": "notice-gone", "id": b.id}).to_string());
         }
     }
 
-    /// `event` about `notice` to the launchers the notice is for: its player's, or everyone's.
+    /// `event` about `notice` to the launchers the notice is for ([`Notice::is_for`]).
     fn send_notice(hub: &mut Hub, notice: &Notice, event: String) {
-        match notice.to {
-            Some(to) => {
-                Self::send_to(hub, &to.to_string(), event);
-            }
-            None => Self::broadcast(hub, "", &event),
+        let to: Vec<String> = (hub.clients.iter())
+            .filter(|(uid, c)| notice.is_for(uid, c.member.created))
+            .map(|(uid, _)| uid.clone())
+            .collect();
+        for uid in to {
+            Self::send_to(hub, &uid, event.clone());
         }
     }
 
@@ -1003,6 +1009,50 @@ impl SocialHub {
         Ok(())
     }
 
+    /// What of tournaments the launcher has open (`crate::tournaments::changes`), in place of what it said before.
+    pub fn watch_tournaments(&self, uid: &str, code: Option<String>, list: bool) -> Result<(), SocialError> {
+        let mut hub = self.hub.lock().unwrap();
+        let c = hub.clients.get_mut(uid).ok_or(SocialError::NotConnected)?;
+        c.tournament = code;
+        c.tournaments = list;
+        Ok(())
+    }
+
+    /// Tells the launchers with this tournament's page open, or for an empty `code` the ones with the list open, to
+    /// read it again.
+    pub fn tournament_changed(&self, code: &str) {
+        let change = if code.is_empty() { "list" } else { "changed" };
+        let event = json!({"type": "tournament", "code": code, "event": 0, "change": change}).to_string();
+        self.send_where(&event, |_, c| if code.is_empty() { c.tournaments } else { c.tournament.as_deref() == Some(code) });
+    }
+
+    /// The accounts whose launchers have this tournament's page open.
+    pub fn tournament_watchers(&self, code: &str) -> Vec<uuid::Uuid> {
+        let hub = self.hub.lock().unwrap();
+        let watching = hub.clients.iter().filter(|(_, c)| c.tournament.as_deref() == Some(code));
+        watching.filter_map(|(uid, _)| uid.parse().ok()).collect()
+    }
+
+    /// Tells accounts (all of them without `uids`) that whether tournaments are there for them may have changed.
+    /// What they had open is forgotten: a launcher that still sees them says so again.
+    pub fn tournament_access(&self, uids: Option<&HashSet<uuid::Uuid>>) {
+        let uids: Option<HashSet<String>> = uids.map(|uids| uids.iter().map(ToString::to_string).collect());
+        let whose = |uid: &str| uids.as_ref().is_none_or(|uids| uids.contains(uid));
+        for (_, client) in self.hub.lock().unwrap().clients.iter_mut().filter(|(uid, _)| whose(uid)) {
+            (client.tournament, client.tournaments) = (None, false);
+        }
+        let event = json!({"type": "tournament", "code": "", "event": 0, "change": "access"}).to_string();
+        self.send_where(&event, |uid, _| whose(uid));
+    }
+
+    fn send_where(&self, event: &str, to: impl Fn(&str, &Client) -> bool) {
+        let mut hub = self.hub.lock().unwrap();
+        let uids: Vec<String> = hub.clients.iter().filter(|(uid, c)| to(uid, c)).map(|(uid, _)| uid.clone()).collect();
+        for uid in uids {
+            Self::send_to(&mut hub, &uid, event.to_string());
+        }
+    }
+
     /// Whether any launcher has the room list feed and the live games feed on.
     pub fn feeds_wanted(&self) -> (bool, bool) {
         let hub = self.hub.lock().unwrap();
@@ -1156,6 +1206,7 @@ pub async fn stream(State(state): State<AppState>, headers: HeaderMap) -> ApiRes
         id_key: hex_lower(&id_key),
         kx: hex_lower(&kx),
         kx_sig: hex_lower(&kx_sig),
+        created: user.created_at,
         tag: crate::profile::name_tags(&state.pool, &[user.uid]).await?.remove(&user.uid).unwrap_or_default(),
     };
     let resume = header(&headers, HEADER_SOCIAL_RESUME) == Some("1");
@@ -1483,6 +1534,7 @@ mod tests {
             id_key: "00".repeat(32),
             kx: format!("{n:02x}").repeat(32),
             kx_sig: "00".repeat(64),
+            created: Default::default(),
             tag: Default::default(),
         }
     }

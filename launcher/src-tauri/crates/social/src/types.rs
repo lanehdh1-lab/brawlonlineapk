@@ -135,7 +135,7 @@ pub struct GlobalChatState {
 }
 
 /// A notification an admin sent to every launcher (docs/social-protocol.md §11): the page shows it until the player
-/// closes it.
+/// closes it or the server says it is gone (withdrawn, or a day old).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Notice {
     pub id: i64,
@@ -144,9 +144,6 @@ pub struct Notice {
     /// Unix ms.
     #[serde(serialize_with = "js_number")]
     pub at: f64,
-    /// Unix ms: from then on the server's `welcome` no longer has it, which before then means it was withdrawn.
-    #[serde(skip)]
-    pub until: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -560,6 +557,17 @@ pub enum SocialEvent {
     SearchFound(SearchFound),
     /// The player's search of several games ended without a match (it waited too long, or its launcher was gone).
     SearchEnded,
+    /// Something of a tournament changed for this player (docs/design/tournaments.md §16, §17): the
+    /// server's notice as it came (`code`, `change`, ...) without its `type`. The page reads the
+    /// tournament again or shows the chat line; nothing is kept here.
+    Tournament {
+        notice: serde_json::Map<String, Value>,
+    },
+    /// The account's links to start.gg and parry.gg, or the requests to it, changed
+    /// (tournaments.md §21): the page reads the account's links again.
+    Link {
+        platform: String,
+    },
     /// A feed's whole list (feeds.rs), as the server's feed carries it: for `rooms` what
     /// `GET /v1/rooms` answers (RoomList) with `liveGames` (the live games' count) and the
     /// friends-only rooms apart in `friendRooms` (roomListOf puts them first), for `live` what

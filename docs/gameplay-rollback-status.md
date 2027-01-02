@@ -1191,6 +1191,8 @@ Test: `harness/tests/test_screen_ko_aspect.py` (the joiner's screen setting at 4
 
 **Fix.** The plugin's match setup (`OnlineMatch::setupMatch`, every online match and replay) runs the setter with 0, as a boot on a 16:9 Wii does, on every machine. It touches the video mode only when it changes. Test: `harness/tests/test_screen_ko_camera.py`. It is a Direct game on Final Destination, damage ratio 2.0, with screen KOs forced. One game does what Options > Screen > Standard does on its main menu, and the host up smashes the idle other. With the plugin from before, that game's camera stayed 4:3 (aspect 1.333, cameras 1.269, against 1.778 / 1.732), and the first screen KO desynced on both (game frame 3747). With the fix, both cameras were 16:9, and two screen KOs (game frames 869 and 12002) ran through 12,019 confirmed frames with 0 mismatches, to game set on both. The plugin from before was run with `PPHARNESS_PLUGIN`, and both runs used the `bug183` Dolphin (`release` is older than PPOM v10). Not tested: the real Options menu (its writes were replayed here), a replay or spectated game of a 4:3 player, and Mac/Linux.
 
+**Desynced again against a Wii on a 4:3 TV (2027-01-01).** 4 of the first 46 prod games between a Wii and a PC ended in a desync, all on a screen KO. The Wii's match setup ran the camera's setter, but nothing pinned the screen setting there (`PinScreenSetting` is Dolphin's), and the setting alone moves the fighter: with the 16:9 camera and the setting at 4:3, the recorded games played back on a PC gave the Wii's checksum, bit for bit, on the frame that desynced. `drawForTv` (`online_match.cpp`) pins the setting on a Wii. It pins the cameras' aspect too: the setter multiplies it by the width of the TV's format (0x80423488, 16 bytes a format, the 16:9 one at +0xC), 0.9744 at 60 Hz and 0.96875 at PAL's 50 Hz, which no PC has. Played back with that one, a recorded game differed on the same frame of the screen KO; no such game was seen on prod. Test: `test_wii_screen_ko.py`, a stand-in at 4:3 with either format's width.
+
 **What a different screen shape changes (2026-12-24).** Recorded P+ v3.2.1 games were played back with a real 4:3 camera (the menu's setter run for 4:3, then made a no-op so that the match setup could not put 16:9 back; aspect 1.333 checked in the match) and compared with 16:9 every frame: RNG, and each fighter's damage, stocks, position and status.
 - **A screen KO recovers.** The Dead status' per-frame pose (sora_melee `fn_27_172E90`) puts the fighter at inverse(gfCameraManager's view matrix) x an offset; the offset, its speeds and the length come from constants, and which KO plays comes from the RNG roll. Only the dead fighter's x/y differ, for at most 177 frames: 132 in status 0xBD and 45 in 0x10B (waiting). Rebirth (0xBE) sets a fixed position and everything is equal again. The session ends because the checksum holds that x/y, not because the match went another way.
 - **Counts.** 60 recorded games (15 stages, 38 characters): 54 identical throughout, 6 first differ on the frame after a screen KO. 12 games with every KO off the top made a screen KO: 17 spans, nothing but the dead fighter's x/y. 19 stages with every item on high and hazards on (the same inputs, the setup rewritten) and Pokemon Stadium 2: no difference before the recording's last frame, none of them with a KO off the top. 8 vBrawl games: identical, no screen KO in them. In 187 recorded games, 25 of 322 KOs off the top were screen KOs (132 frames; a star KO is 130).
@@ -1982,6 +1984,29 @@ Project+ itself has it too: of 199 Project+ desyncs played with those records ch
 **Open: a hit that depends on the match before.** Two REX replays (f98feb69, 31751750) and one Project+ replay (b862fd28) play as either player from run to run in one Dolphin, with nothing written. In f98feb69 an attack that overlaps with two hitboxes does 4% or 8%; the result depends only on how many matches that Dolphin played before (the 1st, 2nd and 8th one way, the 3rd to 7th the other, five Dolphins out of five). Not the cause: the collision pools (`0x80661660`, 500 + 800 nodes in the System heap, never put back in order), the collision nodes' ids (`0x80B84E70`), the attack ids (`0x80B87930`), `0x8059C428`, `0x8059C66C`. Rare: 1 of 199 Project+ desyncs played three times each.
 
 **Finding such a bug.** The desync's checksum can be solved for what the wrong machine had: it is a CRC of the frame, the three random states and the fighters' fields, so with the right machine's values from playback, each guess (one field, or a number of draws) is checked exactly.
+
+## Corrections the game cannot see (GitHub PR #113 by kalomaze, 2027-01-01)
+
+An input that arrives late and is not the predicted one was always a rollback. Often the game reads both the same: a stick that moved inside its dead zone or past its full tilt, a resting C-stick, a trigger that is not Shield. Such frames are kept now (`InputEquivalence.cpp`, `ShortenRollback` in `GameplaySession.cpp`): the longest run of them at the start of a correction is not played again, and if that is all of it there is no rollback. Nothing goes over the network for it, so a game with it plays against one without. The replay gets the real inputs.
+
+**When two pads are the same.** Buttons, errors and the controller's kind are equal byte for byte, and:
+
+- main stick: the same after the game's cap to a circle of 100, where up to 27 is nothing and from 97 on is full;
+- C-stick: both inside 50 from the centre and 42 on each axis, and on the same side in height (it also feeds automatic smash DI);
+- L and R: on the same side of 45 if bound to Shield, any depth if not.
+
+**Its limits.**
+
+- **Project+, Cobalt and REX 0.5 only** (`TestedBuild`). Combo Mode, R+, Raturdays, Brawl Minus, P+Ex and vBrawl roll back for every difference, as before. R+ and Raturdays have REX's folder, so REX goes by its key's hashes: a new REX has to be added there. vBrawl and Minus read the main stick otherwise, and desynced within seconds when they were tried with these rules.
+- **Only with the input code that was checked**, found in the game's memory by CRC every frame, each of the three readers for itself. A Project+ or Cobalt release that changes one turns that part off without a word: `resimulations_skipped` in `gprb_status` then stays lower, or 0.
+- **GameCube controllers only** (anything that reaches the game as one). A Wii Remote, Nunchuk or Classic Controller counts as different whenever a byte differs.
+- Off for the rest of a match once a player has left it, and in sync tests and frame dumps.
+- A move script or code of a mod that reads the raw stick itself would not be covered. None was met in the games below.
+- `PPR_GPRB_INPUT_EQUIVALENCE=0` turns it off. A test that counts rollbacks to measure how late inputs are needs that, or moves the stick by more than the rules forgive.
+
+**Tested.** 70 recorded games (38 Project+, 12 REX, 12 Cobalt, 8 Combo Mode; about 620,000 frames) played back with every pad replaced by a random one that counts as the same: every frame's checksum equal. The same games with values just past the limits all came apart. Live, two to four players, with human inputs, up to the `awful` link: no mismatch, and the recordings play back on a build without it. With people's own inputs it saved 18 % and 26 % of the frames played again in two matches; kalomaze measured 45 % over 687 recorded games, and nothing to save in 428 of them. Tests: `InputEquivalenceTest.cpp`, `harness/tests/test_input_equivalence.py`. Not tested: a pause, and items (they were on, none was seen).
+
+The Wii has the same rules (`docs/wii.md`, "Rollback on the console").
 
 ## Open issues
 

@@ -1,11 +1,13 @@
 //! The endpoints of the Wii page (launcher/src/wii_card/ipc.ts).
 
 use crate::card::{self, Kind, Make};
+use crate::drives;
 use futures::future::BoxFuture;
 use ppo_core::Scope;
 use ppo_dolphin_install::fetch::{AbortController, NodeFetch, WithLocalFiles};
 use ppo_ipc::{Empty, Events, IpcError, Registry, Success};
 use ppo_skins::card_list::PlayerFiles;
+use ppo_skins::library_setup::ConsoleCard;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -15,9 +17,11 @@ const LOG: Scope = Scope::new("wii-card");
 
 /// `{ account }` → `{ code: string | null }`: the account a card would be signed in as.
 pub const WII_CARD_ABOUT: &str = "wiiCard_about";
+/// `{}` → `{ drives: { folder, name, bytes, wrongFormat: string | null }[] }`: the cards in this PC now.
+pub const WII_CARD_DRIVES: &str = "wiiCard_drives";
 /// `{ folder }` → `{ format: string | null }`: how the card picked is formatted, when a Wii can't read that.
 pub const WII_CARD_FORMAT: &str = "wiiCard_format";
-/// `{ online, lessLag, custom, profile, folder, account }` → `{ folder, skins, leftOut: string[], signedIn }`
+/// `{ online, lessLag, custom, profile, folder, account }` → `{ folder, skins, leftOut: string[], signedIn, lite }`
 pub const WII_CARD_MAKE: &str = "wiiCard_make";
 /// `{}` → `{ success: true }`: the one being made stops.
 pub const WII_CARD_CANCEL: &str = "wiiCard_cancel";
@@ -29,15 +33,15 @@ pub const WII_CARD_PROGRESS: &str = "wiiCard_progress";
 pub struct Player {
     pub files: PlayerFiles,
     pub skins: usize,
-    /// Skins there was no costume for.
+    /// Skins there was no slot or costume for.
     pub left_out: Vec<String>,
 }
 
 pub struct WiiCardSetup {
     /// Project+'s card on this PC.
     pub card: Arc<dyn Fn() -> PathBuf + Send + Sync>,
-    /// For a card with Brawl Online, or one without; what the profile of this id has (none: what is on now).
-    pub player: Arc<dyn Fn(bool, Option<String>) -> BoxFuture<'static, Result<Player, String>> + Send + Sync>,
+    /// For which card; what the profile of this id has (none: what is on now).
+    pub player: Arc<dyn Fn(ConsoleCard, Option<String>) -> BoxFuture<'static, Result<Player, String>> + Send + Sync>,
     /// user.json, if there is one: the account that pressed Play last, not always the one logged in now.
     pub user: Arc<dyn Fn() -> BoxFuture<'static, Option<Value>> + Send + Sync>,
     pub website: String,
@@ -99,6 +103,11 @@ pub fn setup(registry: &mut Registry, events: Events, deps: WiiCardSetup) {
         }
     });
 
+    registry.handle(WII_CARD_DRIVES, |_: Empty| async move {
+        let drives = tokio::task::spawn_blocking(drives::cards).await.map_err(|e| IpcError::new(e.to_string()))?;
+        Ok(json!({ "drives": drives }))
+    });
+
     registry.handle(WII_CARD_FORMAT, |FormatPayload { folder }| async move {
         let format = tokio::task::spawn_blocking(move || card::wrong_format(&folder)).await.map_err(|e| IpcError::new(e.to_string()))?;
         if let Some(format) = &format {
@@ -129,28 +138,48 @@ pub fn setup(registry: &mut Registry, events: Events, deps: WiiCardSetup) {
                 }
             };
             let work = async {
-                let to = card::root_in(folder.as_ref());
-                let Player { files, skins, left_out } = if custom { (d.player)(online, profile).await? } else { Player::default() };
+                // (A Mac's or Linux' card is a folder of the system's: it is no less the card itself.)
+                let picked = PathBuf::from(folder);
+                let (to, on_card) = tokio::task::spawn_blocking(move || match drives::cards().iter().any(|d| d.folder == picked) {
+                    true => (picked, true),
+                    false => {
+                        let to = card::root_in(&picked);
+                        let on_card = to.parent().is_none();
+                        (to, on_card)
+                    }
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+                // (file: zips, for a test set-up.)
+                let fetch = WithLocalFiles(&NodeFetch);
+                let Player { files, skins, left_out } = match custom {
+                    true => {
+                        let slots = !online || card::knows_slots(&d.website, less_lag, &fetch, Some(&signal)).await.map_err(|e| e.message)?;
+                        (d.player)(ConsoleCard { online, slots }, profile).await?
+                    }
+                    false => Player::default(),
+                };
                 let made = card::make(Make {
                     release: &card::official(),
+                    lite: &card::official_lite(),
                     website: &d.website,
-                    // (file: zips, for a test set-up.)
-                    fetch: &WithLocalFiles(&NodeFetch),
+                    fetch: &fetch,
                     card: &(d.card)(),
                     player: files,
                     kind: Kind { online, less_lag },
                     user: if online { account.or_stored((d.user)().await) } else { None },
                     to: &to,
                     signal: Some(&signal),
+                    free_bytes: None,
                     progress: &progress,
                 })
                 .await
                 .map_err(|e| e.message)?;
                 LOG.warn(format!(
-                    "Wii SD card (online {online}, less lag {less_lag}, customization {custom}): {} files written, {} downloaded; {skins} skins; left out: {left_out:?}",
-                    made.written, made.downloaded
+                    "Wii SD card (online {online}, less lag {less_lag}, customization {custom}, Wii Lite {}): {} files written, {} downloaded; {skins} skins; left out: {left_out:?}",
+                    made.lite, made.written, made.downloaded
                 ));
-                Ok(json!({ "folder": to, "skins": skins, "leftOut": left_out, "signedIn": made.signed_in }))
+                Ok(json!({ "folder": to, "skins": skins, "leftOut": left_out, "signedIn": made.signed_in, "lite": made.lite, "onCard": on_card }))
             };
             let result: Result<Value, String> = work.await;
             *m.lock().unwrap() = None;

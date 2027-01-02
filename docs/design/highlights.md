@@ -457,7 +457,9 @@ first, last under "Manual clips" on Best first,
 and Favorites the starred ones; the player search applies. A row (§10): every player of the
 game (teams: team vs team) over when in the game the clip is (from-to); it plays, renders (named
 `<date> Clip - sarahkitty (Snake) vs t3o7 (Lucas).mp4`) and stars as the others do, and has a
-remove button left of its Play button (no undo). A replay's stats page lists its manual clips too, also
+remove button left of its Play button (no undo). Hotkey clips have the same button (bug report #1243): the presses
+stay in the replay and are found again, so the setting `removedHotkeyClips` keeps the removed ones (replay path, start
+and end frame; `hotkey_clips.ts`), left out of every list and of the seek bar's stars. A replay's stats page lists its manual clips too, also
 when it has no highlight data (a spectated game's copy). My and Opponent Highlights don't list
 them.
 
@@ -500,7 +502,7 @@ The page now:
   outline). Line 2, dim and
   12 px: the stage's name, when in the game it plays as from-to (the old start column, now also
   saying how long; "Starts at ... of the game" on hover), the date. No kind icon or "Clip (0:20)".
-- **Actions** at the right (star, remove for a manual clip, Play) show when the row is pointed at,
+- **Actions** at the right (star, remove for a manual or hotkey clip, Play) show when the row is pointed at,
   focused, selected or playing; a starred row's star always. Play is the plain icon, the accent
   when hovered or playing.
 - **Section headings** only in a list of several kinds (All highlights, Favorites), sentence case,
@@ -567,7 +569,8 @@ every playback Dolphin, from `renderer/lib/dolphin/use_playback_overlay.ts`): `a
 `--accent-primary`, looked at every second, so a Theme Color change shows at once; the plain grey
 #d0d0d0 without it) and `toasts`, the renders asked for from the game. Dolphin reads it every poll
 (200 ms) and draws the toasts at the top right ("Clip (0:20)", "Rendering 42%", a bar in the
-launcher's colour), also with the seek bar hidden; a finished one stays 6 s.
+launcher's colour), also with the seek bar hidden; a finished one stays 6 s. `training` is the replay
+Play from here is offered for ([training-mode.md](training-mode.md)).
 
 **Stars in every replay** (`replays/src/highlights/replay_marks.rs`, `DolphinManager`'s `replay_marks`): a
 replay played as a replay (`normal` / `queue`: the Replays list, Play selected, Match history) gets,
